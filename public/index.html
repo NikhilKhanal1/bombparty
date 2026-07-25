@@ -6154,6 +6154,13 @@
         }
       }
       BP.renderAvatar = renderAvatar;
+      // Batch 51: n distinct random animal ids (for the cosmetic landing vignette,
+      // which re-picks its seats on each page load). Fisher-Yates over ANIMAL_ORDER.
+      BP.pickAnimals = (n) => {
+        const pool = ANIMAL_ORDER.slice();
+        for (let i = pool.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [pool[i], pool[j]] = [pool[j], pool[i]]; }
+        return pool.slice(0, Math.min(n, pool.length));
+      };
       BP.getUser = () => currentUser;
       BP.setUser = (u) => { currentUser = u; renderHeader(); }; // batch 46: keep the header in sync after a career PATCH
       BP.getClaimCounts = () => claimCounts;
@@ -7309,7 +7316,9 @@
       vgArena.appendChild(vgBombEl);
       vgArrowEl = document.createElement('div'); vgArrowEl.className = 'vg-arrow'; vgArena.appendChild(vgArrowEl);
       vgPromptEl = document.createElement('div'); vgPromptEl.className = 'vg-prompt'; vgArena.appendChild(vgPromptEl);
-      // Seats placed by the shipped arena law, not by hand (3 fixed demo animals).
+      // Seats placed by the shipped arena law. Batch 51: 3 distinct random animals,
+      // re-picked on every build (i.e. each page load), backgrounds transparent.
+      const seatAnimals = (BP.pickAnimals ? BP.pickAnimals(3) : ['cat', 'dog', 'frog']);
       vgSeatPos = [];
       for (let i = 0; i < 3; i++) {
         const ang = nodeAngleDeg(i, 3) * Math.PI / 180;
@@ -7317,7 +7326,7 @@
         vgSeatPos.push({ x, y });
         const seat = document.createElement('div'); seat.className = 'vg-seat';
         seat.style.left = x + 'px'; seat.style.top = y + 'px';
-        if (BP.renderAvatar) BP.renderAvatar(seat, null, 'demo:' + (i + 1), 36);
+        if (BP.renderAvatar) BP.renderAvatar(seat, null, seatAnimals[i] || ('demo:' + (i + 1)), 36);
         vgArena.appendChild(seat);
       }
       // Exactly one bubble element exists for the whole vignette (no overlap).
