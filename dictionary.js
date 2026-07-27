@@ -1,8 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 
-const LOAD_T0 = Date.now(); // TEMP Batch 12: remove with the verification block
-
 const MIN_WORDS = 5;
 
 // ── Load words ──────────────────────────────────────────────────────────────
@@ -272,10 +270,13 @@ function generateDailyPrompts(dateInt) {
   return out;
 }
 
-// TEMP Batch 50: remove after review - v2 tier canon + full-distribution check.
+// Batch 50 economy guard (batch 53: silent unless it regresses): the v2 tier
+// canon and the full-distribution check still run every boot to catch any drift
+// in the rarity economy, but they print NOTHING when everything matches. On any
+// mismatch they log the failing words, the count, and the distribution so a
+// regression is still fully diagnosable.
 {
-  const loadMs = Date.now() - LOAD_T0;
-  // Canon: [word, expected tier] on the v2 spine (rarity printed alongside).
+  // Canon: [word, expected tier] on the v2 spine.
   const canon = [
     ['happily', 'COMMON'], ['cretaceously', 'RARE'], ['nefariously', 'RARE'],
     ['perspicacious', 'EPIC'], ['cannoli', 'RARE'], ['shipwright', 'RARE'],
@@ -287,22 +288,23 @@ function generateDailyPrompts(dateInt) {
     ['zyzzyva', 'LEGENDARY'], ['borborygmus', 'LEGENDARY'], ['crwth', 'LEGENDARY'],
     ['qoph', 'LEGENDARY'],
   ];
-  console.log('TEMP Batch 50 tier verification:');
   let mismatches = 0;
+  const badLines = [];
   for (const [w, want] of canon) {
     const got = getWordTier(w);
-    if (got !== want) mismatches++;
-    console.log(`  ${w.padEnd(30)} -> ${got.padEnd(10)} (rarity ${rarityScore(w).toFixed(4)})${got === want ? '' : ` EXPECTED ${want}`}`);
+    if (got !== want) { mismatches++; badLines.push(`  ${w.padEnd(30)} -> ${got.padEnd(10)} (rarity ${rarityScore(w).toFixed(4)}) EXPECTED ${want}`); }
   }
-  console.log(`  mismatches: ${mismatches}`);
-
   // The full-dictionary distribution must equal the build script's counts.
   const EXPECT_DIST = { COMMON: 21220, UNCOMMON: 60193, RARE: 67479, EPIC: 119808, LEGENDARY: 4511 };
   const counts = {};
   for (const w of validWords) counts[getWordTier(w)] = (counts[getWordTier(w)] || 0) + 1;
   const distOk = TIER_NAMES.every(t => (counts[t] || 0) === EXPECT_DIST[t]);
-  console.log(`  distribution: ${JSON.stringify(counts)} ${distOk ? 'OK' : 'MISMATCH vs ' + JSON.stringify(EXPECT_DIST)}`);
-  console.log(`  dictionary load time: ${loadMs}ms`);
+  if (mismatches > 0 || !distOk) {
+    console.log('Batch 50 tier verification FAILED:');
+    for (const l of badLines) console.log(l);
+    console.log(`  mismatches: ${mismatches}`);
+    console.log(`  distribution: ${JSON.stringify(counts)} ${distOk ? 'OK' : 'MISMATCH vs ' + JSON.stringify(EXPECT_DIST)}`);
+  }
 }
 
 // ── Exports ─────────────────────────────────────────────────────────────────
@@ -458,27 +460,3 @@ module.exports = {
   letterBaseline,
 };
 
-// TEMP Batch 35: remove after review. Verify sabotageLegalStats at promptLen 3
-// under the new floor cascade [25, 10, 5, 3, 1].
-{
-  const cases = [
-    { label: '(none)', letters: [] },
-    { label: 'j,a,z', letters: ['j', 'a', 'z'] },
-    { label: 'q,u,i,x,o,t,c', letters: ['q', 'u', 'i', 'x', 'o', 't', 'c'] },
-    { label: 'p,e,r,s,i,c,a,o,u', letters: ['p', 'e', 'r', 's', 'i', 'c', 'a', 'o', 'u'] },
-    { label: 'f,l,o,c,i,n,a,u,h,p,t', letters: ['f', 'l', 'o', 'c', 'i', 'n', 'a', 'u', 'h', 'p', 't'] },
-  ];
-  const expected = {
-    '(none)': { legalWords: 273087, richPrompts: 4377, floor: 25 },
-    'j,a,z': { legalWords: 115548, richPrompts: 2651, floor: 25 },
-    'q,u,i,x,o,t,c': { legalWords: 15859, richPrompts: 627, floor: 25 },
-    'p,e,r,s,i,c,a,o,u': { legalWords: 28, richPrompts: 3, floor: 3 },
-    'f,l,o,c,i,n,a,u,h,p,t': { legalWords: 1049, richPrompts: 47, floor: 25 },
-  };
-  for (const c of cases) {
-    const s = sabotageLegalStats(new Set(c.letters), 3);
-    const e = expected[c.label];
-    const okr = s.legalWords === e.legalWords && s.richPrompts === e.richPrompts && s.floor === e.floor;
-    console.log(`TEMP Batch 35 sabotageLegalStats[${c.label}] legalWords=${s.legalWords} richPrompts=${s.richPrompts} floor=${s.floor} ${okr ? 'OK' : 'MISMATCH expected ' + JSON.stringify(e)}`);
-  }
-}

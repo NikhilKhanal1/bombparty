@@ -21,6 +21,7 @@
         if (old) localStorage.setItem('bp-scheme', s);
       }
       if (s === 'concrete' || s === 'sky') { s = 'paper'; localStorage.setItem('bp-scheme', s); } // batch 40: concrete and sky retired, light stays light
+      if (s === 'mochi') { s = 'canopy'; localStorage.setItem('bp-scheme', s); } // batch 53: mochi retired, replaced by canopy
       document.documentElement.dataset.scheme = s;
     })();
 
@@ -143,6 +144,8 @@
       --surface-hi: #363a42;
       --primary:    #ff9f1c;
       --glow:       rgba(255, 159, 28, 0.35);
+      --mode-classic:  var(--primary); /* batch 53: mode-tile accents (theme-shifting) */
+      --mode-scramble: #7fa8c9; /* desaturated blue-gray; not the RARE --blue */
       --vignette: rgba(0, 0, 0, 0.38);
       --gold-text-1: var(--gold-1);
       --gold-text-2: var(--gold-2);
@@ -172,6 +175,8 @@
       --glow:       rgba(179, 84, 30, 0.22);
       --wax-seal:   #b3541e; /* scheme-local warm accent (replaces orange) */
       --faded-ink:  #5a6270; /* scheme-local secondary ink */
+      --mode-classic:  var(--primary); /* batch 53: mode-tile accents */
+      --mode-scramble: var(--wax-seal);
       --vignette: rgba(90, 105, 130, 0.13);
       --gold-text-1: #9a6700;
       --gold-text-2: #7a4f00;
@@ -187,6 +192,8 @@
       --primary:    #b866ff;
       --glow:       rgba(185, 102, 255, 0.45);
       --circuit:    #7fdcff; /* scheme-local cyan secondary accent */
+      --mode-classic:  var(--primary); /* batch 53: mode-tile accents */
+      --mode-scramble: var(--circuit);
       --bg:         #060312;
       --surface:    rgba(26, 16, 48, 0.72);
       --surface-2:  rgba(44, 28, 76, 0.75);
@@ -214,6 +221,8 @@
       --glow:       rgba(255, 122, 92, 0.4);
       --seafoam:    #7fd4c8; /* scheme-local */
       --bubble:     #a8e4f2; /* scheme-local */
+      --mode-classic:  var(--primary); /* batch 53: mode-tile accents */
+      --mode-scramble: var(--seafoam);
       --bg:         #0c1a29;
       --surface:    #14273c;
       --surface-2:  #3b3226;
@@ -235,48 +244,55 @@
       /* horizontal water grain: the turbulence is stretched wider than tall */
       --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.45 0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.04 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
     }
-    [data-scheme="mochi"] {
-      color-scheme: light;
-      /* Mochi: soft and edible - cream base, dusty deeper pinks, cocoa
-         browns. A dessert, not a highlighter; the ground is never white. */
-      --primary:    #b8455f;
-      --glow:       rgba(184, 69, 95, 0.38);
-      --strawberry: #f0b7c8; /* scheme-local */
-      --cacao:      #5a3a2b; /* scheme-local */
-      --bg:         #e3c9a3;
-      --surface:    #f3e6d0;
-      --surface-2:  #efdcc0;
-      --text:       #33201a;
-      --text-muted: #6b4a38;
-      --border:     #dcc3a0;
-      --bomb-body:  #33201a;
-      --bomb-text:  #f3e6d0;
-      --fuse:       #8a5a3a;
-      --shadow:     rgba(90, 58, 43, 0.3);
-      --surface-hi: #f9f0e2;
-      --vignette: rgba(150, 110, 100, 0.16);
-      --gold-text-1: #815600;
-      --gold-text-2: #6b4600;
-      --on-gold:    #3d2a12; /* dark text on the gold badge (contrast 9.45:1) */
+    [data-scheme="canopy"] {
+      color-scheme: dark;
+      /* Canopy (batch 53): a dark rainforest - layered greens receding into haze,
+         sunlight filtering through the canopy, mist off the floor. Sunlight is the
+         primary, so the accent and the signature are one. Green is only ground and
+         decor, never an accent, so --success lime keeps its full valid-word punch. */
+      --bg:         #081410;
+      --surface:    #0f2418;
+      --surface-2:  #0c1e14;
+      --surface-hi: #17361f;
+      --text:       #eef3e9;
+      --text-muted: #94ab98;
+      --border:     #2b5638;
+      --bomb-body:  #050e09;
+      --bomb-text:  #eef3e9;
+      --fuse:       #7d8f5e;
+      --shadow:     rgba(0, 12, 6, 0.6);
+      --primary:    #f0e2b0;
+      --on-primary: #132a1a;
+      --glow:       rgba(240, 226, 176, 0.30);
+      --vignette:   rgba(2, 12, 7, 0.46);
+      --gold-text-1: var(--gold-1);
+      --gold-text-2: var(--gold-2);
+      --on-gold:    #13290f; /* dark text on the gold badge (contrast 10.79:1) */
       --gold-hi:    #fff6d8; /* sprite highlight only (batch 44); never text */
-      --trophy-border: #b8912e; /* gold-family border on earned trophy cards */
-      --trophy-silhouette: #cbb59a; /* locked trophy fill, visible on this surface (1.61) */
-      /* soft grain: very fine dark noise, lighter-handed than paper's */
-      --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.045 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+      --trophy-border: #8a7a2e; /* gold-family border on earned trophy cards */
+      --trophy-silhouette: #24422c; /* locked trophy fill, visible on this surface */
+      /* Contrast asserts (batch 53): text/surface 14.50:1, muted/surface 6.64:1,
+         on-gold/gold-1 10.79:1, on-primary/primary 11.83:1. */
+      /* Scheme-local decor tokens (god rays, fronds, fruit). */
+      --canopy-light: #f6ecc4;
+      --frond:        #143a24;
+      --frond-deep:   #0d2917;
+      --frond-far:    #1b4a2e;
+      --fruit-1:      #e8622f;
+      --fruit-2:      #f2b134;
+      --fruit-3:      #d94f7a;
+      --mode-classic:  var(--primary); /* batch 53: mode-tile accents */
+      --mode-scramble: var(--fruit-1);
+      /* midnight grain, feColorMatrix alpha lowered 0.06 -> 0.05, baseFrequency 0.9 */
+      --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.05 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
     }
 
     /* Scheme material signatures. Void: frosted-glass panels (its surfaces are
-       translucent, so the wallpaper glows through the blur). Mochi: a gentle
-       top-edge cream dusting, matte rather than gloss. */
+       translucent, so the wallpaper glows through the blur). */
     [data-scheme="void"] .landing-card,
     [data-scheme="void"] #sidebar,
     [data-scheme="void"] .popover,
     [data-scheme="void"] #pre-game { backdrop-filter: blur(9px); }
-    [data-scheme="mochi"] .landing-card,
-    [data-scheme="mochi"] #pre-game,
-    [data-scheme="mochi"] .popover {
-      background-image: linear-gradient(180deg, rgba(255, 248, 235, 0.28), rgba(255, 248, 235, 0) 30%), var(--noise);
-    }
 
     body {
       font-family: var(--font-body);
@@ -333,7 +349,7 @@
     }
     /* Dither: a 2px Bayer-style checker tiled full-viewport at ~1.8 percent,
        retro-arcade texture. Light dots on the dark schemes; dark dots on the
-       light schemes (Paper, Mochi). */
+       light schemes (Paper). */
     #dither-layer {
       position: fixed;
       inset: 0;
@@ -344,8 +360,7 @@
       background-size: 3px 3px; /* batch 40: 50% larger squares, less granular */
       image-rendering: pixelated;
     }
-    [data-scheme="paper"] #dither-layer,
-    [data-scheme="mochi"] #dither-layer {
+    [data-scheme="paper"] #dither-layer {
       opacity: 0.028;
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect x='0' y='0' width='1' height='1' fill='%23000'/%3E%3Crect x='1' y='1' width='1' height='1' fill='%23000'/%3E%3C/svg%3E");
     }
@@ -1450,8 +1465,8 @@
       cursor: pointer;
       transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.2s ease, filter 0.2s ease, background-color 0.2s ease;
     }
-    .mode-tile[data-mode="classic"] { --tile-accent: var(--primary); }
-    .mode-tile[data-mode="scramble"] { --tile-accent: var(--purple); }
+    .mode-tile[data-mode="classic"]  { --tile-accent: var(--mode-classic); }
+    .mode-tile[data-mode="scramble"] { --tile-accent: var(--mode-scramble); }
     /* Unselected: greyed, desaturated, dimmed - clearly the not-chosen option. */
     .mode-tile:not(.active) { opacity: 0.5; filter: grayscale(0.85); }
     .mode-tile:not(.active) .mode-tile-icon,
@@ -3600,7 +3615,7 @@
        wallpaper stack (-6..-4), below the vignette (-2) and all app surfaces. */
     #ambient-layer { position: fixed; inset: 0; z-index: -3; pointer-events: none; overflow: hidden; }
     /* Decorative fixed layers: hidden by default, shown per scheme out of game. */
-    #void-nebula, #tide-caustic, #paper-decor, #mochi-decor { display: none; pointer-events: none; }
+    #void-nebula, #tide-caustic, #paper-decor, #canopy-decor { display: none; pointer-events: none; }
     #void-nebula {
       position: fixed; inset: 0; z-index: -7;
       background:
@@ -3625,58 +3640,23 @@
     @keyframes voidWisp { 0% { transform: translate(0, 0); } 50% { transform: translate(14px, -8px); } 100% { transform: translate(0, 0); } }
     @media (prefers-reduced-motion: reduce) {
       #tide-caustic { animation: none; }
-      .ambient-sublayer *, #ambient-layer *, #paper-decor * { animation: none !important; }
+      .ambient-sublayer *, #ambient-layer *, #paper-decor *, #canopy-decor * { animation: none !important; }
     }
     /* Paper ink drips slowly run down (~200% longer) once, on entering the page. */
     .ink-drip { transform-box: fill-box; transform-origin: center top; animation: inkRun 30s cubic-bezier(0.15, 0, 0.1, 1) forwards; }
     @keyframes inkRun { from { transform: scaleY(1); } to { transform: scaleY(3); } }
-    /* Static ink layers (batch 40): full-viewport, populated by PaperDecor /
-       MochiDecor. Non-animated, so they render identically under reduced motion.
-       Shown only under their scheme, out of game. */
-    #paper-decor, #mochi-decor { position: fixed; inset: 0; z-index: -3; overflow: hidden; }
+    /* Canopy (batch 53): god-ray shafts breathe in opacity; vines sway. Both are
+       the only motion in #canopy-decor and are disabled by the reduced-motion
+       rule above (#canopy-decor *). */
+    @keyframes canopyRay { 0%, 100% { opacity: 0.8; } 50% { opacity: 1; } }
+    @keyframes canopySway { 0%, 100% { transform: rotate(-1.2deg); } 50% { transform: rotate(1.2deg); } }
+    /* Static decor layers (batch 40): full-viewport, populated by PaperDecor /
+       CanopyDecor. Non-animated (except the canopy god-ray + sway keyframes, which
+       the reduced-motion rule above disables). Shown only under their scheme, out
+       of game. */
+    #paper-decor, #canopy-decor { position: fixed; inset: 0; z-index: -3; overflow: hidden; }
     [data-scheme="paper"] body:not(.in-game):not(.career-open) #paper-decor { display: block; }
-    [data-scheme="mochi"] body:not(.in-game):not(.career-open) #mochi-decor { display: block; }
-
-    /* -- MOCHI: cacao-dust body, foam cards, squishy buttons -- */
-    [data-scheme="mochi"] body {
-      background-color: var(--bg);
-      background-image:
-        radial-gradient(rgba(74, 43, 32, 0.08) 1.0px, transparent 1.3px),
-        radial-gradient(rgba(74, 43, 32, 0.12) 1.2px, transparent 1.5px),
-        radial-gradient(rgba(74, 43, 32, 0.14) 1.4px, transparent 1.7px),
-        radial-gradient(rgba(74, 43, 32, 0.10) 1.1px, transparent 1.4px),
-        radial-gradient(rgba(90, 58, 43, 0.10) 1.3px, transparent 1.6px),
-        radial-gradient(rgba(74, 43, 32, 0.10) 1.2px, transparent 1.5px),
-        radial-gradient(rgba(90, 58, 43, 0.08) 1.5px, transparent 1.8px);
-      background-size: 137px 149px, 173px 161px, 97px 113px, 211px 191px, 157px 127px, 119px 103px, 191px 173px;
-    }
-    [data-scheme="mochi"] .landing-card {
-      border: 2px solid #dcc3a0; border-radius: 20px;
-      background-image:
-        radial-gradient(ellipse 60% 40% at 30% 12%, rgba(255, 250, 240, 0.85), transparent 70%),
-        radial-gradient(ellipse 55% 45% at 78% 20%, rgba(255, 250, 240, 0.6), transparent 72%),
-        radial-gradient(rgba(74, 43, 32, 0.09) 1.1px, transparent 1.4px);
-      background-size: auto, auto, 89px 101px;
-      box-shadow: inset 0 2px 0 rgba(255, 252, 246, 0.9), inset 0 -3px 0 rgba(163, 120, 86, 0.22);
-    }
-    [data-scheme="mochi"] .btn-primary {
-      border-radius: 14px; background: var(--primary); color: #fff3e4; border: none;
-      box-shadow: inset 0 2px 0 rgba(255, 220, 228, 0.45), inset 0 -4px 0 rgba(90, 25, 42, 0.35), 0 3px 0 rgba(122, 64, 45, 0.25);
-      transition: transform 90ms ease-out, box-shadow 90ms ease-out;
-    }
-    [data-scheme="mochi"] .btn-primary:active:not(:disabled) {
-      transform: scale(0.97);
-      box-shadow: inset 0 1px 0 rgba(255, 220, 228, 0.22), inset 0 -2px 0 rgba(90, 25, 42, 0.17), 0 1px 0 rgba(122, 64, 45, 0.25);
-    }
-    [data-scheme="mochi"] .btn-ghost {
-      border-radius: 14px; background: var(--strawberry); color: #4a2b20; border: none;
-      box-shadow: inset 0 2px 0 rgba(255, 240, 244, 0.5), inset 0 -4px 0 rgba(150, 80, 100, 0.3), 0 3px 0 rgba(122, 64, 45, 0.2);
-      transition: transform 90ms ease-out, box-shadow 90ms ease-out;
-    }
-    [data-scheme="mochi"] .btn-ghost:active:not(:disabled) {
-      transform: scale(0.97);
-      box-shadow: inset 0 1px 0 rgba(255, 240, 244, 0.25), inset 0 -2px 0 rgba(150, 80, 100, 0.15), 0 1px 0 rgba(122, 64, 45, 0.2);
-    }
+    [data-scheme="canopy"] body:not(.in-game):not(.career-open) #canopy-decor { display: block; }
 
     /* -- MIDNIGHT: gleam sweep on primary buttons (staggered, reduced-motion off) --
        The shine sweeps across once per cycle then stays parked off-screen and
@@ -3779,7 +3759,7 @@
   <div id="void-nebula" aria-hidden="true"></div>
   <div id="tide-caustic" aria-hidden="true"></div>
   <div id="paper-decor" aria-hidden="true"></div>
-  <div id="mochi-decor" aria-hidden="true"></div>
+  <div id="canopy-decor" aria-hidden="true"></div>
   <!-- Ambient sprite engine container (batch 39 populates configs). -->
   <div id="ambient-layer" aria-hidden="true"></div>
 
@@ -5135,30 +5115,57 @@
       Ambient.register('tide', { maxSprites: 2, spawnEveryMs: 9000, spawnJitter: 3000, makeSprite: (seed, ctx) => makeFish(ctx), move: moveFish, shouldDespawn: fishDespawn });
       Ambient.register('tide', { maxSprites: 1, spawnEveryMs: 13000, spawnJitter: 5000, container: landingCards, makeSprite: (seed, ctx) => makeFish(ctx), move: moveFish, shouldDespawn: fishDespawn });
 
-      // ═══ MOCHI: drifting cacao-dust motes (7 page + 1/card) ═══
-      // Static ink (dust patches, cream, sprinkles, bite) is built by MochiDecor
-      // (below) so it renders under reduced motion; the engine only drifts motes.
-      function makeMote(ctx, vyR) {
+      // ═══ CANOPY: floor mist + the occasional bird (batch 53) ═══
+      // Static god rays / leaves / vines are built by CanopyDecor (below) so they
+      // render under reduced motion; the engine only drifts mist and one bird.
+      // Two configs summing to 6 sprites (5 + 1), well under the 48 cap. Both
+      // touch transform + opacity only in their move callbacks.
+      // Mist: a soft blurred puff off the floor that rises, drifts, swells, and
+      // fades over its life. transform (translate + scale) and opacity only.
+      function makeMist(ctx) {
         const r = ctx.rect();
-        const size = rand(1.5, 2.5), color = pick('rgba(74,43,32,0.35)', 'rgba(90,58,43,0.3)');
+        const w = rand(34, 72), h = w * 0.6;
         const el = document.createElement('div');
-        el.style.cssText = `position:absolute;width:${size.toFixed(1)}px;height:${size.toFixed(1)}px;border-radius:50%;background:${color};will-change:transform;`;
-        const y0 = r.top - 6; el.style.left = rand(r.left, r.right).toFixed(1) + 'px'; el.style.top = y0.toFixed(1) + 'px';
-        return { el, y0, y: 0, vy: rand(vyR[0], vyR[1]), amp: rand(8, 16), period: rand(5000, 8000), phase: rand(0, Math.PI * 2), age: 0 };
+        el.style.cssText = `position:absolute;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;border-radius:50%;background:rgba(214,234,220,0.10);filter:blur(9px);will-change:transform,opacity;opacity:0;`;
+        el.style.left = rand(r.left, r.right).toFixed(1) + 'px';
+        el.style.top = (r.bottom - h).toFixed(1) + 'px'; // along the bottom edge
+        return { el, life: rand(16000, 22000), age: 0 };
       }
-      function moveMote(s, dt) {
-        s.age += dt; s.y += s.vy * dt / 1000;
-        const dx = Math.sin(s.age / s.period * Math.PI * 2 + s.phase) * s.amp;
-        s.el.style.transform = `translate(${dx.toFixed(1)}px, ${s.y.toFixed(1)}px)`;
+      function moveMist(s, dt) {
+        s.age += dt;
+        const t = s.age / s.life; // 0..1 over life
+        const dx = 18 * t, dy = -64 * t, sc = 0.8 + 0.7 * t; // rise 64, drift +18, scale 0.8->1.5
+        s.el.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${sc.toFixed(2)})`;
+        // opacity ramps 0 -> 1 over the first 30% of life, then 1 -> 0.
+        const op = t < 0.3 ? t / 0.3 : (1 - t) / 0.7;
+        s.el.style.opacity = Math.max(0, op).toFixed(2);
       }
-      const moteDespawn = (s, ctx) => (s.y0 + s.y) > ctx.rect().bottom + 8;
-      Ambient.register('mochi', {
-        maxSprites: 7, spawnEveryMs: 4000, spawnJitter: 1500,
-        makeSprite: (seed, ctx) => makeMote(ctx, [4, 8]), move: moveMote, shouldDespawn: moteDespawn,
+      const mistDespawn = (s) => s.age >= s.life;
+      Ambient.register('canopy', {
+        maxSprites: 5, spawnEveryMs: 3600, spawnJitter: 1800,
+        makeSprite: (seed, ctx) => makeMist(ctx), move: moveMist, shouldDespawn: mistDespawn,
       });
-      Ambient.register('mochi', {
-        maxSprites: 1, spawnEveryMs: 5000, spawnJitter: 2000, container: landingCards,
-        makeSprite: (seed, ctx) => makeMote(ctx, [3, 5]), move: moveMote, shouldDespawn: moteDespawn,
+      // Bird: a tiny bar that crosses the full width left to right while rising,
+      // fading in and out around a 0.4 peak. transform + opacity only.
+      function makeBird(ctx) {
+        const r = ctx.rect();
+        const el = document.createElement('div');
+        el.style.cssText = 'position:absolute;left:0;width:11px;height:3px;border-radius:2px;background:#b9cdba;will-change:transform,opacity;opacity:0;';
+        el.style.top = rand(r.top + r.height * 0.12, r.top + r.height * 0.4).toFixed(1) + 'px';
+        return { el, x: -20, age: 0 };
+      }
+      function moveBird(s, dt, ctx) {
+        s.age += dt;
+        const t = Math.min(1, s.age / 18000);   // full crossing over 18s
+        s.x = -20 + (ctx.W() + 60) * t;          // -20 -> W + 40
+        s.el.style.transform = `translate(${s.x.toFixed(1)}px, ${(-20 * t).toFixed(1)}px)`; // rise 20px
+        const op = 0.4 * Math.min(1, Math.min(t, 1 - t) / 0.15); // ramp in/out, 0.4 peak
+        s.el.style.opacity = Math.max(0, op).toFixed(2);
+      }
+      const birdDespawn = (s, ctx) => s.x > ctx.W() + 40;
+      Ambient.register('canopy', {
+        maxSprites: 1, spawnEveryMs: 26000, spawnJitter: 12000,
+        makeSprite: (seed, ctx) => makeBird(ctx), move: moveBird, shouldDespawn: birdDespawn,
       });
 
       // PAPER registers nothing by design: its identity is stillness. Its static
@@ -5168,18 +5175,17 @@
       Ambient.announce();
     })();
 
-    // ── Static theme ink (batch 40): PAPER + MOCHI craft that must render even
+    // ── Static theme decor (batch 40/53): PAPER + CANOPY craft that must render even
     // under reduced motion, so it lives OUTSIDE the ambient engine. Everything
     // here is non-animated, aria-hidden, pointer-events none, and gated by CSS
     // to its own scheme out of game. Rebuilt on scheme / landing / resize. ──
     (function ThemeStaticDecor() {
       const paperLayer = document.getElementById('paper-decor');
-      const mochiLayer = document.getElementById('mochi-decor');
-      if (!paperLayer || !mochiLayer) return;
+      const canopyLayer = document.getElementById('canopy-decor');
+      if (!paperLayer || !canopyLayer) return;
       const rand = (a, b) => a + Math.random() * (b - a);
       const scheme = () => document.documentElement.getAttribute('data-scheme') || 'midnight';
       const W = () => window.innerWidth, H = () => window.innerHeight;
-      let biteRO = null, bitten = [];
 
       // ---- PAPER: splatter anatomy, coffee ring, ink trails, underlines v2 ----
       // One splatter = a multi-lobe core, a few tendrils ending in teardrops,
@@ -5216,22 +5222,44 @@
       }
       function buildPaper() {
         let inner = '';
-        // Scatter splatters at random (non-uniform) positions, no two overlapping.
-        // They sit on the fixed layer behind the cards, so most fall in the
-        // gutters; the placement just reads as organic rather than one-per-corner.
+        // Content-aware rejection (batch 53): the fix for splats landing under text.
+        // Collect the readable surfaces as exclusion rects (viewport px from
+        // getBoundingClientRect, expanded 8px) and reject any candidate whose
+        // GROWN bbox overlaps one. A drip grows to sz*1.7 in length and then
+        // .ink-drip scaleY(3)'s it over 30s, so the placed size is NOT enough - the
+        // bottom must use the grown extent, else a clear drip runs into text later.
+        const pad = 8;
+        const exclusions = [...document.querySelectorAll('.landing-card, #pre-game, .card-title, .hc-btn, #header-controls')]
+          .map(el => el.getBoundingClientRect())
+          .filter(r => r.width && r.height)
+          .map(r => ({ left: r.left - pad, right: r.right + pad, top: r.top - pad, bottom: r.bottom + pad }));
+        const hitsContent = (l, t, r, b) => exclusions.some(e => l < e.right && r > e.left && t < e.bottom && b > e.top);
+        // Scatter splatters at random (non-uniform) positions, no two overlapping
+        // and none growing into content.
         const placed = [], target = 2 + (Math.random() * 2 | 0);
         let guard = 0;
         while (placed.length < target && guard++ < 240) {
           const x = rand(W() * 0.04, W() * 0.96), y = rand(H() * 0.05, H() * 0.95), sz = rand(22, 54);
           if (placed.some(p => Math.hypot(p.x - x, p.y - y) < (p.sz + sz) * 0.7)) continue;
+          // grown bbox: drips reach sz*1.7 then scaleY(3), so bottom uses sz*1.7*3.
+          if (hitsContent(x - sz * 0.55, y - sz * 0.55, x + sz * 0.55, y + sz * 0.1 + sz * 1.7 * 3)) continue;
           placed.push({ x, y, sz }); inner += paperSplat(x, y, sz);
         }
-        // Coffee ring placed clear of every splatter (retry until it fits).
+        // Guard exhausted before target: keep whatever landed, with a floor of 1.
+        if (placed.length === 0) {
+          const x = rand(W() * 0.04, W() * 0.96), y = rand(H() * 0.05, H() * 0.95), sz = rand(22, 54);
+          placed.push({ x, y, sz }); inner += paperSplat(x, y, sz);
+        }
+        // Coffee ring placed clear of every splatter AND off content (retry until
+        // it fits; g2 guard keeps the same accept-what-you-have fallback).
         const cdia = rand(128, 164), cr = cdia / 2;
         let cx = W() * 0.5, cy = H() * 0.5, g2 = 0;
         do {
           cx = rand(cr + 12, W() - cr - 12); cy = rand(cr + 12, H() - cr - 12);
-        } while (g2++ < 300 && !placed.every(p => Math.hypot(p.x - cx, p.y - cy) > cr + p.sz * 0.6 + 16));
+        } while (g2++ < 300 && (
+          !placed.every(p => Math.hypot(p.x - cx, p.y - cy) > cr + p.sz * 0.6 + 16)
+          || hitsContent(cx - cr - 12, cy - cr - 12, cx + cr + 12, cy + cr + 12)
+        ));
         inner += paperCoffeeRing(cx, cy, cdia);
         paperLayer.innerHTML = `<svg width='100%' height='100%' viewBox='0 0 ${W()} ${H()}' fill='#1f232c' preserveAspectRatio='none' aria-hidden='true'>${inner}</svg>`;
         buildUnderlines();
@@ -5256,126 +5284,109 @@
         });
       }
 
-      // ---- MOCHI: dust patches, cream swirl, sprinkles, crumbs, cookie bite ----
-      // Cacao dust: sparse + faint (a dusting, not a blot).
-      function dustPatch(cx, cy, R) {
-        const n = 12 + (Math.random() * 10 | 0); let dots = '';
-        for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, d = R * Math.pow(Math.random(), 1.7); dots += `<circle cx='${(cx + Math.cos(a) * d).toFixed(1)}' cy='${(cy + Math.sin(a) * d).toFixed(1)}' r='${rand(0.4, 0.9).toFixed(2)}' fill='rgba(74,43,32,${rand(0.28, 0.5).toFixed(2)})'/>`; }
-        return dots;
+      // ---- CANOPY (batch 53): god rays, dappled floor, banana leaves, vines ----
+      // One SVG, four sub-layers painted back to front. All static except the
+      // god-ray opacity breathe and the vine sway, both CSS keyframes killed by
+      // the reduced-motion rule on #canopy-decor *.
+
+      // 4a God rays: each shaft has a cross-gradient (feathered sides, off-centre
+      // core) and a length-gradient mask (bright at the top, gone at the floor),
+      // rotated 12deg about its top-centre, blurred, and breathing in opacity.
+      function canopyRays(w, h) {
+        const shafts = [
+          { x: 0.10, w: 46, lo: 38, hi: 55, d: 0 },
+          { x: 0.36, w: 24, lo: 44, hi: 60, d: 6 },
+          { x: 0.62, w: 58, lo: 34, hi: 52, d: 12 },
+          { x: 0.87, w: 20, lo: 42, hi: 58, d: 3 },
+        ];
+        // Shared length gradient + mask (objectBoundingBox, so it fits and rotates
+        // with each shaft). White -> 45% -> black = opaque top, fading to the floor.
+        let defs = "<linearGradient id='crayL' x1='0' y1='0' x2='0' y2='1'>" +
+          "<stop offset='0%' stop-color='#fff'/><stop offset='55%' stop-color='rgba(255,255,255,0.45)'/><stop offset='100%' stop-color='#000'/></linearGradient>" +
+          "<mask id='crayM' maskContentUnits='objectBoundingBox'><rect width='1' height='1' fill='url(#crayL)'/></mask>";
+        let body = '';
+        shafts.forEach((s, i) => {
+          defs += `<linearGradient id='cray${i}' x1='0' y1='0' x2='1' y2='0'>` +
+            "<stop offset='0%' stop-color='rgba(246,236,196,0)'/>" +
+            `<stop offset='${s.lo}%' stop-color='rgba(246,236,196,0.075)'/>` +
+            `<stop offset='${s.hi}%' stop-color='rgba(246,236,196,0.075)'/>` +
+            "<stop offset='100%' stop-color='rgba(246,236,196,0)'/></linearGradient>";
+          const cx = s.x * w, rx = cx - s.w / 2;
+          body += `<g transform='rotate(12 ${cx.toFixed(1)} -30)' style='filter:blur(7px);animation:canopyRay 20s ease-in-out infinite;animation-delay:${s.d}s;'>` +
+            `<rect x='${rx.toFixed(1)}' y='-30' width='${s.w}' height='${(h + 60).toFixed(0)}' fill='url(#cray${i})' mask='url(#crayM)'/></g>`;
+        });
+        return { defs, body };
       }
-      function creamSwirl(x, y) {
-        return `<g transform='translate(${(x - 20).toFixed(1)} ${(y - 24).toFixed(1)})'>` +
-          "<ellipse cx='20' cy='34' rx='13' ry='6' fill='#f0b7c8'/><ellipse cx='16' cy='32' rx='5' ry='2.5' fill='#f7d3de'/>" +
-          "<path d='M8 34 Q20 30 32 34' stroke='#e498b0' stroke-width='0.8' fill='none'/>" +
-          "<ellipse cx='20' cy='27' rx='9' ry='4.5' fill='#f0b7c8'/><ellipse cx='17' cy='25.5' rx='3.5' ry='2' fill='#f7d3de'/>" +
-          "<path d='M12 27 Q20 24 28 27' stroke='#e498b0' stroke-width='0.8' fill='none'/>" +
-          "<path d='M15 21 Q20 16 25 21 Q27 24 23 24 Q28 22 26 19' fill='#f0b7c8'/><ellipse cx='18' cy='20' rx='2.4' ry='1.4' fill='#f7d3de'/>" +
-          "<circle cx='14' cy='30' r='0.7' fill='#5a3a2b'/><circle cx='25' cy='28' r='0.7' fill='#5a3a2b'/><circle cx='20' cy='23' r='0.6' fill='#5a3a2b'/><circle cx='22' cy='33' r='0.7' fill='#5a3a2b'/></g>";
-      }
-      function sprinkles(x, y) {
-        let s = ''; const n = 3 + (Math.random() * 3 | 0);
-        for (let i = 0; i < n; i++) { const c = Math.random() < 0.2 ? '#f0b7c8' : '#5a3a2b'; s += `<circle cx='${(x + rand(-7, 7)).toFixed(1)}' cy='${(y + rand(-7, 7)).toFixed(1)}' r='${rand(1, 1.5).toFixed(2)}' fill='${c}'/>`; }
+
+      // 4b Dappled floor light: soft pools where the shafts land, correlated to the
+      // shaft x by the 12deg fall (x + H*tan12), plus two smaller random pools.
+      function canopyFloor(w, h) {
+        const tan12 = 0.2126;
+        const spots = [0.10, 0.36, 0.62, 0.87].map(sx => ({ x: sx * w + h * tan12 + rand(-30, 30), rxMax: 44 }));
+        spots.push({ x: rand(w * 0.1, w * 0.9), rxMax: 26 }, { x: rand(w * 0.1, w * 0.9), rxMax: 26 });
+        let s = '';
+        spots.forEach(p => {
+          const cy = rand(h * 0.72, h * 0.96);
+          let g = "<g style='filter:blur(10px);'>";
+          for (let i = 0; i < 3; i++) {
+            g += `<ellipse cx='${(p.x + rand(-14, 14)).toFixed(1)}' cy='${(cy + rand(-5, 5)).toFixed(1)}' rx='${rand(18, p.rxMax).toFixed(1)}' ry='${rand(6, 14).toFixed(1)}' fill='#f6ecc4' fill-opacity='${rand(0.045, 0.075).toFixed(3)}'/>`;
+          }
+          s += g + '</g>';
+        });
         return s;
       }
-      function crumbs(x, y) {
-        let s = ''; const n = 4 + (Math.random() * 3 | 0);
-        for (let i = 0; i < n; i++) s += `<circle cx='${(x + rand(-10, 10)).toFixed(1)}' cy='${(y + rand(-10, 10)).toFixed(1)}' r='${rand(1, 2.4).toFixed(1)}' fill='rgba(90,58,43,${rand(0.5, 0.8).toFixed(2)})'/>`;
+
+      // 4c Banana leaves: one <symbol> (broad blade, central midrib, two baked wind
+      // tears) reused via <use> from the left and right edges in two depth bands.
+      const BLEAF = "<symbol id='bleaf' viewBox='0 0 200 70'>" +
+        "<path d='M6 35 C 34 12, 82 6, 118 8 L 121 27 L 126 8 C 158 11, 182 20, 196 35 C 182 50, 158 59, 126 62 L 121 43 L 118 62 C 82 64, 34 58, 6 35 Z'/>" +
+        "<path d='M8 35 L194 35' stroke='rgba(255,255,255,0.12)' stroke-width='1.6' fill='none'/></symbol>";
+      function canopyLeaves(w, h) {
+        let s = '';
+        const place = (fillVar, op, y, width, fromLeft) => {
+          const ht = width * 70 / 200;
+          const deg = fromLeft ? rand(-18, -4) : rand(182, 196);
+          // Base sits off-screen: pivot just past the left/right edge, blade sweeps in.
+          const tx = fromLeft ? rand(-40, -10) : (w + rand(10, 40));
+          s += `<use href='#bleaf' width='${width.toFixed(0)}' height='${ht.toFixed(1)}' style='fill:${fillVar}' fill-opacity='${op}' transform='translate(${tx.toFixed(1)} ${y.toFixed(1)}) rotate(${deg.toFixed(1)})'/>`;
+        };
+        // far band (2), then near band (4); leaves alternate entering from L / R.
+        for (let i = 0; i < 2; i++) place('var(--frond-far)', 0.5, rand(h * 0.80, h * 0.88), rand(180, 195), i % 2 === 0);
+        for (let i = 0; i < 4; i++) place('var(--frond-deep)', 1.0, rand(h * 0.86, h * 0.95), rand(170, 210), i % 2 === 0);
         return s;
       }
-      function buildMochi() {
-        let inner = '';
-        // a little cacao dust (subtle) ...
-        const dustSpots = [[W() * 0.12, H() * 0.82], [W() * 0.86, H() * 0.8], [W() * 0.5, H() * 0.9]];
-        for (let i = 0, nd = 2 + (Math.random() * 2 | 0); i < nd; i++) { const [sx, sy] = dustSpots[i % dustSpots.length]; inner += dustPatch(sx + rand(-24, 24), sy + rand(-18, 18), rand(14, 24)); }
-        // ... and more piped cream dollops.
-        const creamSpots = [[W() * 0.72, H() * 0.28], [W() * 0.2, H() * 0.34], [W() * 0.56, H() * 0.66], [W() * 0.88, H() * 0.58], [W() * 0.34, H() * 0.7]];
-        for (let i = 0, nc = 3 + (Math.random() * 2 | 0); i < nc; i++) { const [sx, sy] = creamSpots[i % creamSpots.length]; inner += creamSwirl(sx + rand(-18, 18), sy + rand(-14, 14)); }
-        inner += sprinkles(W() * 0.28, H() * 0.4) + sprinkles(W() * 0.64, H() * 0.24) + sprinkles(W() * 0.82, H() * 0.52);
-        inner += crumbs(W() * 0.44, H() * 0.72);
-        mochiLayer.innerHTML = `<svg width='100%' height='100%' viewBox='0 0 ${W()} ${H()}' preserveAspectRatio='none' aria-hidden='true'>${inner}</svg>`;
-        buildBite();
-      }
-      // Bite: a rounded-rect card (radius 20, matching the mochi border) with ONE
-      // corner chewed off. The bitten corner is a concave scalloped scoop built
-      // from smooth quadratic bumps (no fixed-radius arc spikes). The same path
-      // is the card's clip AND is stroked by an overlay so the bite keeps the
-      // card's outline all the way around.
-      const BITE_R = 20, BITE_STROKE = '#dcc3a0';
-      // Scalloped concave edge A->B, bumps bulging toward the interior (center).
-      function scallop(ax, ay, bx, by, cxp, cyp, teeth) {
-        const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
-        const ux = dx / len, uy = dy / len; let nx = -uy, ny = ux;
-        const mx = (ax + bx) / 2, my = (ay + by) / 2;
-        if ((cxp - mx) * nx + (cyp - my) * ny < 0) { nx = -nx; ny = -ny; }
-        const seg = len / teeth, depth = seg * 0.7; let d = '';
-        for (let i = 0; i < teeth; i++) {
-          const px = ax + ux * seg * (i + 1), py = ay + uy * seg * (i + 1);
-          const mmx = ax + ux * seg * (i + 0.5), mmy = ay + uy * seg * (i + 0.5);
-          d += ` Q${(mmx + nx * depth).toFixed(1)} ${(mmy + ny * depth).toFixed(1)} ${px.toFixed(1)} ${py.toFixed(1)}`;
-        }
-        return d;
-      }
-      // corner: 'tl'|'tr'|'br'|'bl'. Returns the full clipped/stroked card path.
-      function biteShape(w, h, corner, R, teeth) {
-        const r = Math.min(BITE_R, w / 2, h / 2);
-        R = Math.min(R, w * 0.42, h * 0.42);
-        const cx = w / 2, cy = h / 2;
-        // For each corner, k = R if bitten else r; before/after points + a flag.
-        const kk = (c) => c === corner ? R : r;
-        const seg = (c, before, after, cpt) => c === corner
-          ? scallop(before[0], before[1], after[0], after[1], cx, cy, teeth)
-          : ` A${r} ${r} 0 0 1 ${after[0].toFixed(1)} ${after[1].toFixed(1)}`;
-        const kTR = kk('tr'), kBR = kk('br'), kBL = kk('bl'), kTL = kk('tl');
-        const TL_after = [kTL, 0];
-        const TR_before = [w - kTR, 0], TR_after = [w, kTR];
-        const BR_before = [w, h - kBR], BR_after = [w - kBR, h];
-        const BL_before = [kBL, h], BL_after = [0, h - kBL];
-        const TL_before = [0, kTL];
-        let d = `M${TL_after[0].toFixed(1)} 0`;
-        d += ` L${TR_before[0].toFixed(1)} 0` + seg('tr', TR_before, TR_after);
-        d += ` L${w} ${BR_before[1].toFixed(1)}` + seg('br', BR_before, BR_after);
-        d += ` L${BL_before[0].toFixed(1)} ${h}` + seg('bl', BL_before, BL_after);
-        d += ` L0 ${TL_before[1].toFixed(1)}` + seg('tl', TL_before, TL_after);
-        return d + ' Z';
-      }
-      function buildBite() {
-        if (biteRO) { biteRO.disconnect(); biteRO = null; }
-        bitten = [];
-        // Bite a random subset (2-3) of the interactive cards, one corner each.
-        const corners = ['tl', 'tr', 'br', 'bl'];
-        const ids = ['card-daily', 'card-practice', 'card-duel', 'card-mp'].filter(() => true);
-        for (let i = ids.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [ids[i], ids[j]] = [ids[j], ids[i]]; }
-        ids.slice(0, 2 + (Math.random() < 0.5 ? 1 : 0)).forEach(id => {
-          const card = document.getElementById(id);
-          if (!card) return;
-          const seed = { corner: corners[(Math.random() * 4) | 0], R: rand(30, 48), teeth: 3 + (Math.random() < 0.5 ? 1 : 0) };
-          const overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          overlay.setAttribute('class', 'md-bite-outline'); overlay.setAttribute('aria-hidden', 'true'); overlay.setAttribute('preserveAspectRatio', 'none');
-          overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:visible;';
-          card.appendChild(overlay);
-          card.style.borderColor = 'transparent'; // overlay carries the outline; avoids a double line
-          bitten.push({ card, overlay, seed });
+
+      // 4d Hanging vines and fruit: a canopy band across the top with 5 swaying
+      // vines (a clustered pair at 0.13/0.136), 3 of them ending in a fruit.
+      function canopyVines(w, h) {
+        let out = `<rect x='0' y='0' width='${w.toFixed(0)}' height='22' style='fill:var(--frond-deep)'/>`;
+        const vines = [
+          { x: 0.13, fruit: 'var(--fruit-1)', d: 0 },
+          { x: 0.136, fruit: null, d: 2.4 },
+          { x: 0.47, fruit: 'var(--fruit-2)', d: 4.2 },
+          { x: 0.76, fruit: 'var(--fruit-3)', d: 1.1 },
+          { x: 0.88, fruit: null, d: 3 },
+        ];
+        vines.forEach(v => {
+          const vx = v.x * w, len = rand(56, 104), y2 = 22 + len;
+          let g = `<g style='transform-box:fill-box;transform-origin:top center;animation:canopySway 11s ease-in-out infinite;animation-delay:${v.d}s;'>`;
+          g += `<line x1='${vx.toFixed(1)}' y1='22' x2='${vx.toFixed(1)}' y2='${y2.toFixed(1)}' style='stroke:var(--frond-deep)' stroke-width='2' opacity='0.34'/>`;
+          if (v.fruit) g += `<circle cx='${vx.toFixed(1)}' cy='${y2.toFixed(1)}' r='${rand(3.5, 5.5).toFixed(1)}' style='fill:${v.fruit}' opacity='${rand(0.80, 0.85).toFixed(2)}'/>`;
+          out += g + '</g>';
         });
-        const apply = () => bitten.forEach(({ card, overlay, seed }) => {
-          const w = card.offsetWidth, h = card.offsetHeight;
-          if (!w || !h) return;
-          const d = biteShape(w, h, seed.corner, seed.R, seed.teeth);
-          card.style.clipPath = `path('${d}')`;
-          overlay.setAttribute('viewBox', `0 0 ${w} ${h}`);
-          overlay.innerHTML = `<path d='${d}' fill='none' stroke='${BITE_STROKE}' stroke-width='3'/>`;
-        });
-        apply();
-        if (window.ResizeObserver && bitten.length) { biteRO = new ResizeObserver(apply); bitten.forEach(({ card }) => biteRO.observe(card)); }
+        return out;
       }
-      function clearBites() {
-        if (biteRO) { biteRO.disconnect(); biteRO = null; }
-        bitten.forEach(({ card, overlay }) => { card.style.clipPath = ''; card.style.borderColor = ''; if (overlay.parentNode) overlay.remove(); });
-        bitten = [];
+
+      function buildCanopy() {
+        const w = W(), h = H();
+        const rays = canopyRays(w, h);
+        const inner = `<defs>${rays.defs}${BLEAF}</defs>` +
+          rays.body + canopyFloor(w, h) + canopyLeaves(w, h) + canopyVines(w, h);
+        canopyLayer.innerHTML = `<svg width='100%' height='100%' viewBox='0 0 ${w} ${h}' preserveAspectRatio='none' aria-hidden='true'>${inner}</svg>`;
       }
       function clearDecor() {
-        paperLayer.innerHTML = ''; mochiLayer.innerHTML = '';
+        paperLayer.innerHTML = ''; canopyLayer.innerHTML = '';
         document.querySelectorAll('.pd-underline').forEach(u => u.remove());
-        clearBites();
       }
 
       let last = '';
@@ -5390,7 +5401,7 @@
         clearDecor();
         if (inGame) return;
         if (s === 'paper') buildPaper();
-        else if (s === 'mochi') buildMochi();
+        else if (s === 'canopy') buildCanopy();
       }
       let rzT = null;
       window.addEventListener('resize', () => { clearTimeout(rzT); rzT = setTimeout(() => { last = ''; rebuild(); }, 200); });
@@ -6066,13 +6077,13 @@
     // the head script). Tier colors and the semantic accents (valid lime,
     // danger red) are fixed; each scheme brings its own brand accent and
     // neutral palette. Swatches: bg, surface, text, that scheme's accent. ──
-    const LIGHT_SCHEMES = new Set(['paper', 'mochi']); // particle colors darken on these
+    const LIGHT_SCHEMES = new Set(['paper']); // particle colors darken on these
     const SCHEMES = [
       ['midnight', 'Midnight', ['#17191d', '#22242a', '#e9eaee', '#ff9f1c']],
       ['paper',    'Paper',    ['#edeae2', '#f7f4ea', '#1f232c', '#b3541e']],
       ['void',     'Void',     ['#060312', '#1a1030', '#ece6f7', '#b866ff']],
       ['tide',     'Tide',     ['#0c1a29', '#3b3226', '#f2e7cf', '#ff7a5c']],
-      ['mochi',    'Mochi',    ['#e3c9a3', '#f3e6d0', '#33201a', '#b8455f']],
+      ['canopy',   'Canopy',   ['#081410', '#0f2418', '#eef3e9', '#f0e2b0']],
     ];
     const schemePopover = document.getElementById('scheme-popover');
     function buildSchemePopover() {
