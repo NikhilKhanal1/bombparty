@@ -1,0 +1,5 @@
+# Curated dictionary removals. One word per line, lowercase.
+# Words listed here are excluded from the playable dictionary at load time.
+# tiers-v2.txt does NOT need regeneration: a removed word simply stops
+# validating and never appears as a prompt answer again.
+# Lines starting with # are comments; blank lines are ignored.

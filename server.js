@@ -1238,6 +1238,20 @@ const SABOTAGE_SETTINGS = { timerDuration: 10, startingLives: 3, stringLength: 3
 const READY_WINDOW_MS = 30000; // both players must ready within this window or the match aborts
 const GRACE_MS = Number(process.env.BP_GRACE_MS) || 30000; // a disconnected seat is held (reconnectable) this long before removal (env-overridable for tests)
 
+// ── AFK skip (batch 52) ──────────────────────────────────────────────────────
+// A player who lets the fuse burn out on consecutive turns without any input is
+// idle and holds the room hostage (each of their turns costs a full fuse). We
+// escalate on CONSECUTIVE full-fuse timeouts, reset by ANY submission (a wrong
+// word is still presence): after AFK_SOFT_TIMEOUTS their next fuse is shortened
+// to AFK_SHORT_FUSE_MS, and at AFK_RETIRE_TIMEOUTS they are auto-retired through
+// the normal elimination path with reason "away". Timeouts that happen while a
+// seat is held in reconnect grace (batch 37) still count: grace protects the
+// seat, not the room's time. Scramble handles idleness via its shared timer and
+// only relabels a 3-miss streak "away" (no retire).
+const AFK_SOFT_TIMEOUTS = 2;      // consecutive timeouts before the fuse shortens
+const AFK_RETIRE_TIMEOUTS = 3;    // consecutive timeouts before auto-retire ("away")
+const AFK_SHORT_FUSE_MS = 4000;   // the shortened fuse for a flagged-idle turn
+
 // ── Scramble mode (simultaneous rounds) ──────────────────────────────────────
 // Everyone faces one shared string per round with hidden inputs; the first
 // valid claim of a word locks it out for the rest of the game. At the horn the
@@ -1569,7 +1583,7 @@ function startTurn(code) {
   if (inOvertime && !game.otCycle) {
     game.otCycle = { length: Math.max(1, aliveNow), turns: 0, decrements: 0 };
   }
-  const effTimer = inOvertime
+  let effTimer = inOvertime
     ? Math.max(OVERTIME_MIN_TIMER, game.settings.timerDuration - 0.5 * game.otCycle.decrements)
     : game.settings.timerDuration;
   if (inOvertime) {
@@ -1586,6 +1600,14 @@ function startTurn(code) {
   if (inOvertime && !game.overtimeAnnounced) {
     game.overtimeAnnounced = true;
     io.to(code).emit('overtime:start');
+  }
+
+  // AFK soft penalty (batch 52): once a player has let the fuse burn out
+  // AFK_SOFT_TIMEOUTS times in a row, their subsequent turns run on a
+  // shortened fuse so an idle seat can't keep burning full fuses. Any
+  // submission resets afkTimeouts (see submit_word), restoring the normal fuse.
+  if (game.players[game.currentIndex].afkTimeouts >= AFK_SOFT_TIMEOUTS) {
+    effTimer = Math.min(effTimer, AFK_SHORT_FUSE_MS / 1000);
   }
 
   // String persistence: a failed prompt passes along with a fresh fuse until
@@ -1637,7 +1659,13 @@ function onTurnTimeout(code) {
   game.turnTimer = null;
 
   const current = game.players[game.currentIndex];
-  current.lives = Math.max(0, current.lives - 1);
+  // AFK escalation (batch 52): this full-fuse timeout was another turn with no
+  // input. On the AFK_RETIRE_TIMEOUTS-th consecutive one, retire the seat by
+  // dropping every remaining life at once, funneling into the normal lives<=0
+  // elimination below (no parallel path) with reason "away".
+  current.afkTimeouts += 1;
+  const afkRetire = current.afkTimeouts >= AFK_RETIRE_TIMEOUTS;
+  current.lives = afkRetire ? 0 : Math.max(0, current.lives - 1);
   current.stats.livesLost += 1;
   current.stats.currentStreak = 0; // a timeout breaks the valid-word streak
   // Batch 43: the bomb exploded on this player's turn - a miss for the safety meter.
@@ -1670,6 +1698,7 @@ function onTurnTimeout(code) {
     playerName: current.name,
     lives: current.lives,
     eliminated: current.lives === 0,
+    reason: afkRetire ? 'away' : null, // batch 52: elimination presentation shows "away" for an AFK retire
   };
   if (!persistence) {
     // Everyone may see the answer: the string dies with this turn.
@@ -1890,6 +1919,7 @@ function startScrambleRound(code) {
   game.round += 1;
   game.phase = 'round';
   game.roundSubs = new Map();
+  game.roundInput = new Set(); // batch 52: ids that produced ANY input this round (presence)
 
   // Overtime, simultaneous version: rounds ARE the cycle, so the timer shrinks
   // 0.5s per round past the threshold, floored at OVERTIME_MIN_TIMER. This
@@ -1930,6 +1960,17 @@ function onScrambleTimeout(code) {
   // Snapshot the field entering resolution (before any life loss).
   const alive = game.players.filter(p => p.lives > 0);
   const nonSubmitters = alive.filter(p => !game.roundSubs.has(p.id));
+
+  // AFK relabel (batch 52): a round produced with no input at all extends the
+  // player's zero-input miss streak; any input this round (a wrong word counts)
+  // resets it. Once a player crosses AFK_RETIRE_TIMEOUTS consecutive zero-input
+  // misses, the reveal marks their station "away" instead of "no word". This is
+  // presentation only: lives already retire an idle scramble seat naturally.
+  for (const p of alive) {
+    if (game.roundInput.has(p.id)) p.scrambleMissStreak = 0;
+    else p.scrambleMissStreak += 1;
+  }
+  const awayIds = alive.filter(p => p.scrambleMissStreak >= AFK_RETIRE_TIMEOUTS).map(p => p.id);
   // Batch 43: every living player who converted nothing this round missed it.
   for (const p of nonSubmitters) {
     storage.recordTurnMiss({
@@ -1985,6 +2026,7 @@ function onScrambleTimeout(code) {
     submissions,
     losers: losers.map(p => ({ id: p.id, name: p.name })),
     nonSubmitters: nonSubmitters.map(p => p.id),
+    away: awayIds, // batch 52: idle stations (3+ zero-input misses) show "away", not "no word"
     lives: game.players.map(clientPlayer),
     eliminated,
   });
@@ -2016,6 +2058,9 @@ function handleScrambleSubmit(code, socket, word) {
   const normalized = word.trim().toLowerCase();
   if (!normalized) return;
   touch(code);
+  // AFK presence (batch 52): any real submission this round, valid or not, is
+  // input; it clears this player's zero-input miss streak (see onScrambleTimeout).
+  game.roundInput.add(player.id);
 
   const reject = (reason) => {
     socket.emit('word_rejected', {
@@ -2148,6 +2193,8 @@ function beginGame(code) {
     avatarAnimal: p.avatarAnimal || null,
     flairTitle: p.flairTitle || null,
     lives: room.settings.startingLives,
+    afkTimeouts: 0,      // batch 52: classic consecutive full-fuse timeouts (reset by any submission)
+    scrambleMissStreak: 0, // batch 52: scramble consecutive zero-input missed rounds
     alphabet: new Set(),
     stats: {
       words: [],          // valid words: {word, length, timeMs, prompt}
@@ -2180,6 +2227,7 @@ function beginGame(code) {
       phase: 'round',         // 'round' | 'reveal'
       roundStartedAt: null,
       roundSubs: new Map(),   // socketId -> { word, points, tier, ms }; first valid locks
+      roundInput: new Set(),  // batch 52: ids that produced ANY input this round (presence)
     };
     io.to(code).emit('game_start');
     broadcastLobby();
@@ -2528,6 +2576,10 @@ io.on('connection', (socket) => {
     const normalized = word.trim().toLowerCase();
     if (!normalized) return;
     touch(code);
+
+    // AFK presence (batch 52): any real submission by the current player, valid
+    // or not, proves they are present and resets their consecutive-timeout count.
+    current.afkTimeouts = 0;
 
     // Sabotage: before dictionary validation, reject any word using a disabled
     // letter. This is a free retry exactly like an invalid word (turnAttempts

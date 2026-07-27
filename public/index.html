@@ -315,7 +315,7 @@
       pointer-events: none;
       background: radial-gradient(ellipse 75% 75% at 50% 48%, transparent 42%, var(--vignette) 100%);
     }
-    /* Fuse-linked red edge breathing (Dynamic background feature): a second
+    /* Fuse-linked red edge breathing (Fuse glow feature): a second
        vignette in the danger color, shown only in the final seconds of a
        turn. Animates opacity only (composited). */
     #vignette-danger {
@@ -472,7 +472,8 @@
     h2.accent-teal { color: var(--cool); }
     h2.accent-pink { color: var(--pink); }
     h2.accent-gold { color: var(--gold-2); }
-    h2.accent-teal .icon, h2.accent-pink .icon, h2.accent-gold .icon {
+    h2.accent-blue { color: var(--blue); } /* batch 52: the Mode zone's district color */
+    h2.accent-teal .icon, h2.accent-pink .icon, h2.accent-gold .icon, h2.accent-blue .icon {
       color: inherit;
       opacity: 0.85;
     }
@@ -1213,6 +1214,20 @@
       border-radius: 6px;
     }
     .icon-btn svg { width: 18px; height: 18px; }
+    /* Batch 52: the settings gear carries a visible "Settings" label at wide
+       viewports (icon-only below 760px). Mirrors the #chat-toggle labelled-icon
+       pattern; the label is part of the same button, never a second control.
+       (--text-secondary in the spec; this scheme's muted-text var is --text-muted.) */
+    .hc-settings-label { display: none; font-size: 13px; color: var(--text-muted); font-weight: 600; }
+    @media (min-width: 760px) {
+      #hc-scheme-btn { width: auto; gap: 6px; padding: 0 12px; }
+      #hc-scheme-btn .hc-settings-label { display: inline; }
+    }
+    /* A collapsed docked rail shrinks the trio to a 28px icon stack; drop the label there. */
+    body.chat-collapsed #header-controls.docked #hc-scheme-btn,
+    body.solo-collapsed #header-controls.docked #hc-scheme-btn { width: 28px; padding: 0; }
+    body.chat-collapsed #header-controls.docked .hc-settings-label,
+    body.solo-collapsed #header-controls.docked .hc-settings-label { display: none; }
     #chat-toggle.collapsed { color: var(--text-muted); }
     /* The chat toggle is a labelled control: "Chat" plus a chevron that points
        the way the panel will move (right to hide, left to bring back). */
@@ -1403,6 +1418,84 @@
     @media (min-width: 720px) {
       #settings-panel { grid-template-columns: 1fr 1fr; }
     }
+    /* Batch 52: create-flow mode picker. Two tiles in the settings-panel slot,
+       collapsing to one column on narrow screens. Each tile borrows the landing
+       card language (border, radius); the SELECTED tile keeps full color with a
+       pulsing highlight ring + check badge, the other greys out. NO outer glow. */
+    #create-mode-picker {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    /* The [hidden] attribute must beat the display:grid above (UA sheet loses).
+       Used only to hide the whole selector in sabotage rooms. */
+    #create-mode-picker[hidden] { display: none; }
+    @media (max-width: 560px) {
+      #create-mode-picker { grid-template-columns: 1fr; }
+    }
+    .mode-tile {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
+      padding: 24px 20px;
+      border-radius: 12px;
+      background-color: var(--surface-2);
+      background-image: var(--noise);
+      border: 1px solid var(--border);
+      box-shadow: 0 3px 0 var(--shadow);
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.2s ease, filter 0.2s ease, background-color 0.2s ease;
+    }
+    .mode-tile[data-mode="classic"] { --tile-accent: var(--primary); }
+    .mode-tile[data-mode="scramble"] { --tile-accent: var(--purple); }
+    /* Unselected: greyed, desaturated, dimmed - clearly the not-chosen option. */
+    .mode-tile:not(.active) { opacity: 0.5; filter: grayscale(0.85); }
+    .mode-tile:not(.active) .mode-tile-icon,
+    .mode-tile:not(.active) .mode-tile-name { color: var(--text-muted); }
+    /* Hover only lifts an interactive (host) tile; the readonly container disables it. */
+    .mode-tile:hover, .mode-tile:focus-visible { transform: translateY(-2px); outline: none; }
+    .mode-tile:not(.active):hover { opacity: 0.8; filter: grayscale(0.4); }
+    #create-mode-picker.readonly .mode-tile { cursor: default; }
+    #create-mode-picker.readonly .mode-tile:hover { transform: none; }
+    /* Selected: full color, accent border + tinted fill, and a pulsing ring. */
+    .mode-tile.active {
+      opacity: 1;
+      filter: none;
+      border-color: color-mix(in srgb, var(--tile-accent) 60%, var(--border));
+      background-color: color-mix(in srgb, var(--tile-accent) 9%, var(--surface-2));
+    }
+    .mode-tile.active::after {
+      content: '';
+      position: absolute;
+      inset: -1px;
+      border-radius: 12px;
+      pointer-events: none;
+      box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--tile-accent) 55%, transparent);
+      opacity: 0.6;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .mode-tile.active::after { animation: modeTileRing 2.2s ease-in-out infinite; }
+    }
+    @keyframes modeTileRing { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+    /* Check badge in the corner of the selected tile. */
+    .mode-tile-check {
+      display: none;
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      color: var(--tile-accent);
+      line-height: 0;
+    }
+    .mode-tile-check svg { width: 18px; height: 18px; }
+    .mode-tile.active .mode-tile-check { display: inline-flex; }
+    .mode-tile-icon { color: var(--tile-accent); line-height: 0; }
+    .mode-tile-icon svg { width: 28px; height: 28px; }
+    .mode-tile-name { font-size: 20px; font-weight: 700; color: var(--tile-accent); }
+    .mode-tile-sub { font-size: 14px; color: var(--text-muted); line-height: 1.45; max-width: 24ch; }
     #start-game-btn { display: block; width: 100%; padding: 12px; font-size: 1.05rem; }
     .setting-row {
       display: flex;
@@ -4208,16 +4301,32 @@
 
           <div class="pg-divider"></div>
 
-          <h2 class="accent-gold"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</h2>
+          <!-- Batch 52: the Mode zone sits above the Settings zone, separated by a
+               thin divider (same pattern as the roster sections). Both tiles live
+               here at once; the host taps one to switch (reflected live to everyone).
+               The selected tile keeps full color with a pulsing highlight ring +
+               check badge; the other greys out. Non-hosts see the selection
+               read-only. Sabotage is matchmade-only and never appears here. -->
+          <h2 class="accent-blue" id="mode-zone-head"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Mode</h2>
+          <div id="create-mode-picker">
+            <button type="button" class="mode-tile" data-mode="classic">
+              <span class="mode-tile-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+              <span class="mode-tile-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="7"/><path fill="none" d="M14.5 9.5L17 7"/><path fill="none" d="M17 7c0-2 1.5-3.5 3.5-3.5"/><path fill="none" d="M20.5 2.5v2"/></svg></span>
+              <span class="mode-tile-name">Classic</span>
+              <span class="mode-tile-sub">Type a word containing the prompt before the bomb goes off. Last one standing wins.</span>
+            </button>
+            <button type="button" class="mode-tile" data-mode="scramble">
+              <span class="mode-tile-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+              <span class="mode-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+              <span class="mode-tile-name">Scramble</span>
+              <span class="mode-tile-sub">Everyone races the same prompt at once. Miss a round, lose a life.</span>
+            </button>
+          </div>
+
+          <div class="pg-divider" id="mode-settings-divider"></div>
+
+          <h2 class="accent-gold" id="settings-zone-head"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</h2>
           <div id="settings-panel">
-            <div class="setting-row">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-              <label>Mode</label>
-              <div class="pr-seg" id="mode-seg" role="radiogroup" aria-label="Game mode">
-                <button type="button" data-mode="classic" class="active">Classic</button>
-                <button type="button" data-mode="scramble">Scramble</button>
-              </div>
-            </div>
             <div class="setting-row">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
               <label>Timer: <strong id="timer-val">10</strong>s</label>
@@ -4335,8 +4444,9 @@
        clusters (landing header, sidebar, solo panel, corner). In-game it offsets
        left of the words/chat sidebar when open. -->
   <div id="header-controls">
-    <button id="hc-scheme-btn" class="icon-btn" title="Color scheme" aria-label="Color scheme">
+    <button id="hc-scheme-btn" class="icon-btn" title="Settings" aria-label="Settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span class="hc-settings-label">Settings</span>
     </button>
     <button id="hc-audio-btn" class="icon-btn" title="Audio settings" aria-label="Audio settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
@@ -4454,7 +4564,7 @@
     const longwordCheckbox  = document.getElementById('longword-checkbox');
     const persistenceCheckbox = document.getElementById('persistence-checkbox');
     const persistenceRow    = document.getElementById('persistence-row');
-    const modeSeg           = document.getElementById('mode-seg');
+    const createModePicker  = document.getElementById('create-mode-picker'); // batch 52
     const overtimeCheckbox  = document.getElementById('overtime-checkbox');
     const overtimeStartInput = document.getElementById('overtime-start-input');
     const overtimeOverlay   = document.getElementById('overtime-overlay');
@@ -5993,7 +6103,7 @@
         });
         schemePopover.appendChild(row);
       });
-      // Divider + Dynamic background toggle (fuse-linked ambience).
+      // Divider + Fuse glow toggle (fuse-linked ambience).
       const div = document.createElement('div');
       div.className = 'scheme-div';
       schemePopover.appendChild(div);
@@ -6001,7 +6111,7 @@
       tog.className = 'scheme-row scheme-toggle' + (dynamicBg ? ' active' : '');
       const tnm = document.createElement('span');
       tnm.className = 'scheme-name';
-      tnm.textContent = 'Dynamic background';
+      tnm.textContent = 'Fuse glow';
       const tck = document.createElement('span');
       tck.className = 'scheme-check';
       if (dynamicBg) tck.innerHTML = ICONS.check;
@@ -9330,22 +9440,42 @@
     // room_updated so joiners and non-hosts see the room's real mode.
     let selectedMode = 'classic';
     function reflectMode(mode) {
-      // Sabotage is not a room mode (it is matchmade), so only classic/scramble
-      // reach the settings panel. A sabotage room hides the panel entirely
-      // (handled where the panel is shown), so this only sees classic/scramble.
+      // Sabotage is not a room mode (it is matchmade); this only sees
+      // classic/scramble. renderModeStep hides the whole selector for sabotage.
       selectedMode = (mode === 'scramble') ? 'scramble' : 'classic';
-      modeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === selectedMode));
       // String-persistence is meaningless in scramble; stop advertising a dead
       // setting (its value is preserved for when Classic returns).
       persistenceRow.style.display = (selectedMode === 'scramble') ? 'none' : '';
     }
-    modeSeg.querySelectorAll('button').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (!amHost) return; // host-only, matching the other settings inputs
-        reflectMode(btn.dataset.mode);
-        emitSettings();
+    // Batch 52: paint the always-on mode selector. Both tiles stay on the pregame
+    // screen; the selected one is highlighted (.active), the other greys out. The
+    // whole selector + settings panel are hidden for sabotage (server-owned config).
+    // Non-hosts get a readonly selector (reflects the mode, not clickable).
+    function renderModeStep() {
+      const sabotage = currentRoomMode === 'sabotage';
+      // Sabotage rooms have a server-owned config, so the whole Mode + Settings
+      // area is hidden (the pre-game body is already hidden on join; this also
+      // covers a postgame rematch screen where it could be shown).
+      const zoneEls = ['mode-zone-head', 'mode-settings-divider', 'settings-zone-head', 'settings-panel'];
+      zoneEls.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = sabotage ? 'none' : ''; });
+      if (createModePicker) {
+        createModePicker.hidden = sabotage;
+        createModePicker.classList.toggle('readonly', !amHost);
+        createModePicker.querySelectorAll('.mode-tile').forEach(t =>
+          t.classList.toggle('active', t.dataset.mode === selectedMode));
+      }
+    }
+    if (createModePicker) {
+      createModePicker.querySelectorAll('.mode-tile').forEach(tile => {
+        tile.addEventListener('click', () => {
+          if (!amHost) return; // host-only, matching the other settings inputs
+          if (tile.dataset.mode === selectedMode) return; // already the active mode
+          reflectMode(tile.dataset.mode);
+          renderModeStep(); // optimistic highlight before the server round-trips
+          emitSettings();
+        });
       });
-    });
+    }
 
     function emitSettings() {
       socket.emit('update_settings', {
@@ -9518,12 +9648,12 @@
       persistenceCheckbox.checked = !!settings.stringPersistence;
       overtimeCheckbox.checked = settings.overtime;
       if (settings.overtimeStart != null) overtimeStartInput.value = settings.overtimeStart;
-      reflectMode(settings.mode); // sync the segmented control + hide the dead persistence row on scramble
-      // Sabotage rooms have a fixed server-owned config: hide the settings panel
+      reflectMode(settings.mode); // sync the mode label + hide the dead persistence row on scramble
+      // Batch 52: pick step 1 (mode picker) vs step 2 (settings panel). Sabotage
+      // rooms have a fixed server-owned config, so renderModeStep hides the panel
       // entirely (this also covers the postgame room screen used for rematch).
       currentRoomMode = settings.mode || currentRoomMode;
-      const settingsPanel = document.getElementById('settings-panel');
-      if (settingsPanel) settingsPanel.style.display = (settings.mode === 'sabotage') ? 'none' : '';
+      renderModeStep();
 
       timerSlider.disabled  = !isHost;
       livesSlider.disabled  = !isHost;
@@ -9532,7 +9662,6 @@
       persistenceCheckbox.disabled = !isHost;
       overtimeCheckbox.disabled = !isHost;
       overtimeStartInput.disabled = !isHost;
-      modeSeg.querySelectorAll('button').forEach(b => { b.disabled = !isHost; });
     });
 
     socket.on('chat_message', ({ name, text }) => {
@@ -9988,7 +10117,7 @@
     // Restart the loop if the reduced-motion preference is turned off at runtime.
     reducedMotion.addEventListener('change', () => { if (!reducedMotion.matches) startBgLoop(); });
 
-    // ── Fuse-linked ambience (thesis feature, behind the Dynamic background
+    // ── Fuse-linked ambience (thesis feature, behind the Fuse glow
     // toggle). The red edge pulse turns on in the final seconds of a turn and
     // off the moment it resolves; on a timeout it hands off to the bomb
     // detonation. Toggle off or reduced motion disables it entirely. ──
@@ -11200,6 +11329,7 @@
       const subs = data.submissions || [];
       const liveSnap = data.lives || [];
       const nonSub = data.nonSubmitters || [];
+      const awaySet = new Set(data.away || []); // batch 52: idle stations show "away", not "no word"
       const allSubmit = nonSub.length === 0;
       const livesById = new Map(liveSnap.map(l => [l.id, l.lives]));
       const loserId = (allSubmit && data.losers && data.losers[0]) ? data.losers[0].id : null;
@@ -11215,7 +11345,7 @@
         nonSub.forEach(id => {
           explodeStation(id);
           const s = scStationMap.get(id);
-          if (s && s.slotEl) { s.slotEl.innerHTML = ''; const nw = document.createElement('div'); nw.className = 'sc-slot-noword'; nw.textContent = 'no word'; s.slotEl.appendChild(nw); }
+          if (s && s.slotEl) { s.slotEl.innerHTML = ''; const nw = document.createElement('div'); nw.className = 'sc-slot-noword'; nw.textContent = awaySet.has(id) ? 'away' : 'no word'; s.slotEl.appendChild(nw); }
           applyStationLives(id, livesById.get(id));
           if (reducedMotion.matches) scStackDetonate(id);
           else scStageTimers.push(setTimeout(() => scStackDetonate(id), 150));
@@ -11322,7 +11452,7 @@
       }, 5200);
     });
 
-    socket.on('life_lost', ({ playerId, playerName, lives, eliminated, exampleWord }) => {
+    socket.on('life_lost', ({ playerId, playerName, lives, eliminated, exampleWord, reason }) => {
       // Scramble drives hearts AND explosions at the stations from round_reveal
       // (a per-station bomb, not the classic central one). Gating this off here
       // is what keeps a defused bomb from ever exploding at the horn and keeps
@@ -11345,7 +11475,9 @@
       renderIngamePlayers();
       if (exampleWord) showTimeoutExample(exampleWord);
       flash(
-        eliminated ? `${playerName} is eliminated!` : `${playerName} lost a life!`,
+        eliminated
+          ? `${playerName} is eliminated${reason === 'away' ? ' (away)' : ''}!` // batch 52: AFK retire
+          : `${playerName} lost a life!`,
         'var(--danger)'
       );
     });
