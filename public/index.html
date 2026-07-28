@@ -305,7 +305,12 @@
         var(--bg);
       color: var(--text);
       margin: 0;
-      min-height: 100vh;
+      /* batch 54: html { zoom: 0.9 } paints 100vh at 90% of the real viewport, so
+         a plain 100vh body stops 10% short and its repeated gradients tile at that
+         edge - a seam at y/H ~ 0.9. Divide covers the painted viewport; no-repeat
+         is a permanent guard against any future short-body re-tiling. */
+      min-height: calc(100vh / 0.9);
+      background-repeat: no-repeat;
       transition: background-color 0.25s ease, color 0.25s ease, padding-right 0.25s ease;
     }
     /* ── Background layer stack ──────────────────────────────────────────
@@ -3640,23 +3645,30 @@
     @keyframes voidWisp { 0% { transform: translate(0, 0); } 50% { transform: translate(14px, -8px); } 100% { transform: translate(0, 0); } }
     @media (prefers-reduced-motion: reduce) {
       #tide-caustic { animation: none; }
-      .ambient-sublayer *, #ambient-layer *, #paper-decor *, #canopy-decor * { animation: none !important; }
+      .ambient-sublayer *, #ambient-layer *, #paper-decor *, #canopy-decor *, #canopy-rays-front * { animation: none !important; }
     }
     /* Paper ink drips slowly run down (~200% longer) once, on entering the page. */
     .ink-drip { transform-box: fill-box; transform-origin: center top; animation: inkRun 30s cubic-bezier(0.15, 0, 0.1, 1) forwards; }
     @keyframes inkRun { from { transform: scaleY(1); } to { transform: scaleY(3); } }
-    /* Canopy (batch 53): god-ray shafts breathe in opacity; vines sway. Both are
-       the only motion in #canopy-decor and are disabled by the reduced-motion
-       rule above (#canopy-decor *). */
+    /* Canopy motion (batch 53/54): rays breathe in opacity, oscillate +-0.8deg
+       around their 12deg base, and drift +-18px; leaves and vines sway by their
+       own --sway amplitude (from the depth model). All disabled by the
+       reduced-motion rule above (#canopy-decor * / #canopy-rays-front *). */
     @keyframes canopyRay { 0%, 100% { opacity: 0.8; } 50% { opacity: 1; } }
-    @keyframes canopySway { 0%, 100% { transform: rotate(-1.2deg); } 50% { transform: rotate(1.2deg); } }
+    @keyframes canopyRayRot { 0%, 100% { transform: rotate(-0.8deg); } 50% { transform: rotate(0.8deg); } }
+    @keyframes canopyRayDrift { 0%, 100% { transform: translateX(-18px); } 50% { transform: translateX(18px); } }
+    @keyframes canopySway { 0%, 100% { transform: rotate(calc(-1 * var(--sway))); } 50% { transform: rotate(var(--sway)); } }
     /* Static decor layers (batch 40): full-viewport, populated by PaperDecor /
        CanopyDecor. Non-animated (except the canopy god-ray + sway keyframes, which
        the reduced-motion rule above disables). Shown only under their scheme, out
        of game. */
     #paper-decor, #canopy-decor { position: fixed; inset: 0; z-index: -3; overflow: hidden; }
+    /* Batch 54: the foreground ray pass sits at z-index 0 (in front of the -3 back
+       decor) but is masked to the gutters so it never paints over content. */
+    #canopy-rays-front { display: none; position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
     [data-scheme="paper"] body:not(.in-game):not(.career-open) #paper-decor { display: block; }
     [data-scheme="canopy"] body:not(.in-game):not(.career-open) #canopy-decor { display: block; }
+    [data-scheme="canopy"] body:not(.in-game):not(.career-open) #canopy-rays-front { display: block; }
 
     /* -- MIDNIGHT: gleam sweep on primary buttons (staggered, reduced-motion off) --
        The shine sweeps across once per cycle then stays parked off-screen and
@@ -3760,6 +3772,7 @@
   <div id="tide-caustic" aria-hidden="true"></div>
   <div id="paper-decor" aria-hidden="true"></div>
   <div id="canopy-decor" aria-hidden="true"></div>
+  <div id="canopy-rays-front" aria-hidden="true"></div>
   <!-- Ambient sprite engine container (batch 39 populates configs). -->
   <div id="ambient-layer" aria-hidden="true"></div>
 
@@ -4933,6 +4946,31 @@
       return { register, announce, _cap: CAP, get liveCount() { return totalLive(); } };
     })();
 
+    // ── Canopy depth model + shaft geometry (batch 54). Declared at module scope
+    // so BOTH the static decor builder and the ambient illumination read the same
+    // values - one depth drives scale/opacity/blur/sway, and the shaft geometry is
+    // shared so the ray positions the illumination uses can never drift from the
+    // rays that are drawn. depth 0 = far (hazy, small, slow); 1 = near (sharp,
+    // large, wide sway). ──
+    const SHAFT_X = [0.10, 0.36, 0.62, 0.87]; // fraction of W at the top edge
+    const SHAFT_W = [46, 24, 58, 20];         // shaft widths in px
+    const CANOPY_SHEAR = 0.21256;             // tan(12deg): a shaft's x-drift per px of depth
+    function canopyDepth(d) {
+      return {
+        scale:   0.55 + 0.75 * d,
+        opacity: 0.42 + 0.58 * d,
+        blurPx:  (1 - d) * 2.6,
+        swayDeg: 0.5 + 2.4 * d,
+        swayMs:  14000 - 5000 * d,
+        lift:    (1 - d) * 0.18, // fraction of white mixed into the fill; far = hazier
+      };
+    }
+    // Fill lift: mix a base fill toward a pale green by `lift` (a 0..1 fraction).
+    function canopyLift(baseFill, lift) {
+      const near = Math.max(0, 100 - lift * 100).toFixed(1), far = (lift * 100).toFixed(1);
+      return `color-mix(in srgb, ${baseFill} ${near}%, #cfe6d4 ${far}%)`;
+    }
+
     // ── Per-scheme motion configs (batch 39). Shared randomness helpers. ──
     (function registerAmbientConfigs() {
       const rand = (a, b) => a + Math.random() * (b - a);
@@ -5115,56 +5153,123 @@
       Ambient.register('tide', { maxSprites: 2, spawnEveryMs: 9000, spawnJitter: 3000, makeSprite: (seed, ctx) => makeFish(ctx), move: moveFish, shouldDespawn: fishDespawn });
       Ambient.register('tide', { maxSprites: 1, spawnEveryMs: 13000, spawnJitter: 5000, container: landingCards, makeSprite: (seed, ctx) => makeFish(ctx), move: moveFish, shouldDespawn: fishDespawn });
 
-      // ═══ CANOPY: floor mist + the occasional bird (batch 53) ═══
-      // Static god rays / leaves / vines are built by CanopyDecor (below) so they
-      // render under reduced motion; the engine only drifts mist and one bird.
-      // Two configs summing to 6 sprites (5 + 1), well under the 48 cap. Both
-      // touch transform + opacity only in their move callbacks.
-      // Mist: a soft blurred puff off the floor that rises, drifts, swells, and
-      // fades over its life. transform (translate + scale) and opacity only.
+      // ═══ CANOPY: floor mist, glowing pixel spores, pixel birds (batch 55) ═══
+      // Static rays / fronds / vines are built by CanopyDecor; the engine drifts
+      // mist + spores + birds. Four configs summing to 20 sprites (6 + 10 + 2 + 2),
+      // under the 48 cap. Every sprite BRIGHTENS as it passes through a light shaft:
+      // canopyLit reads the shared SHAFT_X/SHAFT_W so the lit zone tracks the drawn
+      // rays; cos^2 falloff avoids a hard edge. Spores/birds also grow a real cream
+      // GLOW (box-shadow) when lit, so the shafts visibly pick them out of the dark.
+      function canopyLit(x, y, Wv) {
+        let lit = 0;
+        for (let i = 0; i < 4; i++) {
+          const cx = SHAFT_X[i] * Wv + CANOPY_SHEAR * y; // shaft centre at this height
+          const half = SHAFT_W[i] / 2 + 26;              // + feather margin
+          const d = Math.abs(x - cx);
+          if (d < half) { const c = Math.cos(d / half * Math.PI / 2); lit += c * c; }
+        }
+        return Math.min(1, lit);
+      }
+      const canopyOpacity = (base, x, y, Wv) => Math.min(0.85, base * (1 + 1.7 * canopyLit(x, y, Wv)));
+      // Opacity + a cream halo, both driven by how deep the sprite sits in a shaft.
+      function canopyGlow(el, base, x, y, Wv) {
+        const lit = canopyLit(x, y, Wv);
+        el.style.opacity = Math.min(0.9, base + (0.9 - base) * lit).toFixed(3);
+        el.style.boxShadow = lit > 0.04 ? `0 0 ${(2 + 8 * lit).toFixed(1)}px ${(1 + 2 * lit).toFixed(1)}px rgba(246,236,196,${(0.6 * lit).toFixed(2)})` : 'none';
+      }
+
+      // Mist: a soft blurred puff off the floor that rises, drifts, swells, fades.
       function makeMist(ctx) {
         const r = ctx.rect();
         const w = rand(34, 72), h = w * 0.6;
         const el = document.createElement('div');
         el.style.cssText = `position:absolute;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;border-radius:50%;background:rgba(214,234,220,0.10);filter:blur(9px);will-change:transform,opacity;opacity:0;`;
-        el.style.left = rand(r.left, r.right).toFixed(1) + 'px';
-        el.style.top = (r.bottom - h).toFixed(1) + 'px'; // along the bottom edge
-        return { el, life: rand(16000, 22000), age: 0 };
+        const x0 = rand(r.left, r.right);
+        el.style.left = x0.toFixed(1) + 'px';
+        el.style.top = (r.bottom - h).toFixed(1) + 'px';
+        return { el, cx: x0 + w / 2, cy: r.bottom - h / 2, life: rand(16000, 22000), age: 0 };
       }
-      function moveMist(s, dt) {
+      function moveMist(s, dt, ctx) {
         s.age += dt;
-        const t = s.age / s.life; // 0..1 over life
+        const t = s.age / s.life;
         const dx = 18 * t, dy = -64 * t, sc = 0.8 + 0.7 * t; // rise 64, drift +18, scale 0.8->1.5
         s.el.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${sc.toFixed(2)})`;
-        // opacity ramps 0 -> 1 over the first 30% of life, then 1 -> 0.
-        const op = t < 0.3 ? t / 0.3 : (1 - t) / 0.7;
-        s.el.style.opacity = Math.max(0, op).toFixed(2);
+        const ramp = t < 0.3 ? t / 0.3 : (1 - t) / 0.7; // life fade envelope (its base opacity)
+        s.el.style.opacity = canopyOpacity(Math.max(0, ramp), s.cx + dx, s.cy + dy, ctx.W()).toFixed(3);
       }
       const mistDespawn = (s) => s.age >= s.life;
       Ambient.register('canopy', {
-        maxSprites: 5, spawnEveryMs: 3600, spawnJitter: 1800,
+        maxSprites: 6, spawnEveryMs: 2600, spawnJitter: 1200,
         makeSprite: (seed, ctx) => makeMist(ctx), move: moveMist, shouldDespawn: mistDespawn,
       });
-      // Bird: a tiny bar that crosses the full width left to right while rising,
-      // fading in and out around a 0.4 peak. transform + opacity only.
-      function makeBird(ctx) {
+
+      // Spore: a 2-3px pixel SQUARE (not a round ember - that is the midnight look)
+      // drifting slowly UP with a wide x wobble. Base opacity is low; a shaft lifts it
+      // toward opaque AND lights a cream halo, so spores read as dust caught in light.
+      function makeSpore(ctx) {
         const r = ctx.rect();
+        const sz = 2 + (Math.random() < 0.5 ? 1 : 0);
         const el = document.createElement('div');
-        el.style.cssText = 'position:absolute;left:0;width:11px;height:3px;border-radius:2px;background:#b9cdba;will-change:transform,opacity;opacity:0;';
-        el.style.top = rand(r.top + r.height * 0.12, r.top + r.height * 0.4).toFixed(1) + 'px';
-        return { el, x: -20, age: 0 };
+        el.style.cssText = `position:absolute;width:${sz}px;height:${sz}px;background:#e9f0d8;will-change:transform,opacity;opacity:0;`;
+        const x0 = rand(r.left, r.right), y0 = r.bottom + 4;
+        el.style.left = x0.toFixed(1) + 'px'; el.style.top = y0.toFixed(1) + 'px';
+        return { el, x0, y0, y: 0, vy: rand(5, 12), drift: rand(-3, 3), amp: rand(10, 24), period: rand(4000, 7000), phase: rand(0, Math.PI * 2), age: 0 };
+      }
+      function moveSpore(s, dt, ctx) {
+        s.age += dt;
+        s.y -= s.vy * dt / 1000; // rise
+        const dx = Math.sin(s.age / s.period * Math.PI * 2 + s.phase) * s.amp + s.drift * s.age / 1000;
+        s.el.style.transform = `translate(${dx.toFixed(1)}px, ${s.y.toFixed(1)}px)`;
+        canopyGlow(s.el, 0.26, s.x0 + dx, s.y0 + s.y, ctx.W());
+      }
+      const sporeDespawn = (s, ctx) => (s.y0 + s.y) < ctx.rect().top - 6;
+      Ambient.register('canopy', {
+        maxSprites: 10, spawnEveryMs: 1500, spawnJitter: 700,
+        makeSprite: (seed, ctx) => makeSpore(ctx), move: moveSpore, shouldDespawn: sporeDespawn,
+      });
+      Ambient.register('canopy', {
+        maxSprites: 2, spawnEveryMs: 3000, spawnJitter: 1000, container: landingCards,
+        makeSprite: (seed, ctx) => makeSpore(ctx), move: moveSpore, shouldDespawn: sporeDespawn,
+      });
+
+      // Bird: a small pixel sprite (crispEdges) with a clean 2-frame wing flap toggled
+      // every 170ms - no glide state machine, so it never stutters/resets. Gentle
+      // continuous bob + a shallow flight arc, scaleX to face its heading, and the
+      // shaft glow (a bird crossing a ray brightens and haloes).
+      function birdSvg(fill) {
+        return `<svg viewBox='0 0 14 10' width='100%' height='100%' shape-rendering='crispEdges' style='display:block;overflow:visible'>` +
+          `<g fill='${fill}'><rect x='4' y='4' width='6' height='2'/><rect x='9' y='3' width='2' height='2'/><rect x='11' y='4' width='1' height='1'/><rect x='2' y='4' width='2' height='1'/></g>` +
+          `<rect x='10' y='3' width='1' height='1' fill='#0d2917'/>` +
+          `<g class='wA' fill='${fill}'><rect x='5' y='2' width='2' height='1'/><rect x='6' y='1' width='2' height='1'/><rect x='7' y='2' width='2' height='1'/></g>` +
+          `<g class='wB' fill='${fill}' style='display:none'><rect x='5' y='6' width='2' height='1'/><rect x='6' y='7' width='2' height='1'/><rect x='7' y='6' width='2' height='1'/></g></svg>`;
+      }
+      function makeBird(ctx) {
+        const Wv = ctx.W(), r = ctx.rect();
+        const near = Math.random() < 0.5, dep = near ? 0.8 : 0.3, D = canopyDepth(dep);
+        const scale = 1.4 + 1.6 * dep, dir = Math.random() < 0.5 ? 1 : -1;
+        const el = document.createElement('div');
+        el.style.cssText = `position:absolute;left:0;top:0;width:${(14 * scale).toFixed(0)}px;height:${(10 * scale).toFixed(0)}px;will-change:transform,opacity;opacity:0;`;
+        el.innerHTML = birdSvg(canopyLift('#b9cdba', D.lift));
+        const yBand = near ? rand(r.top + r.height * 0.30, r.top + r.height * 0.50)
+                           : rand(r.top + r.height * 0.10, r.top + r.height * 0.28);
+        return {
+          el, wA: el.querySelector('.wA'), wB: el.querySelector('.wB'),
+          x: dir > 0 ? -30 : Wv + 30, dir, base: D.opacity * 0.9,
+          y0: yBand, arcAmp: rand(12, 26), arcPhase: rand(0, Math.PI * 2), bobAmp: rand(2, 4),
+          speed: rand(55, 90) * (near ? 1.1 : 0.85), flip: 0, frame: 0, age: 0,
+        };
       }
       function moveBird(s, dt, ctx) {
-        s.age += dt;
-        const t = Math.min(1, s.age / 18000);   // full crossing over 18s
-        s.x = -20 + (ctx.W() + 60) * t;          // -20 -> W + 40
-        s.el.style.transform = `translate(${s.x.toFixed(1)}px, ${(-20 * t).toFixed(1)}px)`; // rise 20px
-        const op = 0.4 * Math.min(1, Math.min(t, 1 - t) / 0.15); // ramp in/out, 0.4 peak
-        s.el.style.opacity = Math.max(0, op).toFixed(2);
+        s.age += dt; s.x += s.dir * s.speed * dt / 1000; s.flip -= dt;
+        if (s.flip <= 0) { s.flip += 170; s.frame ^= 1; if (s.wA && s.wB) { s.wA.style.display = s.frame ? 'none' : ''; s.wB.style.display = s.frame ? '' : 'none'; } }
+        const Wv = ctx.W();
+        const y = s.y0 + s.arcAmp * Math.sin((s.x / Wv) * Math.PI + s.arcPhase) + Math.sin(s.age / 320) * s.bobAmp;
+        s.el.style.transform = `translate(${s.x.toFixed(1)}px, ${y.toFixed(1)}px) scaleX(${s.dir})`;
+        canopyGlow(s.el, s.base, s.x, y, Wv);
       }
-      const birdDespawn = (s, ctx) => s.x > ctx.W() + 40;
+      const birdDespawn = (s, ctx) => s.dir > 0 ? s.x > ctx.W() + 40 : s.x < -40;
       Ambient.register('canopy', {
-        maxSprites: 1, spawnEveryMs: 26000, spawnJitter: 12000,
+        maxSprites: 2, spawnEveryMs: 22000, spawnJitter: 9000,
         makeSprite: (seed, ctx) => makeBird(ctx), move: moveBird, shouldDespawn: birdDespawn,
       });
 
@@ -5182,6 +5287,7 @@
     (function ThemeStaticDecor() {
       const paperLayer = document.getElementById('paper-decor');
       const canopyLayer = document.getElementById('canopy-decor');
+      const canopyFront = document.getElementById('canopy-rays-front'); // batch 54: masked foreground rays
       if (!paperLayer || !canopyLayer) return;
       const rand = (a, b) => a + Math.random() * (b - a);
       const scheme = () => document.documentElement.getAttribute('data-scheme') || 'midnight';
@@ -5284,108 +5390,156 @@
         });
       }
 
-      // ---- CANOPY (batch 53): god rays, dappled floor, banana leaves, vines ----
-      // One SVG, four sub-layers painted back to front. All static except the
-      // god-ray opacity breathe and the vine sway, both CSS keyframes killed by
-      // the reduced-motion rule on #canopy-decor *.
+      // ---- CANOPY pixel jungle (batch 55) ----
+      // Pixel-art fronds/vines/fruit (crispEdges rects), soft god rays that reach a
+      // jungle floor and land as light pools, a few floor fruits. Depth drives
+      // scale/opacity/haze/sway. Only the rays and the gentle frond sway animate
+      // (CSS, killed by the reduced-motion rule); the vines are dead still.
+      const CANOPY_FLOOR = 0.85; // jungle-floor line as a fraction of H
 
-      // 4a God rays: each shaft has a cross-gradient (feathered sides, off-centre
-      // core) and a length-gradient mask (bright at the top, gone at the floor),
-      // rotated 12deg about its top-centre, blurred, and breathing in opacity.
-      function canopyRays(w, h) {
-        const shafts = [
-          { x: 0.10, w: 46, lo: 38, hi: 55, d: 0 },
-          { x: 0.36, w: 24, lo: 44, hi: 60, d: 6 },
-          { x: 0.62, w: 58, lo: 34, hi: 52, d: 12 },
-          { x: 0.87, w: 20, lo: 42, hi: 58, d: 3 },
-        ];
-        // Shared length gradient + mask (objectBoundingBox, so it fits and rotates
-        // with each shaft). White -> 45% -> black = opaque top, fading to the floor.
-        let defs = "<linearGradient id='crayL' x1='0' y1='0' x2='0' y2='1'>" +
-          "<stop offset='0%' stop-color='#fff'/><stop offset='55%' stop-color='rgba(255,255,255,0.45)'/><stop offset='100%' stop-color='#000'/></linearGradient>" +
-          "<mask id='crayM' maskContentUnits='objectBoundingBox'><rect width='1' height='1' fill='url(#crayL)'/></mask>";
+      // God rays: per-shaft cross gradient (feathered sides) + a length mask that
+      // now STAYS BRIGHT down to the floor so the beam actually lands (it no longer
+      // fades to black mid-air). Nested wrappers so the static 12deg tilt, the
+      // +-0.8deg oscillation (41s), the +-18px drift (34s) and the opacity breathe
+      // never fight over `transform`. `idp` prefixes ids so back + masked front copies never collide.
+      function canopyRays(w, h, peak, idp) {
+        const P = peak.toFixed(3), cores = [[38, 55], [44, 60], [34, 52], [42, 58]];
+        const breathe = [0, 6, 12, 3], driftDelay = [0, 9, 17, 25], rotDelay = [20, 5, 30, 12];
+        let defs = `<linearGradient id='${idp}crayL' x1='0' y1='0' x2='0' y2='1'>` +
+          "<stop offset='0%' stop-color='#fff'/><stop offset='60%' stop-color='rgba(255,255,255,0.68)'/><stop offset='88%' stop-color='rgba(255,255,255,0.5)'/><stop offset='100%' stop-color='rgba(255,255,255,0.22)'/></linearGradient>" +
+          `<mask id='${idp}crayM' maskContentUnits='objectBoundingBox'><rect width='1' height='1' fill='url(#${idp}crayL)'/></mask>`;
         let body = '';
-        shafts.forEach((s, i) => {
-          defs += `<linearGradient id='cray${i}' x1='0' y1='0' x2='1' y2='0'>` +
+        SHAFT_X.forEach((sx, i) => {
+          const [lo, hi] = cores[i], sw = SHAFT_W[i], cx = sx * w, rx = cx - sw / 2;
+          defs += `<linearGradient id='${idp}cray${i}' x1='0' y1='0' x2='1' y2='0'>` +
             "<stop offset='0%' stop-color='rgba(246,236,196,0)'/>" +
-            `<stop offset='${s.lo}%' stop-color='rgba(246,236,196,0.075)'/>` +
-            `<stop offset='${s.hi}%' stop-color='rgba(246,236,196,0.075)'/>` +
+            `<stop offset='${lo}%' stop-color='rgba(246,236,196,${P})'/>` +
+            `<stop offset='${hi}%' stop-color='rgba(246,236,196,${P})'/>` +
             "<stop offset='100%' stop-color='rgba(246,236,196,0)'/></linearGradient>";
-          const cx = s.x * w, rx = cx - s.w / 2;
-          body += `<g transform='rotate(12 ${cx.toFixed(1)} -30)' style='filter:blur(7px);animation:canopyRay 20s ease-in-out infinite;animation-delay:${s.d}s;'>` +
-            `<rect x='${rx.toFixed(1)}' y='-30' width='${s.w}' height='${(h + 60).toFixed(0)}' fill='url(#cray${i})' mask='url(#crayM)'/></g>`;
+          body += `<g transform='rotate(12 ${cx.toFixed(1)} -30)'>` +
+            `<g style='transform-box:fill-box;transform-origin:50% 0%;animation:canopyRayRot 41s ease-in-out infinite;animation-delay:${rotDelay[i]}s;'>` +
+            `<g style='animation:canopyRayDrift 34s ease-in-out infinite;animation-delay:${driftDelay[i]}s;'>` +
+            `<g style='filter:blur(7px);animation:canopyRay 20s ease-in-out infinite;animation-delay:${breathe[i]}s;'>` +
+            `<rect x='${rx.toFixed(1)}' y='-30' width='${sw}' height='${(h + 60).toFixed(0)}' fill='url(#${idp}cray${i})' mask='url(#${idp}crayM)'/>` +
+            `</g></g></g></g>`;
         });
         return { defs, body };
       }
+      // Floor light: where each beam meets the floor line a soft cream pool. Its x is
+      // the beam's REAL landing (SHAFT_X[i]*w + shear*floorY), sized to the beam - the
+      // beam's own imprint, not an arbitrary shape placed somewhere convenient.
+      function canopyFloorGlow(w, h) {
+        const floorY = h * CANOPY_FLOOR;
+        const defs = "<radialGradient id='floorGlowG'><stop offset='0%' stop-color='rgba(246,236,196,0.22)'/><stop offset='100%' stop-color='rgba(246,236,196,0)'/></radialGradient>";
+        let body = "<g style='filter:blur(6px)'>";
+        SHAFT_X.forEach((sx, i) => {
+          const fx = sx * w + CANOPY_SHEAR * floorY;
+          body += `<ellipse cx='${fx.toFixed(1)}' cy='${floorY.toFixed(1)}' rx='${(SHAFT_W[i] * 1.4 + 44).toFixed(1)}' ry='22' fill='url(#floorGlowG)'/>`;
+        });
+        return { defs, body: body + '</g>' };
+      }
 
-      // 4b Dappled floor light: soft pools where the shafts land, correlated to the
-      // shaft x by the 12deg fall (x + H*tan12), plus two smaller random pools.
-      function canopyFloor(w, h) {
-        const tan12 = 0.2126;
-        const spots = [0.10, 0.36, 0.62, 0.87].map(sx => ({ x: sx * w + h * tan12 + rand(-30, 30), rxMax: 44 }));
-        spots.push({ x: rand(w * 0.1, w * 0.9), rxMax: 26 }, { x: rand(w * 0.1, w * 0.9), rxMax: 26 });
+      // Pixel broad-leaf symbol (crispEdges rects); base at the rooted left-centre
+      // (0, 3.5), points right, with a darker central vein. Reused by the fronds.
+      const PLEAF = "<symbol id='pleaf' viewBox='0 0 14 7' shape-rendering='crispEdges'>" +
+        "<rect x='5' y='0' width='4' height='1'/><rect x='3' y='1' width='8' height='1'/><rect x='2' y='2' width='10' height='1'/>" +
+        "<rect x='0' y='3' width='14' height='1'/><rect x='2' y='4' width='10' height='1'/><rect x='3' y='5' width='8' height='1'/><rect x='5' y='6' width='4' height='1'/>" +
+        "<rect x='3' y='3' width='9' height='1' fill='rgba(0,0,0,0.16)'/></symbol>";
+      // Pixel round-fruit symbol (crispEdges); body inherits the <use> fill, with a
+      // baked highlight (upper-left) and shade (lower-right) pixel.
+      const PFRUIT = "<symbol id='pfruit' viewBox='0 0 9 9' shape-rendering='crispEdges'>" +
+        "<rect x='3' y='1' width='3' height='1'/><rect x='2' y='2' width='5' height='1'/><rect x='1' y='3' width='7' height='3'/><rect x='2' y='6' width='5' height='1'/><rect x='3' y='7' width='3' height='1'/>" +
+        "<rect x='2' y='2' width='2' height='2' fill='rgba(255,255,255,0.30)'/><rect x='5' y='5' width='2' height='2' fill='rgba(0,0,0,0.22)'/></symbol>";
+
+      // Fronds: two clusters rooted off the low LEFT and RIGHT edges, each fanning
+      // inward-and-up (shallow -> steep across the fan). Depth drives size/haze/sway;
+      // elevation is clamped so no tip crosses H*0.72. Gentle sway about the base.
+      function canopyFronds(w, h) {
         let s = '';
-        spots.forEach(p => {
-          const cy = rand(h * 0.72, h * 0.96);
-          let g = "<g style='filter:blur(10px);'>";
-          for (let i = 0; i < 3; i++) {
-            g += `<ellipse cx='${(p.x + rand(-14, 14)).toFixed(1)}' cy='${(cy + rand(-5, 5)).toFixed(1)}' rx='${rand(18, p.rxMax).toFixed(1)}' ry='${rand(6, 14).toFixed(1)}' fill='#f6ecc4' fill-opacity='${rand(0.045, 0.075).toFixed(3)}'/>`;
+        const cluster = (leftSide) => {
+          for (let i = 0; i < 6; i++) {
+            const D = canopyDepth(rand(0.2, 0.9));
+            const width = 130 * D.scale, ht = width * 0.5;
+            const rootX = leftSide ? rand(-14, 0.05 * w) : rand(0.95 * w, w + 14);
+            const rootY = rand(0.9 * h, 1.05 * h);
+            const frac = (i + rand(-0.3, 0.3)) / 5; // fan position 0..1
+            const ceil = 0.72 * h, margin = ht * 0.6 + 8;
+            const maxRise = Math.max(12, rootY - ceil - margin);
+            const maxElev = Math.min(78, Math.asin(Math.min(0.96, maxRise / width)) * 180 / Math.PI);
+            const elev = (0.15 + 0.85 * frac) * maxElev;
+            const ang = leftSide ? -elev : -(180 - elev);
+            const fill = canopyLift('var(--frond-deep)', D.lift);
+            s += `<g transform='translate(${rootX.toFixed(1)} ${rootY.toFixed(1)}) rotate(${ang.toFixed(1)})'>` +
+              `<g style='transform-box:fill-box;transform-origin:0% 50%;--sway:${(D.swayDeg * 0.6).toFixed(2)}deg;animation:canopySway ${D.swayMs.toFixed(0)}ms ease-in-out infinite;animation-delay:${rand(0, D.swayMs).toFixed(0)}ms;'>` +
+              `<use href='#pleaf' width='${width.toFixed(0)}' height='${ht.toFixed(1)}' style='fill:${fill}' fill-opacity='${D.opacity.toFixed(2)}' transform='translate(0 ${(-0.5 * ht).toFixed(1)})'/>` +
+              `</g></g>`;
           }
-          s += g + '</g>';
-        });
-        return s;
-      }
-
-      // 4c Banana leaves: one <symbol> (broad blade, central midrib, two baked wind
-      // tears) reused via <use> from the left and right edges in two depth bands.
-      const BLEAF = "<symbol id='bleaf' viewBox='0 0 200 70'>" +
-        "<path d='M6 35 C 34 12, 82 6, 118 8 L 121 27 L 126 8 C 158 11, 182 20, 196 35 C 182 50, 158 59, 126 62 L 121 43 L 118 62 C 82 64, 34 58, 6 35 Z'/>" +
-        "<path d='M8 35 L194 35' stroke='rgba(255,255,255,0.12)' stroke-width='1.6' fill='none'/></symbol>";
-      function canopyLeaves(w, h) {
-        let s = '';
-        const place = (fillVar, op, y, width, fromLeft) => {
-          const ht = width * 70 / 200;
-          const deg = fromLeft ? rand(-18, -4) : rand(182, 196);
-          // Base sits off-screen: pivot just past the left/right edge, blade sweeps in.
-          const tx = fromLeft ? rand(-40, -10) : (w + rand(10, 40));
-          s += `<use href='#bleaf' width='${width.toFixed(0)}' height='${ht.toFixed(1)}' style='fill:${fillVar}' fill-opacity='${op}' transform='translate(${tx.toFixed(1)} ${y.toFixed(1)}) rotate(${deg.toFixed(1)})'/>`;
         };
-        // far band (2), then near band (4); leaves alternate entering from L / R.
-        for (let i = 0; i < 2; i++) place('var(--frond-far)', 0.5, rand(h * 0.80, h * 0.88), rand(180, 195), i % 2 === 0);
-        for (let i = 0; i < 4; i++) place('var(--frond-deep)', 1.0, rand(h * 0.86, h * 0.95), rand(170, 210), i % 2 === 0);
+        cluster(true); cluster(false);
         return s;
       }
 
-      // 4d Hanging vines and fruit: a canopy band across the top with 5 swaying
-      // vines (a clustered pair at 0.13/0.136), 3 of them ending in a fruit.
+      // Vines: straight, faint, DEAD STILL pixel stems from the canopy band, each with
+      // a few pixel tendrils (a side stub + a short down-curl). Low opacity - barely
+      // there, so they read as background texture rather than props.
       function canopyVines(w, h) {
-        let out = `<rect x='0' y='0' width='${w.toFixed(0)}' height='22' style='fill:var(--frond-deep)'/>`;
-        const vines = [
-          { x: 0.13, fruit: 'var(--fruit-1)', d: 0 },
-          { x: 0.136, fruit: null, d: 2.4 },
-          { x: 0.47, fruit: 'var(--fruit-2)', d: 4.2 },
-          { x: 0.76, fruit: 'var(--fruit-3)', d: 1.1 },
-          { x: 0.88, fruit: null, d: 3 },
-        ];
-        vines.forEach(v => {
-          const vx = v.x * w, len = rand(56, 104), y2 = 22 + len;
-          let g = `<g style='transform-box:fill-box;transform-origin:top center;animation:canopySway 11s ease-in-out infinite;animation-delay:${v.d}s;'>`;
-          g += `<line x1='${vx.toFixed(1)}' y1='22' x2='${vx.toFixed(1)}' y2='${y2.toFixed(1)}' style='stroke:var(--frond-deep)' stroke-width='2' opacity='0.34'/>`;
-          if (v.fruit) g += `<circle cx='${vx.toFixed(1)}' cy='${y2.toFixed(1)}' r='${rand(3.5, 5.5).toFixed(1)}' style='fill:${v.fruit}' opacity='${rand(0.80, 0.85).toFixed(2)}'/>`;
+        let out = `<rect x='0' y='0' width='${w.toFixed(0)}' height='20' style='fill:var(--frond-deep)' fill-opacity='0.5'/>`;
+        const fill = canopyLift('var(--frond-deep)', 0.1);
+        const n = 8;
+        for (let i = 0; i < n; i++) {
+          const vx = ((i + 0.5) / n) * w + rand(-24, 24), len = rand(h * 0.28, h * 0.62), vw = 2 + (Math.random() < 0.4 ? 1 : 0);
+          let g = `<g shape-rendering='crispEdges' style='opacity:${rand(0.10, 0.18).toFixed(2)}'><rect x='${(vx - vw / 2).toFixed(1)}' y='20' width='${vw}' height='${len.toFixed(0)}' style='fill:${fill}'/>`;
+          const nt = 2 + (Math.random() * 3 | 0);
+          for (let t = 0; t < nt; t++) {
+            const ty = 20 + len * rand(0.25, 0.92), side = t % 2 === 0 ? 1 : -1, tl = rand(4, 9);
+            g += `<rect x='${(side > 0 ? vx : vx - tl).toFixed(1)}' y='${ty.toFixed(1)}' width='${tl.toFixed(0)}' height='2' style='fill:${fill}'/>`;
+            g += `<rect x='${(side > 0 ? vx + tl - 2 : vx - tl).toFixed(1)}' y='${(ty + 2).toFixed(1)}' width='2' height='${rand(3, 7).toFixed(0)}' style='fill:${fill}'/>`;
+          }
           out += g + '</g>';
-        });
+        }
         return out;
+      }
+
+      // Floor fruit: a couple of pixel fruits resting on the jungle floor, each with a
+      // little ground shadow so it sits rather than floats.
+      function canopyFloorFruit(w, h) {
+        const vars = ['var(--fruit-1)', 'var(--fruit-2)', 'var(--fruit-3)'];
+        let s = '';
+        for (let i = 0, n = 2 + (Math.random() < 0.5 ? 1 : 0); i < n; i++) {
+          const fs = rand(16, 26), fx = rand(w * 0.12, w * 0.88), fy = rand(h * 0.9, h * 0.955);
+          s += `<ellipse cx='${(fx + fs / 2).toFixed(1)}' cy='${(fy + fs * 0.92).toFixed(1)}' rx='${(fs * 0.5).toFixed(1)}' ry='${(fs * 0.14).toFixed(1)}' fill='rgba(0,0,0,0.22)'/>` +
+            `<use href='#pfruit' width='${fs.toFixed(1)}' height='${fs.toFixed(1)}' style='fill:${vars[i % 3]}' transform='translate(${fx.toFixed(1)} ${fy.toFixed(1)})'/>`;
+        }
+        return s;
       }
 
       function buildCanopy() {
         const w = W(), h = H();
-        const rays = canopyRays(w, h);
-        const inner = `<defs>${rays.defs}${BLEAF}</defs>` +
-          rays.body + canopyFloor(w, h) + canopyLeaves(w, h) + canopyVines(w, h);
+        const rays = canopyRays(w, h, 0.11, '');
+        const glow = canopyFloorGlow(w, h);
+        const inner = `<defs>${rays.defs}${glow.defs}${PLEAF}${PFRUIT}</defs>` +
+          rays.body + glow.body + canopyVines(w, h) + canopyFronds(w, h) + canopyFloorFruit(w, h);
         canopyLayer.innerHTML = `<svg width='100%' height='100%' viewBox='0 0 ${w} ${h}' preserveAspectRatio='none' aria-hidden='true'>${inner}</svg>`;
+        buildCanopyFront(w, h);
+      }
+      // Foreground rays (batch 54): a second, fainter (35% alpha) copy of the shafts
+      // at z-index 0, MASKED to the gutters so a ray never crosses a card or the
+      // pregame. The mask is white everywhere with a black rect over each content
+      // box (SVG luminance mask). No cards on screen -> no mask -> no front layer.
+      function buildCanopyFront(w, h) {
+        if (!canopyFront) return;
+        const rects = [...document.querySelectorAll('.landing-card, #pre-game')]
+          .map(el => el.getBoundingClientRect()).filter(r => r.width && r.height);
+        if (!rects.length) { canopyFront.innerHTML = ''; return; }
+        const black = rects.map(r => `<rect x='${(r.left - 6).toFixed(1)}' y='${(r.top - 6).toFixed(1)}' width='${(r.width + 12).toFixed(1)}' height='${(r.height + 12).toFixed(1)}' rx='12' fill='#000'/>`).join('');
+        const fr = canopyRays(w, h, 0.11 * 0.35, 'f');
+        const inner = `<defs>${fr.defs}<mask id='fGutter' maskUnits='userSpaceOnUse'><rect x='0' y='0' width='${w}' height='${h}' fill='#fff'/>${black}</mask></defs>` +
+          `<g mask='url(#fGutter)'>${fr.body}</g>`;
+        canopyFront.innerHTML = `<svg width='100%' height='100%' viewBox='0 0 ${w} ${h}' preserveAspectRatio='none' aria-hidden='true'>${inner}</svg>`;
       }
       function clearDecor() {
         paperLayer.innerHTML = ''; canopyLayer.innerHTML = '';
+        if (canopyFront) canopyFront.innerHTML = '';
         document.querySelectorAll('.pd-underline').forEach(u => u.remove());
       }
 
