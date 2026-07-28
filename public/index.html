@@ -5175,43 +5175,67 @@
       Ambient.register('tide', { maxSprites: 2, spawnEveryMs: 9000, spawnJitter: 3000, makeSprite: (seed, ctx) => makeFish(ctx), move: moveFish, shouldDespawn: fishDespawn });
       Ambient.register('tide', { maxSprites: 1, spawnEveryMs: 13000, spawnJitter: 5000, container: landingCards, makeSprite: (seed, ctx) => makeFish(ctx), move: moveFish, shouldDespawn: fishDespawn });
 
-      // ═══ CANOPY: floor mist, glowing pixel spores, pixel birds (batch 55) ═══
-      // Static rays / crown / trunks / fronds are built by CanopyDecor; the engine
+      // ═══ CANOPY: floor mist, glowing pixel spores, pixel birds (batch 56) ═══
+      // Static rays / crown / fronds are built by CanopyDecor; the engine
       // drifts mist + spores + birds. Four configs summing to 20 sprites (6+10+2+2),
       // under the 48 cap. Every sprite BRIGHTENS in a light shaft: canopyLit reads the
       // shared CANOPY_SUN so the lit zone tracks the drawn rays (angular cos^2 falloff,
       // no hard edge). Spores/birds also grow a real cream GLOW when lit.
-      // Illumination is pure geometry against the sun: a point is lit if its bearing
-      // from the sun falls inside a shaft's angular half-width (+ feather).
+      // Illumination is derived from the SAME stops that paint each beam, so a sprite
+      // lights only where light actually shows. canopyCross reproduces the wedge cross
+      // gradient (bright core is only the middle 16% of the width); canopyLen
+      // reproduces the crayL length mask. No flat feather - the cross feathers itself
+      // by exactly as much as the paint does.
+      function canopyCross(u) {
+        // alpha ramps a->0 across bbox 0.58..1.0, bbox pos = 0.5 + 0.5u, so
+        // profile(u) = min(1, (0.5 - 0.5u) / 0.42) = min(1, 1.1905 * (1 - u)).
+        if (u >= 1) return 0;
+        return Math.min(1, 1.1905 * (1 - u));
+      }
+      function canopyLen(v) {
+        // piecewise-linear through the crayL stops (0,1) (0.6,0.68) (0.88,0.5) (1,0.22).
+        if (v <= 0) return 1;
+        if (v >= 1) return 0.22;
+        if (v < 0.60) return 1    + (0.68 - 1)    * (v / 0.60);
+        if (v < 0.88) return 0.68 + (0.50 - 0.68) * ((v - 0.60) / 0.28);
+        return              0.50 + (0.22 - 0.50) * ((v - 0.88) / 0.12);
+      }
       function canopyLit(x, y) {
         const S = CANOPY_SUN; if (!S) return 0;
-        if (y <= S.sunY) return 0;                     // nothing upstream of the sun is lit
-        const b = Math.atan2(y - S.sunY, x - S.sunX);
+        if (y <= S.sunY) return 0;
+        const dx = x - S.sunX, dy = y - S.sunY;
+        const b = Math.atan2(dy, dx), dist = Math.hypot(dx, dy);
         let lit = 0;
         for (const s of S.shafts) {
+          if (s.L <= 0) continue;
           let d = b - s.bearing;
-          while (d > Math.PI) d -= 2 * Math.PI;        // wrap to [-PI, PI]
+          while (d > Math.PI) d -= 2 * Math.PI;
           while (d < -Math.PI) d += 2 * Math.PI;
-          const half = s.halfAngle + 0.035;            // angular feather, ~2deg
-          d = Math.abs(d);
-          if (d < half) { const c = Math.cos(d / half * Math.PI / 2); lit += c * c; }
+          const u = Math.abs(d) / s.halfAngle;
+          if (u >= 1) continue;
+          if (dist > s.L) continue;              // past the floor: the beam has landed
+          lit += canopyCross(u) * canopyLen(dist / s.L);
         }
         return Math.min(1, lit);
       }
       const canopyOpacity = (base, x, y) => Math.min(0.85, base * (1 + 1.7 * canopyLit(x, y)));
-      // Opacity + a cream glow, driven by how deep the sprite sits in a shaft. Round
-      // sprites (mist/spores) glow via box-shadow, which traces their circle; a bird
-      // is a rectangular div wrapping an SVG, so glowMode:'silhouette' uses drop-shadow
-      // (follows the alpha channel) to hug the outline instead of drawing a rectangle.
-      function canopyGlow(el, base, x, y, glowMode) {
-        const lit = canopyLit(x, y);
+      // Opacity (compositor-cheap) is written every frame; the GLOW (box-shadow, or
+      // drop-shadow for glowMode:'silhouette' birds so it hugs the outline) forces a
+      // re-rasterise, so it is quantised to 0.05 steps and cached on s._litQ - a sprite
+      // only rewrites its shadow when its bucket changes, and a sprite in the dark
+      // (q === 0) stops touching the shadow after its first frame.
+      function canopyGlow(s, base, x, y, glowMode) {
+        const el = s.el, lit = canopyLit(x, y);
         el.style.opacity = Math.min(0.9, base + (0.9 - base) * lit).toFixed(3);
+        const q = Math.round(lit * 20) / 20;
+        if (s._litQ === q) return;               // shadow bucket unchanged: no repaint
+        s._litQ = q;
         if (glowMode === 'silhouette') {
-          el.style.filter = lit > 0.04 ? `drop-shadow(0 0 ${(2 + 7 * lit).toFixed(1)}px rgba(246,236,196,${(0.7 * lit).toFixed(2)}))` : 'none';
+          el.style.filter = q > 0.04 ? `drop-shadow(0 0 ${(2 + 7 * q).toFixed(1)}px rgba(246,236,196,${(0.7 * q).toFixed(2)}))` : 'none';
           el.style.boxShadow = 'none';
         } else {
           el.style.filter = '';
-          el.style.boxShadow = lit > 0.04 ? `0 0 ${(2 + 8 * lit).toFixed(1)}px ${(1 + 2 * lit).toFixed(1)}px rgba(246,236,196,${(0.6 * lit).toFixed(2)})` : 'none';
+          el.style.boxShadow = q > 0.04 ? `0 0 ${(2 + 8 * q).toFixed(1)}px ${(1 + 2 * q).toFixed(1)}px rgba(246,236,196,${(0.6 * q).toFixed(2)})` : 'none';
         }
       }
 
@@ -5257,7 +5281,7 @@
         s.y -= s.vy * dt / 1000; // rise
         const dx = Math.sin(s.age / s.period * Math.PI * 2 + s.phase) * s.amp + s.drift * s.age / 1000;
         s.el.style.transform = `translate(${dx.toFixed(1)}px, ${s.y.toFixed(1)}px)`;
-        canopyGlow(s.el, 0.26, s.x0 + dx, s.y0 + s.y);
+        canopyGlow(s, 0.26, s.x0 + dx, s.y0 + s.y);
       }
       const sporeDespawn = (s, ctx) => (s.y0 + s.y) < ctx.rect().top - 6;
       Ambient.register('canopy', {
@@ -5305,7 +5329,7 @@
         if (s.flip <= 0) { s.flip += 170; s.frame ^= 1; if (s.wA && s.wB) { s.wA.style.display = s.frame ? 'none' : ''; s.wB.style.display = s.frame ? '' : 'none'; } }
         const y = s.y0 + s.arcAmp * Math.sin((s.x / ctx.W()) * Math.PI + s.arcPhase) + Math.sin(s.age / 320) * s.bobAmp;
         s.el.style.transform = `translate(${s.x.toFixed(1)}px, ${y.toFixed(1)}px) scaleX(${s.dir})`;
-        canopyGlow(s.el, s.base, s.x, y, s.glowMode);
+        canopyGlow(s, s.base, s.x, y, s.glowMode);
       }
       const birdDespawn = (s, ctx) => s.dir > 0 ? s.x > ctx.W() + 40 : s.x < -40;
       Ambient.register('canopy', {
@@ -5430,12 +5454,12 @@
         });
       }
 
-      // ---- CANOPY pixel jungle (batch 55: radiating light, trunks, crown) ----
-      // All shafts radiate from CANOPY_SUN (set in buildCanopy). Depth drives
-      // scale/opacity/haze/sway. Only the rays' opacity breathe and the gentle frond
-      // sway animate (CSS, killed by the reduced-motion rule); everything else is
-      // static. No ray transform animation exists any more (it snapped; see report).
-      const CANOPY_FLOOR = 0.85; // jungle-floor line as a fraction of H
+      // ---- CANOPY pixel jungle (batch 56: matched illumination, calmer crown) ----
+      // All shafts radiate from CANOPY_SUN (set in buildCanopy), each carrying s.L,
+      // its length to the floor line. Depth drives scale/opacity/haze/sway. Only the
+      // rays' opacity breathe and the corner-frond sway animate (CSS, killed by the
+      // reduced-motion rule); everything else is static.
+      const CANOPY_FLOOR = 0.93; // jungle-floor line as a fraction of H. Nothing may hardcode a floor.
 
       // God rays: one triangular wedge per shaft, apex at the sun, drawn in a local
       // down-pointing frame then rotated into place (keeps the cross gradient simple).
@@ -5449,8 +5473,9 @@
           `<mask id='${idp}crayM' maskContentUnits='objectBoundingBox'><rect width='1' height='1' fill='url(#${idp}crayL)'/></mask>`;
         let body = '';
         S.shafts.forEach((s, i) => {
+          if (s.L <= 0) return;                        // never reaches the floor
           const a = (s.alpha * mul).toFixed(3);
-          const L = (h - S.sunY) * 1.35, halfEnd = L * Math.tan(s.halfAngle), deg = s.theta * 180 / Math.PI;
+          const L = s.L, halfEnd = L * Math.tan(s.halfAngle), deg = s.theta * 180 / Math.PI;
           defs += `<linearGradient id='${idp}cray${i}' gradientUnits='objectBoundingBox' x1='0' y1='0' x2='1' y2='0'>` +
             "<stop offset='0%' stop-color='rgba(246,236,196,0)'/>" +
             `<stop offset='42%' stop-color='rgba(246,236,196,${a})'/>` +
@@ -5470,9 +5495,9 @@
         const S = CANOPY_SUN, floorY = h * CANOPY_FLOOR;
         let defs = '', body = "<g style='filter:blur(6px)'>";
         S.shafts.forEach((s, i) => {
-          if (s.dirY <= 0.05) return; // shaft never reaches the floor
-          const t = (floorY - S.sunY) / s.dirY, fx = S.sunX + t * s.dirX;
-          const rx = t * Math.tan(s.halfAngle) * 1.6 + 30;
+          if (s.L <= 0) return; // shaft never reaches the floor
+          const fx = S.sunX + s.L * s.dirX; // s.L is (floorY - sunY)/dirY, so this lands on the floor line
+          const rx = s.L * Math.tan(s.halfAngle) * 1.6 + 30;
           const inner = (0.22 * Math.min(1.4, Math.max(0.6, s.alpha / 0.085))).toFixed(3);
           defs += `<radialGradient id='floorGlow${i}'><stop offset='0%' stop-color='rgba(246,236,196,${inner})'/><stop offset='100%' stop-color='rgba(246,236,196,0)'/></radialGradient>`;
           body += `<ellipse cx='${fx.toFixed(1)}' cy='${floorY.toFixed(1)}' rx='${rx.toFixed(1)}' ry='22' fill='url(#floorGlow${i})'/>`;
@@ -5480,60 +5505,21 @@
         return { defs, body: body + '</g>' };
       }
 
-      // Background trunks: 6 tapered quads, depth-ordered, running from below the
-      // floor to into the crown (no visible foot or top). Behind the fronds, in front
-      // of the back ray layer. A trunk near the sun's x is skipped to keep the gap clear.
-      function canopyTrunks(w, h) {
-        const depths = [0.12, 0.12, 0.38, 0.38, 0.68, 0.68];
-        for (let i = depths.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [depths[i], depths[j]] = [depths[j], depths[i]]; }
-        let s = '';
-        depths.forEach((dp, c) => {
-          const baseX = ((c + 0.5) / 6) * w + rand(-0.05 * w, 0.05 * w);
-          if (Math.abs(baseX - CANOPY_SUN.sunX) < 0.06 * w) return; // keep the light gap clear
-          const D = canopyDepth(dp), topX = baseX + rand(-0.035, 0.035) * h;
-          const baseY = h * 1.05, topY = h * 0.05, bw = 26 * D.scale, tw = 13 * D.scale;
-          const fill = canopyLift('var(--frond-deep)', D.lift), op = (D.opacity * 0.5).toFixed(2);
-          s += `<path d='M${(baseX - bw / 2).toFixed(1)} ${baseY.toFixed(1)} L${(topX - tw / 2).toFixed(1)} ${topY.toFixed(1)} L${(topX + tw / 2).toFixed(1)} ${topY.toFixed(1)} L${(baseX + bw / 2).toFixed(1)} ${baseY.toFixed(1)} Z' style='fill:${fill}' fill-opacity='${op}'/>`;
-          for (let b = 0, nb = Math.random() * 3 | 0; b < nb; b++) {
-            const bt = rand(0.05, 0.33), by = topY + (baseY - topY) * bt, bx = topX + (baseX - topX) * bt;
-            const trunkW = tw + (bw - tw) * bt, side = Math.random() < 0.5 ? 1 : -1, ang = rand(28, 62) * Math.PI / 180, len = rand(30, 90) * D.scale;
-            const tipX = bx + side * Math.sin(ang) * len, tipY = by - Math.cos(ang) * len;
-            const dx = tipX - bx, dy = tipY - by, LN = Math.hypot(dx, dy) || 1, nx = -dy / LN, ny = dx / LN, hw = trunkW * 0.28, tp = trunkW * 0.1;
-            s += `<path d='M${(bx - nx * hw).toFixed(1)} ${(by - ny * hw).toFixed(1)} L${(tipX - nx * tp).toFixed(1)} ${(tipY - ny * tp).toFixed(1)} L${(tipX + nx * tp).toFixed(1)} ${(tipY + ny * tp).toFixed(1)} L${(bx + nx * hw).toFixed(1)} ${(by + ny * hw).toFixed(1)} Z' style='fill:${fill}' fill-opacity='${op}'/>`;
-          }
-        });
-        return s;
-      }
-
-      // Crown: two lobed canopy layers across the top edge (far paler/higher, near
-      // darker/lower) plus hanging leaf clusters, all with a light GAP centred on the
-      // sun's x so the shafts have a hole to come through.
+      // Crown: ONE soft lobed edge along the top, calm enough to stop noticing, with a
+      // narrow light GAP centred on the sun's x (a thinning, not a notch). Depth 0.35.
       function canopyCrown(w, h) {
-        const sunX = CANOPY_SUN.sunX, gapW = 0.12 * w, gapLo = sunX - gapW / 2, gapHi = sunX + gapW / 2;
-        const path = (nLobes, yLo, yHi) => {
-          let d = `M-10 -10 L${(w + 10).toFixed(0)} -10`, px = w + 10, py = -10;
-          for (let k = 1; k <= nLobes; k++) {
-            const x = (w + 10) - ((w + 20) * k / nLobes), inGap = x > gapLo && x < gapHi;
-            const y = inGap ? rand(-8, h * 0.015) : rand(yLo, yHi);
-            const mx = (px + x) / 2, my = (py + y) / 2 + (inGap ? -rand(0, h * 0.01) : rand(-h * 0.005, h * 0.02));
-            d += ` Q${mx.toFixed(1)} ${my.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`;
-            px = x; py = y;
-          }
-          return d + ' Z';
-        };
-        const Df = canopyDepth(0.2), Dn = canopyDepth(0.75);
-        let out = `<path d='${path(10 + (Math.random() * 5 | 0), h * 0.03, h * 0.09)}' style='fill:${canopyLift('var(--frond-deep)', Df.lift)}' fill-opacity='${(Df.opacity * 0.75).toFixed(2)}'/>`;
-        out += `<path d='${path(8 + (Math.random() * 5 | 0), h * 0.05, h * 0.15)}' style='fill:${canopyLift('var(--frond-deep)', Dn.lift)}' fill-opacity='${Dn.opacity.toFixed(2)}'/>`;
-        // hanging leaf clusters below the near crown, x spread but avoiding the gap.
-        for (let i = 0, n = 7 + (Math.random() * 5 | 0); i < n; i++) {
-          let cx = rand(w * 0.03, w * 0.97);
-          if (cx > gapLo && cx < gapHi) cx += (cx < sunX ? -1 : 1) * (gapW / 2 + rand(10, 60));
-          const cy = rand(h * 0.06, h * 0.22), D = canopyDepth(rand(0.15, 0.85)), sz = rand(20, 70);
-          let g = `<g style='fill:${canopyLift('var(--frond-deep)', D.lift)}' fill-opacity='${D.opacity.toFixed(2)}'>`;
-          for (let k = 0; k < 4; k++) g += `<ellipse cx='${(cx + rand(-sz * 0.3, sz * 0.3)).toFixed(1)}' cy='${(cy + rand(-sz * 0.15, sz * 0.2)).toFixed(1)}' rx='${rand(sz * 0.25, sz * 0.45).toFixed(1)}' ry='${rand(sz * 0.2, sz * 0.35).toFixed(1)}'/>`;
-          out += g + '</g>';
+        const sunX = CANOPY_SUN.sunX, gapW = 0.09 * w, gapLo = sunX - gapW / 2, gapHi = sunX + gapW / 2;
+        const nLobes = 5 + (Math.random() * 3 | 0); // 5 to 7, fewer + wider = calmer
+        let d = `M-10 -10 L${(w + 10).toFixed(0)} -10`, px = w + 10, py = -10;
+        for (let k = 1; k <= nLobes; k++) {
+          const x = (w + 10) - ((w + 20) * k / nLobes), inGap = x > gapLo && x < gapHi;
+          const y = inGap ? rand(-10, 0) : rand(h * 0.02, h * 0.055);
+          const mx = (px + x) / 2, my = (py + y) / 2 + rand(-h * 0.004, h * 0.006);
+          d += ` Q${mx.toFixed(1)} ${my.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`;
+          px = x; py = y;
         }
-        return out;
+        const D = canopyDepth(0.35);
+        return `<path d='${d} Z' style='fill:${canopyLift('var(--frond-deep)', D.lift)}' fill-opacity='${(D.opacity * 0.45).toFixed(2)}'/>`;
       }
 
       // Pixel broad-leaf symbol (crispEdges rects); base at the rooted left-centre
@@ -5543,10 +5529,11 @@
         "<rect x='0' y='3' width='14' height='1'/><rect x='2' y='4' width='10' height='1'/><rect x='3' y='5' width='8' height='1'/><rect x='5' y='6' width='4' height='1'/>" +
         "<rect x='3' y='3' width='9' height='1' fill='rgba(0,0,0,0.16)'/></symbol>";
 
-      // Fronds: three clusters (low-left, low-right, and one in the middle of the
-      // floor), each ONE plant - all fronds in a cluster share ONE root point. Depth
-      // drives size/haze/sway; elevation clamped so no tip crosses H*0.72. Then 2 flat
-      // floor fronds (squashed vertically) so the ground reads as covered.
+      // Fronds: two corner clusters (low-left, low-right), each ONE plant sharing one
+      // root, rooted well off-screen so they hug the corner. Depth drives
+      // size/haze/sway; elevation clamped (<=58deg, no near-vertical fronds) so no tip
+      // climbs past H*0.80. Then 2 flat floor fronds ON the floor line - squashed and
+      // still (they are lying down; nothing moves them).
       function canopyFronds(w, h) {
         let s = '';
         const cluster = (rootX, rootY, count, leftSide) => {
@@ -5554,9 +5541,9 @@
             const D = canopyDepth(rand(0.2, 0.9));
             const width = 190 * D.scale, ht = width * 0.5;
             const frac = (i + rand(-0.3, 0.3)) / (count - 1 || 1);
-            const ceil = 0.72 * h, margin = ht * 0.6 + 8;
+            const ceil = 0.80 * h, margin = ht * 0.6 + 8;
             const maxRise = Math.max(12, rootY - ceil - margin);
-            const maxElev = Math.min(78, Math.asin(Math.min(0.96, maxRise / width)) * 180 / Math.PI);
+            const maxElev = Math.min(58, Math.asin(Math.min(0.96, maxRise / width)) * 180 / Math.PI);
             const elev = (0.15 + 0.85 * frac) * maxElev, ang = leftSide ? -elev : -(180 - elev);
             const fill = canopyLift('var(--frond-deep)', D.lift);
             s += `<g transform='translate(${rootX.toFixed(1)} ${rootY.toFixed(1)}) rotate(${ang.toFixed(1)})'>` +
@@ -5565,18 +5552,18 @@
               `</g></g>`;
           }
         };
-        cluster(rand(-14, 0.05 * w), rand(0.9 * h, 1.05 * h), 6, true);
-        cluster(rand(0.95 * w, w + 14), rand(0.9 * h, 1.05 * h), 6, false);
-        cluster(rand(0.30 * w, 0.70 * w), rand(1.0 * h, 1.08 * h), 4, Math.random() < 0.5);
-        // Flat floor fronds: near-horizontal, squashed vertically to fake foreshortening.
+        cluster(rand(-0.07 * w, -0.015 * w), rand(0.9 * h, 1.05 * h), 4, true);
+        cluster(rand(1.015 * w, 1.07 * w), rand(0.9 * h, 1.05 * h), 4, false);
+        // Flat floor fronds: near-horizontal, squashed, sitting ON the floor line. No
+        // sway - the <use> renders directly in the positioned group.
         const floorFrond = (leftSide) => {
           const D = canopyDepth(rand(0.4, 0.85)), width = 190 * D.scale, ht = width * 0.5;
-          const rootX = leftSide ? rand(0.06 * w, 0.28 * w) : rand(0.72 * w, 0.94 * w), rootY = rand(0.92 * h, 0.99 * h);
+          const rootX = leftSide ? rand(0.06 * w, 0.28 * w) : rand(0.72 * w, 0.94 * w);
+          const rootY = h * CANOPY_FLOOR + rand(-0.012 * h, 0.012 * h);
           const elev = rand(0, 8), ang = leftSide ? -elev : -(180 - elev), fill = canopyLift('var(--frond-deep)', D.lift);
           s += `<g transform='translate(${rootX.toFixed(1)} ${rootY.toFixed(1)}) rotate(${ang.toFixed(1)}) scale(1 0.45)'>` +
-            `<g style='transform-box:fill-box;transform-origin:0% 50%;--sway:${(D.swayDeg * 0.4).toFixed(2)}deg;animation:canopySway ${D.swayMs.toFixed(0)}ms ease-in-out infinite;animation-delay:${rand(0, D.swayMs).toFixed(0)}ms;'>` +
             `<use href='#pleaf' width='${width.toFixed(0)}' height='${ht.toFixed(1)}' style='fill:${fill}' fill-opacity='${(D.opacity * 0.8).toFixed(2)}' transform='translate(0 ${(-0.5 * ht).toFixed(1)})'/>` +
-            `</g></g>`;
+            `</g>`;
         };
         floorFrond(true); floorFrond(false);
         return s;
@@ -5585,10 +5572,12 @@
       function buildCanopy() {
         const w = W(), h = H();
         CANOPY_SUN = makeCanopySun(w, h); // one source of truth for rays, illumination, pools
+        const floorY = h * CANOPY_FLOOR;  // each shaft's length to the floor, shared by rays + illumination
+        for (const s of CANOPY_SUN.shafts) s.L = s.dirY > 0.05 ? (floorY - CANOPY_SUN.sunY) / s.dirY : 0;
         const rays = canopyRays(w, h, 1, ''), glow = canopyFloorGlow(w, h);
-        // paint order: back rays -> trunks -> crown -> floor pools -> fronds/floor fronds
+        // paint order: back rays -> crown -> floor pools -> fronds/floor fronds
         const inner = `<defs>${rays.defs}${glow.defs}${PLEAF}</defs>` +
-          rays.body + canopyTrunks(w, h) + canopyCrown(w, h) + glow.body + canopyFronds(w, h);
+          rays.body + canopyCrown(w, h) + glow.body + canopyFronds(w, h);
         canopyLayer.innerHTML = `<svg width='100%' height='100%' viewBox='0 0 ${w} ${h}' preserveAspectRatio='none' aria-hidden='true'>${inner}</svg>`;
         buildCanopyFront(w, h);
       }
