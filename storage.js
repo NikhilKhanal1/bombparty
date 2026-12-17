@@ -163,6 +163,19 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, other_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_played_with_recent ON played_with (user_id, last_at DESC)`,
+  // Batch 65: friends. One row per pair, stored low id first; requester marks
+  // who asked; status is 'pending' until the other side accepts.
+  `CREATE TABLE IF NOT EXISTS friends (
+    a BIGINT NOT NULL,
+    b BIGINT NOT NULL,
+    requester BIGINT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    accepted_at TIMESTAMPTZ,
+    PRIMARY KEY (a, b),
+    CHECK (a < b)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_friends_b ON friends (b)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -424,6 +437,91 @@ function createPgBackend(url) {
          ON CONFLICT (user_id, other_id) DO UPDATE SET games = played_with.games + 1, last_at = now()`,
         [ids]
       );
+    },
+    // Batch 65: friends. Returns 'sent' | 'accepted' | 'already' | 'pending' | 'unavailable' | 'limit'.
+    // A declined request stays as a 'declined' row for 7 days: the same requester
+    // gets a quiet 'pending' (no new notice to the other side) until then.
+    async friendRequest(from, to) {
+      const [a, b] = from < to ? [from, to] : [to, from];
+      const t = await pool.query(`SELECT 1 FROM accounts WHERE id = $1 AND NOT locked`, [to]);
+      if (!t.rows.length) return 'unavailable';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const cur = await pool.query(`SELECT requester, status, created_at FROM friends WHERE a = $1 AND b = $2`, [a, b]);
+        if (cur.rows.length) {
+          const row = cur.rows[0];
+          const mine = Number(row.requester) === from;
+          if (row.status === 'accepted') return 'already';
+          if (row.status === 'pending' && mine) return 'pending';
+          if (row.status === 'pending') {
+            // They already asked me: asking back accepts (only if their request is still there).
+            const u = await pool.query(`UPDATE friends SET status = 'accepted', accepted_at = now() WHERE a = $1 AND b = $2 AND status = 'pending' AND requester = $3`, [a, b, to]);
+            if (u.rowCount) return 'accepted';
+            continue; // it changed under us: look again
+          }
+          // declined
+          if (mine && Date.now() - new Date(row.created_at).getTime() < 7 * 24 * 3600 * 1000) return 'pending';
+          const u = await pool.query(
+            `UPDATE friends SET status = 'pending', requester = $3, created_at = now(), accepted_at = NULL
+             WHERE a = $1 AND b = $2 AND status = 'declined'`, [a, b, from]);
+          if (u.rowCount) return 'sent';
+          continue;
+        }
+        const n = await pool.query(
+          `SELECT COUNT(*) FILTER (WHERE status = 'pending' AND requester = $1)::int AS out,
+                  COUNT(*) FILTER (WHERE status = 'accepted')::int AS friends
+           FROM friends WHERE a = $1 OR b = $1`, [from]);
+        if (n.rows[0].out >= 30 || n.rows[0].friends >= 200) return 'limit';
+        const ins = await pool.query(
+          `INSERT INTO friends (a, b, requester) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [a, b, from]);
+        if (ins.rowCount) return 'sent';
+        // Lost a race with the other side's simultaneous request: loop to accept it.
+      }
+      return 'pending';
+    },
+    async friendRespond(uid, other, accept) {
+      const [a, b] = uid < other ? [uid, other] : [other, uid];
+      const r = accept
+        ? await pool.query(`UPDATE friends SET status = 'accepted', accepted_at = now() WHERE a = $1 AND b = $2 AND status = 'pending' AND requester = $3`, [a, b, other])
+        : await pool.query(`UPDATE friends SET status = 'declined', created_at = now() WHERE a = $1 AND b = $2 AND status = 'pending' AND requester = $3`, [a, b, other]);
+      return r.rowCount > 0;
+    },
+    // Unfriend, or cancel my own pending request.
+    async friendRemove(uid, other) {
+      const [a, b] = uid < other ? [uid, other] : [other, uid];
+      const r = await pool.query(`DELETE FROM friends WHERE a = $1 AND b = $2 AND (status = 'accepted' OR (status = 'pending' AND requester = $3))`, [a, b, uid]);
+      return r.rowCount > 0;
+    },
+    async areFriends(uid, other) {
+      const [a, b] = uid < other ? [uid, other] : [other, uid];
+      const r = await pool.query(
+        `SELECT 1 FROM friends f JOIN accounts x ON x.id = $3
+         WHERE f.a = $1 AND f.b = $2 AND f.status = 'accepted' AND NOT x.locked`, [a, b, other]);
+      return r.rows.length > 0;
+    },
+    async friendStatus(uid, other) {
+      const [a, b] = uid < other ? [uid, other] : [other, uid];
+      const r = await pool.query(
+        `SELECT f.requester, f.status FROM friends f JOIN accounts x ON x.id = $3 AND NOT x.locked WHERE f.a = $1 AND f.b = $2`, [a, b, other]);
+      if (!r.rows.length) return 'none';
+      const mine = Number(r.rows[0].requester) === uid;
+      if (r.rows[0].status === 'accepted') return 'friends';
+      if (r.rows[0].status === 'declined') return mine ? 'outgoing' : 'none'; // the requester is not told
+      return mine ? 'outgoing' : 'incoming';
+    },
+    async getFriends(uid) {
+      const r = await pool.query(
+        `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal, f.status, f.requester, f.created_at, f.accepted_at
+         FROM friends f JOIN accounts x ON x.id = CASE WHEN f.a = $1 THEN f.b ELSE f.a END
+         WHERE (f.a = $1 OR f.b = $1) AND NOT x.locked AND (f.status <> 'declined' OR f.requester = $1)
+         ORDER BY lower(x.display_name), x.id`, [uid]);
+      const out = { friends: [], incoming: [], outgoing: [] };
+      for (const x of r.rows) {
+        const p = { id: Number(x.id), name: x.display_name, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null };
+        if (x.status === 'accepted') out.friends.push(p);
+        else if (Number(x.requester) === uid) out.outgoing.push(p);
+        else out.incoming.push(p);
+      }
+      return out;
     },
     // Batch 63: invites are only allowed between players who have shared a game.
     async hasPlayedWith(userId, otherId) {
@@ -1159,6 +1257,12 @@ function createMemoryBackend() {
     async recordPlayedWith() {},
     async getPlayedWith() { return []; },
     async hasPlayedWith() { return false; },
+    async friendRequest() { return 'unavailable'; },
+    async friendRespond() { return false; },
+    async friendRemove() { return false; },
+    async areFriends() { return false; },
+    async friendStatus() { return 'none'; },
+    async getFriends() { return { friends: [], incoming: [], outgoing: [] }; },
     async touchProfile() {},
     async isLocked() { return false; },
     async adminOverview() { return null; },
