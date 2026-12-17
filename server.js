@@ -6,15 +6,27 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
-const { validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
+const { removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
 
 const app = express();
+const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
 const httpServer = createServer(app);
 const io = new Server(httpServer);
 const PORT = process.env.PORT || 3000;
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json({ limit: '8kb' }));
+// Batch 57: words removed from the dictionary (data/removals.txt) stop validating,
+// but past plays still sit in word_events. Every read route that shows words from
+// history is scrubbed here, at the boundary, so no single query can forget it.
+const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard'];
+app.use((req, res, next) => {
+  const lp = req.path.toLowerCase(); // Express routes ignore case, so this must too
+  if (req.method !== 'GET' || !SCRUBBED_PREFIXES.some(p => lp === p || lp.startsWith(p + '/'))) return next();
+  const json = res.json.bind(res);
+  res.json = (body) => json(scrubRemovedWords(body, removedWords));
+  next();
+});
 
 // ── Accounts / auth (batch 41) ────────────────────────────────────────────────
 // Optional, stateless, signed-cookie sessions over Discord/Google OAuth. Auth is
@@ -251,6 +263,7 @@ app.post('/daily/start', (req, res) => {
   sweepDailySessions();
   let name = String((req.body && req.body.name) || '').trim().slice(0, 20);
   if (!name) name = 'Anonymous';
+  if (!isAllowedIdentityText(name)) name = 'Player'; // batch 57: slurs never reach the board
   // Device identity for the persistence spine; absent on older tabs is fine.
   const deviceId = String((req.body && req.body.deviceId) || '').trim().slice(0, 64) || null;
   // Batch 42: write-time identity. Daily is HTTP, so read the session here once.
@@ -738,7 +751,8 @@ function oauthCallback(providerKey) {
       const info = await infoRes.json();
       const { providerId, seedName, avatarUrl } = p.identity(info);
       if (!providerId) { console.error(`oauth ${providerKey}: identity missing provider id`); return res.redirect(302, '/?auth=error'); }
-      const displayName = (String(seedName || '').trim().slice(0, 24)) || 'Player';
+      let displayName = (String(seedName || '').trim().slice(0, 24)) || 'Player';
+      if (!isAllowedIdentityText(displayName)) displayName = 'Player'; // batch 57
 
       const account = await storage.findOrCreateAccount({ provider: providerKey, providerId, displayName });
       // Batch 42: avatars sync on every login (names never do). Fire-and-forget.
@@ -763,12 +777,14 @@ app.post('/auth/logout', (req, res) => {
 // assignment (ANIMAL_ORDER must match); the server only validates membership.
 const ANIMAL_IDS = ['cat', 'dog', 'frog', 'meerkat', 'redpanda', 'rabbit', 'bear', 'polarbear', 'koala', 'tiger', 'deer', 'pig', 'duck', 'mouse', 'chick', 'whale', 'axolotl', 'frenchie', 'bat', 'elephant'];
 // The account-facing user object, including batch 46 personalization fields.
+// Batch 57: a signature word removed from the dictionary is never shown.
+function visibleSignature(w) { return w && !removedWords.has(String(w).toLowerCase()) ? w : null; }
 function userPayload(acct) {
   return {
     id: acct.id, displayName: acct.displayName, provider: acct.provider,
     avatarUrl: acct.avatarUrl || null, avatarAnimal: acct.avatarAnimal || null,
-    flairTitle: acct.flairTitle || null, bio: acct.bio || null, signatureWord: acct.signatureWord || null,
-    signatureTier: acct.signatureWord ? getWordTier(acct.signatureWord) : null,
+    flairTitle: acct.flairTitle || null, bio: acct.bio || null, signatureWord: visibleSignature(acct.signatureWord),
+    signatureTier: visibleSignature(acct.signatureWord) ? getWordTier(acct.signatureWord) : null,
   };
 }
 
@@ -798,6 +814,7 @@ app.patch('/me', async (req, res) => {
     if ('displayName' in body) {
       const name = String(body.displayName || '').trim();
       if (name.length < 1 || name.length > 24) return res.status(400).json({ error: 'invalid name' });
+      if (!isAllowedIdentityText(name)) return res.status(400).json({ error: 'not allowed' });
       await storage.setDisplayName(uid, name);
     }
     if ('avatarAnimal' in body) {
@@ -818,6 +835,7 @@ app.patch('/me', async (req, res) => {
       if (b !== null && typeof b !== 'string') return res.status(400).json({ error: 'invalid bio' });
       const trimmed = b === null ? null : b.trim();
       if (trimmed && trimmed.length > 80) return res.status(400).json({ error: 'bio too long' });
+      if (trimmed && !isAllowedIdentityText(trimmed)) return res.status(400).json({ error: 'not allowed' });
       await storage.setBio(uid, trimmed || null);
     }
     if ('signatureWord' in body) {
@@ -826,6 +844,7 @@ app.patch('/me', async (req, res) => {
         if (typeof w !== 'string') return res.status(400).json({ error: 'invalid word' });
         const word = w.trim().toLowerCase();
         if (!word) return res.status(400).json({ error: 'invalid word' });
+        if (removedWords.has(word)) return res.status(400).json({ error: 'invalid word' }); // batch 57
         if (!(await storage.hasPlayedWord({ userId: uid }, word))) return res.status(400).json({ error: 'word not played' });
         await storage.setSignatureWord(uid, word);
       } else {
@@ -907,6 +926,43 @@ app.post('/feedback', (req, res) => {
   res.json({ ok: true });
 });
 
+// ── Reports (batch 57) ───────────────────────────────────────────────────────
+// A player flags a public profile. Reporter = the signed-in account, else the
+// device. 5 per hour per reporter (in memory, like /feedback); the same reporter
+// cannot report the same target twice in 24 hours (enforced in SQL).
+const REPORT_REASONS = ['name', 'bio', 'other'];
+const REPORT_LIMIT = 5;
+const REPORT_WINDOW_MS = 60 * 60 * 1000;
+const reportHits = new Map();
+app.post('/report', async (req, res) => {
+  const body = req.body || {};
+  const targetUserId = Number(body.targetUserId);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) return res.status(400).json({ error: 'invalid target' });
+  if (!REPORT_REASONS.includes(body.reason)) return res.status(400).json({ error: 'invalid reason' });
+  const note = body.note == null ? null : String(body.note).trim().slice(0, 200) || null;
+  const uid = readSession(req)?.uid ?? null;
+  const deviceId = body.deviceId == null ? null : String(body.deviceId).trim().slice(0, 64) || null;
+  const reporterKey = uid != null ? 'u:' + uid : (deviceId ? 'd:' + deviceId : null);
+  if (!reporterKey) return res.status(400).json({ error: 'no identity' });
+  if (uid != null && uid === targetUserId) return res.status(400).json({ error: 'cannot report yourself' });
+  const now = Date.now();
+  for (const [k, arr] of reportHits) {
+    const kept = arr.filter(t => now - t < REPORT_WINDOW_MS);
+    if (kept.length) reportHits.set(k, kept); else reportHits.delete(k);
+  }
+  const hits = (reportHits.get(reporterKey) || []).filter(t => now - t < REPORT_WINDOW_MS);
+  if (hits.length >= REPORT_LIMIT) return res.status(429).json({ error: 'rate limited' });
+  hits.push(now);
+  reportHits.set(reporterKey, hits);
+  try {
+    await storage.saveReport({ reporterKey, targetUserId, reason: body.reason, note });
+    res.json({ ok: true }); // a duplicate within 24h also answers ok: nothing to tell the reporter
+  } catch (err) {
+    console.error('report save failed:', err.message);
+    res.status(500).json({ error: 'server error' });
+  }
+});
+
 // ── Career (batch 42) ─────────────────────────────────────────────────────────
 // Own career. A valid session makes the identity the account (the deviceId param
 // is then used only for the unclaimed-words banner); otherwise it is the guest
@@ -948,8 +1004,8 @@ function acctFields(acct) {
     avatarAnimal: acct ? (acct.avatarAnimal || null) : null,
     flairTitle: acct ? (acct.flairTitle || null) : null,
     bio: acct ? (acct.bio || null) : null,
-    signatureWord: acct ? (acct.signatureWord || null) : null,
-    signatureTier: (acct && acct.signatureWord) ? getWordTier(acct.signatureWord) : null,
+    signatureWord: acct ? visibleSignature(acct.signatureWord) : null,
+    signatureTier: (acct && visibleSignature(acct.signatureWord)) ? getWordTier(acct.signatureWord) : null,
   };
 }
 // Award (idempotent) then assemble the trophy list + legendary wall for a career.
@@ -1176,6 +1232,9 @@ storage.init().then(async () => {
   if (storage.name === 'postgres') {
     const c = await storage.counts();
     console.log(`persistence: postgres, word_events: ${c.wordEvents}, daily_runs: ${c.dailyRuns}`);
+    // Batch 57: idempotent cleanup of signature words that are no longer playable.
+    const cleared = await storage.clearSignatureWords([...removedWords]);
+    console.log(`signature words cleared: ${cleared}`);
     startRankScheduler();
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
@@ -1236,6 +1295,9 @@ const ROOM_MODES = ['classic', 'scramble'];             // modes a room can be c
 // Sabotage's entire config surface: server-owned, players configure nothing.
 const SABOTAGE_SETTINGS = { timerDuration: 10, startingLives: 3, stringLength: 3, longWordBonus: true, overtime: false, overtimeStart: 20, stringPersistence: false, mode: 'sabotage' };
 const READY_WINDOW_MS = 30000; // both players must ready within this window or the match aborts
+const CHAT_MAX_CHARS = 300;        // batch 57: per-message cap (truncate, never reject)
+const CHAT_RATE_MAX = 6;           // batch 57: messages allowed per window, per socket
+const CHAT_RATE_WINDOW_MS = 5000;
 const GRACE_MS = Number(process.env.BP_GRACE_MS) || 30000; // a disconnected seat is held (reconnectable) this long before removal (env-overridable for tests)
 
 // ── AFK skip (batch 52) ──────────────────────────────────────────────────────
@@ -2398,7 +2460,9 @@ io.on('connection', (socket) => {
 
   // ── Sabotage queue ──
   socket.on('sabotage_queue_join', ({ name, deviceId }) => {
-    if (!name || !name.trim()) return; // same validation as create_room
+    if (typeof name !== 'string' || !name.trim()) return; // same validation as create_room
+    name = name.trim().slice(0, 20); // batch 57: same cap and filter as room names
+    if (!isAllowedIdentityText(name)) { socket.emit('join_error', 'Pick a different name.'); return; }
     sabotageQueueRemove(socket.id); // re-join replaces the existing entry
     sabotageQueue.push({
       socketId: socket.id,
@@ -2432,7 +2496,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('create_room', ({ name, isPublic, deviceId, mode }) => {
-    if (!name || !name.trim()) return;
+    if (typeof name !== 'string' || !name.trim()) return;
+    name = name.trim().slice(0, 20); // batch 57: guest names were uncapped
+    if (!isAllowedIdentityText(name)) { socket.emit('join_error', 'Pick a different name.'); return; }
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
     const gameMode = ROOM_MODES.includes(mode) ? mode : 'classic'; // rooms are classic/scramble only; sabotage is matchmade
     sabotageQueueRemove(socket.id); // queuing and entering a room are mutually exclusive
@@ -2456,7 +2522,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('join_room', ({ code, name, deviceId }) => {
-    if (!name || !name.trim() || !code) return;
+    if (typeof name !== 'string' || !name.trim() || !code) return;
+    name = name.trim().slice(0, 20); // batch 57: guest names were uncapped
+    if (!isAllowedIdentityText(name)) { socket.emit('join_error', 'Pick a different name.'); return; }
     const upper = code.trim().toUpperCase();
     const room = rooms[upper];
     if (!room) {
@@ -2738,12 +2806,23 @@ io.on('connection', (socket) => {
     socket.to(code).emit('typing', { playerId: current.id, text: String(text == null ? '' : text) });
   });
 
-  socket.on('chat_message', ({ text }) => {
+  // Batch 57: chat gets anti-spam limits only, no content filter. A 300-char cap
+  // and at most CHAT_RATE_MAX messages per CHAT_RATE_WINDOW_MS per socket; excess
+  // is dropped silently. playerId lets clients mute a player locally.
+  socket.on('chat_message', (payload) => {
     const code = socket.data.roomCode;
     const name = socket.data.name;
-    if (!code || !name || !text || !text.trim()) return;
+    const raw = payload && payload.text;
+    if (!code || !name || typeof raw !== 'string') return;
+    const text = raw.trim().slice(0, CHAT_MAX_CHARS);
+    if (!text) return;
+    const now = Date.now();
+    const recent = (socket.data.chatTimes || []).filter(t => now - t < CHAT_RATE_WINDOW_MS);
+    if (recent.length >= CHAT_RATE_MAX) { socket.data.chatTimes = recent; return; }
+    recent.push(now);
+    socket.data.chatTimes = recent;
     touch(code);
-    io.to(code).emit('chat_message', { name, text: text.trim() });
+    io.to(code).emit('chat_message', { name, text, playerId: socket.id });
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,

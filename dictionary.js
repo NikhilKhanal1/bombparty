@@ -15,12 +15,13 @@ const validWords = new Set(
 // set at load, so they stop validating without any tiers-v2.txt regeneration
 // (a removed word simply never appears again). Missing file = no removals.
 let removalsCount = 0;
+const removedWords = new Set(); // batch 57: words the loader actually removed (hidden on historic surfaces)
 try {
   const removalsRaw = fs.readFileSync(path.join(__dirname, 'data', 'removals.txt'), 'utf8');
   for (const line of removalsRaw.split('\n')) {
     const word = line.trim().toLowerCase();
     if (!word || word.startsWith('#')) continue;
-    if (validWords.delete(word)) removalsCount++;
+    if (validWords.delete(word)) { removalsCount++; removedWords.add(word); }
   }
 } catch (err) {
   if (err.code !== 'ENOENT') throw err;
@@ -297,7 +298,9 @@ function generateDailyPrompts(dateInt) {
   // The full-dictionary distribution must equal the build script's counts.
   const EXPECT_DIST = { COMMON: 21220, UNCOMMON: 60193, RARE: 67479, EPIC: 119808, LEGENDARY: 4511 };
   const counts = {};
+  // Batch 57: the canon describes the full built dictionary, so removed words count too.
   for (const w of validWords) counts[getWordTier(w)] = (counts[getWordTier(w)] || 0) + 1;
+  for (const w of removedWords) counts[getWordTier(w)] = (counts[getWordTier(w)] || 0) + 1;
   const distOk = TIER_NAMES.every(t => (counts[t] || 0) === EXPECT_DIST[t]);
   if (mismatches > 0 || !distOk) {
     console.log('Batch 50 tier verification FAILED:');
@@ -440,6 +443,7 @@ function isValidWord(word, prompt, usedWords) {
 }
 
 module.exports = {
+  removedWords,
   validWords,
   wordsByMinLen,
   substringCounts,

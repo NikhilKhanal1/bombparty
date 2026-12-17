@@ -122,6 +122,17 @@ const MIGRATIONS = [
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS flair_title TEXT`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS bio TEXT`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS signature_word TEXT`,
+  // Batch 57: player reports on public profiles (reviewed on the admin page).
+  `CREATE TABLE IF NOT EXISTS reports (
+    id BIGSERIAL PRIMARY KEY,
+    reporter_key TEXT NOT NULL,
+    target_user_id BIGINT NOT NULL,
+    reason TEXT NOT NULL,
+    note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    handled_at TIMESTAMPTZ
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_reports_open ON reports (handled_at, created_at)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -349,6 +360,25 @@ function createPgBackend(url) {
         [deviceId, accountId]
       );
       return { words: res.rowCount };
+    },
+    // Batch 57: a report, unless this reporter already reported this target in the
+    // last 24 hours. Returns { saved: boolean }.
+    async saveReport({ reporterKey, targetUserId, reason, note }) {
+      const r = await pool.query(
+        `INSERT INTO reports (reporter_key, target_user_id, reason, note)
+         SELECT $1, $2, $3, $4
+         WHERE NOT EXISTS (
+           SELECT 1 FROM reports WHERE reporter_key = $1 AND target_user_id = $2
+             AND created_at > now() - interval '24 hours')`,
+        [reporterKey, targetUserId, reason, note || null]
+      );
+      return { saved: r.rowCount === 1 };
+    },
+    // Batch 57: one-time, idempotent: signature words that are no longer playable.
+    async clearSignatureWords(words) {
+      if (!words.length) return 0;
+      const r = await pool.query(`UPDATE accounts SET signature_word = NULL WHERE signature_word = ANY($1)`, [words]);
+      return r.rowCount;
     },
     async saveFeedback({ deviceId, text }) {
       await pool.query(
@@ -960,6 +990,8 @@ function createMemoryBackend() {
     async claimPreview() { return { words: 0, games: 0 }; },
     async claimDevice() { return { words: 0 }; },
     async saveFeedback() { /* no database: feedback is dropped */ },
+    async saveReport() { return { saved: true }; /* no database: reports are dropped */ },
+    async clearSignatureWords() { return 0; },
     // ── Career (batch 42) ── postgres-only, same posture as accounts.
     async setAvatarUrl() { /* no database: avatars are postgres-only */ },
     async recordWordRejection() { /* no database: rejections are skipped */ },
