@@ -124,8 +124,8 @@ const tierV2 = new Map();
 // a word on a given UTC day (dateInt YYYYMMDD, default today). With no provider
 // (BP_LIVE_RARITY off, or no database) every function below behaves exactly as
 // it did before: the base grade from tiers-v2.txt. The shift is clamped here as
-// well as where it is computed: at most 2 tiers down, at most 1 up, never below
-// COMMON, and never up into LEGENDARY.
+// well as where it is computed: at most 2 tiers down (1 for a LEGENDARY word),
+// at most 1 up, never below COMMON, and never up into LEGENDARY.
 let liveDeltaProvider = null;
 function setLiveRarityProvider(fn) { liveDeltaProvider = typeof fn === 'function' ? fn : null; }
 const TIER_INDEX = { COMMON: 0, UNCOMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
@@ -136,6 +136,7 @@ function shiftTier(base, delta) {
   const bi = TIER_INDEX[base];
   let d = Math.max(-2, Math.min(1, delta | 0));
   if (d > 0 && bi >= 3) d = 0; // fresh words never enter LEGENDARY
+  if (bi === 4 && d < -1) d = -1; // a LEGENDARY word loses at most one tier
   return TIER_NAMES[Math.max(0, bi + d)];
 }
 function liveDeltaOf(w, dateInt) {
@@ -150,6 +151,10 @@ function getWordLive(word, dateInt) {
   const base = baseWordTier(w), tier = shiftTier(base, d);
   if (tier === base) return null;
   return { base, tier, delta: TIER_INDEX[tier] - TIER_INDEX[base], trend: d < 0 ? 'down' : 'fresh' };
+}
+function baseRarityScore(word) {
+  const r = rarityV2.get(String(word).trim().toLowerCase());
+  return r == null ? 1 : r;
 }
 function rarityScore(word, dateInt) {
   const w = String(word).trim().toLowerCase();
@@ -535,6 +540,7 @@ module.exports = {
   getWordScore,
   rarityScore,
   baseWordTier,
+  baseRarityScore,
   getWordLive,
   shiftTier,
   setLiveRarityProvider,

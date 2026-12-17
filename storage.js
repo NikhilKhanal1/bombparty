@@ -882,26 +882,38 @@ function createPgBackend(url) {
     // Raw material for live-rarity.js: distinct QUALIFIED players (every
     // account; a guest device only once it has minGuestWords accepted words in
     // the window), bucketed by whole days between their latest play and the cutoff.
-    async liveRarityAggregate({ cutoffIso, windowDays, minGuestWords }) {
-      const args = [cutoffIso, Math.max(1, windowDays | 0), Math.max(1, minGuestWords | 0)];
+    async liveRarityAggregate({ cutoffIso, windowDays, minGuestWords, minGuestDays }) {
+      const args = [cutoffIso, Math.max(1, windowDays | 0), Math.max(1, minGuestWords | 0), Math.max(1, minGuestDays | 0)];
+      // q: who counts. Every account; a guest device only with enough accepted
+      // words AND plays on enough different UTC days. Daily plays count here
+      // (a Daily player is an active player) but NOT in the per-word or
+      // per-prompt counts below: everyone gets the same Daily prompts, so the
+      // same answers from many players there are forced, not a habit.
       const BASE = `
         WITH ev AS (
-          SELECT word, prompt, played_at, user_id, COALESCE('u:' || user_id::text, 'd:' || device_id) AS ik
+          SELECT word, prompt, played_at, user_id, mode, COALESCE('u:' || user_id::text, 'd:' || device_id) AS ik
           FROM word_events
           WHERE played_at < $1::timestamptz AND played_at >= $1::timestamptz - make_interval(days => $2::int)
         ), q AS (
-          SELECT ik, MAX(played_at) AS last, COUNT(*) AS n FROM ev WHERE ik IS NOT NULL
-          GROUP BY ik HAVING bool_or(user_id IS NOT NULL) OR COUNT(*) >= $3::int
+          SELECT ik, bool_or(user_id IS NOT NULL) AS acct, MAX(played_at) AS last, COUNT(*) AS n FROM ev WHERE ik IS NOT NULL
+          GROUP BY ik HAVING bool_or(user_id IS NOT NULL)
+            OR (COUNT(*) >= $3::int AND COUNT(DISTINCT (played_at AT TIME ZONE 'UTC')::date) >= $4::int)
         )`;
       const AGE = (col) => `FLOOR(EXTRACT(EPOCH FROM ($1::timestamptz - ${col})) / 86400)::int`;
+      const SPLIT = `COUNT(*) FILTER (WHERE acct)::int AS accounts, COUNT(*) FILTER (WHERE NOT acct)::int AS guests`;
+      const pause = () => new Promise(res => setTimeout(res, 250)); // leave the pool to the game between the three scans
       const active = await pool.query(`${BASE}
-        SELECT ${AGE('last')} AS age, COUNT(*)::int AS players, SUM(n)::int AS events FROM q GROUP BY 1`, args);
+        SELECT ${AGE('last')} AS age, ${SPLIT}, SUM(n)::int AS events FROM q GROUP BY 1`, args);
+      await pause();
       const words = await pool.query(`${BASE},
-        wp AS (SELECT ev.word, ev.ik, MAX(ev.played_at) AS last, COUNT(*) AS n FROM ev JOIN q USING (ik) GROUP BY ev.word, ev.ik)
-        SELECT word, ${AGE('last')} AS age, COUNT(*)::int AS players, SUM(n)::int AS plays FROM wp GROUP BY 1, 2`, args);
+        wp AS (SELECT ev.word, ev.ik, q.acct, MAX(ev.played_at) AS last, COUNT(*) AS n FROM ev JOIN q USING (ik)
+               WHERE ev.mode <> 'daily' GROUP BY ev.word, ev.ik, q.acct)
+        SELECT word, ${AGE('last')} AS age, ${SPLIT}, SUM(n)::int AS plays FROM wp GROUP BY 1, 2`, args);
+      await pause();
       const prompts = await pool.query(`${BASE},
-        pp AS (SELECT ev.prompt, ev.ik, MAX(ev.played_at) AS last FROM ev JOIN q USING (ik) WHERE ev.prompt IS NOT NULL GROUP BY ev.prompt, ev.ik)
-        SELECT prompt, ${AGE('last')} AS age, COUNT(*)::int AS players FROM pp GROUP BY 1, 2`, args);
+        pp AS (SELECT ev.prompt, ev.ik, q.acct, MAX(ev.played_at) AS last FROM ev JOIN q USING (ik)
+               WHERE ev.prompt IS NOT NULL AND ev.mode <> 'daily' GROUP BY ev.prompt, ev.ik, q.acct)
+        SELECT prompt, ${AGE('last')} AS age, ${SPLIT} FROM pp GROUP BY 1, 2`, args);
       return { activeDays: active.rows, wordDays: words.rows, promptDays: prompts.rows };
     },
     // First writer for a day wins; returns false when the day was already stored.
@@ -940,6 +952,10 @@ function createPgBackend(url) {
          FROM live_rarity_words WHERE date_int = $1
          ORDER BY delta ASC, (CASE WHEN delta > 0 THEN -expected ELSE -players END) ASC, word ASC`, [dateInt]);
       return { meta: day.rows[0].meta, rows: res.rows };
+    },
+    async deleteLiveRaritySnapshot(dateInt) {
+      await pool.query(`DELETE FROM live_rarity_words WHERE date_int = $1`, [dateInt]);
+      await pool.query(`DELETE FROM live_rarity_days WHERE date_int = $1`, [dateInt]);
     },
     async close() { await pool.end(); }, // batch 81: lets a test that uses this backend directly exit cleanly
     async pruneLiveRaritySnapshots(beforeDateInt) {
@@ -1584,6 +1600,8 @@ function createMemoryBackend() {
     async saveLiveRaritySnapshot() { return false; },
     async loadLiveRaritySnapshot() { return null; },
     async pruneLiveRaritySnapshots() {},
+    async deleteLiveRaritySnapshot() {},
+    async close() {},
     // ── Trophies (batch 44) ── postgres-only, same posture as accounts.
     async awardTrophies() { return []; },
     async legendaryWall() { return []; },

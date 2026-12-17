@@ -515,7 +515,7 @@
           main.appendChild(moverTable(part.up, true));
         };
         main.appendChild(el('div', 'muted', d.enabled
-          ? 'Living rarity is ON. Grades change once a day at 00:00 UTC from a table built the day before.'
+          ? 'Living rarity is ON. Grades change once a day at 00:00 UTC from a table built the day before. Daily plays are not counted and guests count half.'
           : 'Living rarity is OFF (set BP_LIVE_RARITY=1 to turn it on). Nothing below affects scores yet.'));
         if (d.enabled) block('Applied today', d.applied, 'No table for today, so today uses base grades.');
         block('Dry run from play up to now', d.preview, 'Nothing to show.');

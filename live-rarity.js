@@ -7,8 +7,10 @@
 // Everything is computed once per UTC day into a stored snapshot. The table for
 // day D is built from plays before the start of day D-1, so it is finished and
 // stored hours before D begins and never changes during D: everyone who plays
-// the same Daily is scored with the same table. Stored points are never
-// rescored. Off unless BP_LIVE_RARITY is set, and off without a database.
+// the same Daily is scored with the same table. A table that was not finished
+// and stored before its day began is never used (that day plays on base
+// grades). Stored points are never rescored. Off unless BP_LIVE_RARITY is set,
+// and off without a database. The "fresh" half ships off (upQuota 0).
 //
 // The math (computeAdjustments) is pure and has no database or clock in it.
 const dictionary = require('./dictionary');
@@ -20,19 +22,24 @@ const DEFAULTS = Object.freeze({
   windowDays: 90,        // only plays from the last 90 days count
   halfLifeDays: 30,      // a player's play of a word counts half as much every 30 days
   // Whole-game gates: below these nothing moves at all.
-  minActivePlayers: 40,  // qualified players in the window
+  minActivePlayers: 40,  // qualified players in the window (guests at guestWeight)
   minEvents: 3000,       // accepted words by qualified players in the window
-  minGuestWords: 20,     // a guest device counts only after this many accepted words (accounts always count)
+  // Guests (no account) are cheap to invent, so a guest device counts only with
+  // this many accepted words AND plays on this many different UTC days in the
+  // window, and then only at guestWeight. Accounts always count in full.
+  minGuestWords: 20, minGuestDays: 3, guestWeight: 0.5,
   // Down: share = decayed distinct players of the word / decayed active players.
-  down1Share: 0.04, down1MinPlayers: 8,
-  down2Share: 0.10, down2MinPlayers: 20,
+  // The player floors are in weighted players (two guests make one).
+  down1Share: 0.04, down1MinPlayers: 15,
+  down2Share: 0.10, down2MinPlayers: 40,
+  legendaryMaxDown: 1,   // a LEGENDARY word can lose at most one tier
   // Up ("fresh"): the word had chances (prompts it could answer were answered by
   // many players) but almost nobody played it, judged against words of the same
   // base tier and similar length.
   upMinExpected: 6,        // similar words with the same chances drew at least this many players
   upMaxRatio: 0.05,        // and this word drew at most 5% of that
   upMinBucketPlayers: 25,  // evidence needed in the tier/length group before it can judge anything
-  upQuota: 0.01,           // at most 1% of a tier can be fresh at once (highest expected first); 0 turns fresh off
+  upQuota: 0,              // share of a tier that can be fresh at once (highest expected first). 0 = fresh is OFF (the shipped default); 0.01 is the suggested value when enabling
   upMaxLiveTier: 'EPIC',   // fresh never produces a LEGENDARY
 });
 
@@ -52,14 +59,17 @@ function enabled() { return /^(1|true|on|yes)$/i.test(String(process.env.BP_LIVE
 function dateIntOf(d) { return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate(); }
 function dateOfInt(n) { return new Date(Date.UTC(Math.floor(n / 10000), Math.floor(n / 100) % 100 - 1, n % 100)); }
 function addDays(dateInt, k) { return dateIntOf(new Date(dateOfInt(dateInt).getTime() + k * 86400000)); }
+let clock = () => Date.now();
+function setClock(fn) { clock = typeof fn === 'function' ? fn : () => Date.now(); } // tests only
 let _dayNo = -1, _dayInt = 0;
-function todayInt(now = Date.now()) {
+function todayInt(now = clock()) {
   const dn = Math.floor(now / 86400000);
   if (dn !== _dayNo) { _dayNo = dn; _dayInt = dateIntOf(new Date(now)); }
   return _dayInt;
 }
 // The table for day D only reads plays before the start of day D-1.
 function cutoffFor(dateInt) { return new Date(dateOfInt(dateInt).getTime() - 86400000); }
+function dayStartMs(dateInt) { return dateOfInt(dateInt).getTime(); }
 
 // ── The math ─────────────────────────────────────────────────────────────────
 function decayWeight(ageDays, halfLifeDays) { return Math.pow(0.5, Math.max(0, ageDays) / halfLifeDays); }
@@ -71,11 +81,12 @@ const defaultDict = {
   words: () => dictionary.validWords,
 };
 
-// Input (all counts are DISTINCT QUALIFIED PLAYERS, bucketed by how many whole
-// days before the cutoff that player last did the thing):
-//   activeDays: [{ age, players, events }]   last play of anything
-//   wordDays:   [{ word, age, players, plays }]  last play of that word
-//   promptDays: [{ prompt, age, players }]   last accepted answer to that prompt
+// Input (all counts are DISTINCT QUALIFIED PLAYERS, split into accounts and
+// guests, bucketed by how many whole days before the cutoff that player last
+// did the thing; a bare `players` count is read as accounts):
+//   activeDays: [{ age, accounts, guests, events }]   last play of anything
+//   wordDays:   [{ word, age, accounts, guests, plays }]  last play of that word (Daily plays excluded)
+//   promptDays: [{ prompt, age, accounts, guests }]   last accepted answer to that prompt (Daily excluded)
 // A generator so the big dictionary pass can give the event loop room; drain it
 // with computeAdjustments (sync) or computeAdjustmentsAsync.
 function* computeSteps(input, params, dict) {
@@ -83,24 +94,28 @@ function* computeSteps(input, params, dict) {
   const D = dict || defaultDict;
   const wt = (age) => (age >= P.windowDays ? 0 : decayWeight(age, P.halfLifeDays));
 
-  let activePlayers = 0, activeWeighted = 0, events = 0;
+  const raw = (r) => (r.accounts != null || r.guests != null ? (r.accounts || 0) + (r.guests || 0) : (r.players || 0));
+  const eff = (r) => (r.accounts != null || r.guests != null ? (r.accounts || 0) + P.guestWeight * (r.guests || 0) : (r.players || 0));
+  let activePlayers = 0, activeEffective = 0, activeWeighted = 0, events = 0;
   for (const r of input.activeDays || []) {
     if (r.age >= P.windowDays) continue;
-    activePlayers += r.players; activeWeighted += r.players * wt(r.age); events += (r.events || 0);
+    activePlayers += raw(r); activeEffective += eff(r); activeWeighted += eff(r) * wt(r.age); events += (r.events || 0);
   }
-  const stats = { activePlayers, activeWeighted: Math.round(activeWeighted * 100) / 100, events };
+  const stats = { activePlayers, activeEffective, activeWeighted: Math.round(activeWeighted * 100) / 100, events };
   const out = (gated, reason, movers) => ({ gated, reason, stats, movers, params: P });
-  if (activePlayers < P.minActivePlayers) return out(true, 'not enough active players', []);
+  if (activeEffective < P.minActivePlayers) return out(true, 'not enough active players', []);
   if (events < P.minEvents) return out(true, 'not enough words played', []);
   if (!(activeWeighted > 0)) return out(true, 'no recent play', []);
 
   // Per-word totals.
-  const words = new Map(); // word -> { n (distinct players), w (decayed), plays }
+  const words = new Map(); // word -> { n (distinct players), e (weighted players), w (weighted and decayed), plays }
+  let step = 0;
   for (const r of input.wordDays || []) {
+    if ((++step & 4095) === 0) yield;
     if (r.age >= P.windowDays) continue;
     let s = words.get(r.word);
-    if (!s) words.set(r.word, s = { n: 0, w: 0, plays: 0 });
-    s.n += r.players; s.w += r.players * wt(r.age); s.plays += (r.plays || 0);
+    if (!s) words.set(r.word, s = { n: 0, e: 0, w: 0, plays: 0 });
+    s.n += raw(r); s.e += eff(r); s.w += eff(r) * wt(r.age); s.plays += (r.plays || 0);
   }
 
   const movers = [];
@@ -108,12 +123,15 @@ function* computeSteps(input, params, dict) {
 
   // Down: widely played words.
   for (const [word, s] of words) {
+    if ((++step & 4095) === 0) yield;
     const base = D.tierOf(word);
     if (!base || base === 'COMMON') continue;
     const share = s.w / activeWeighted;
     let d = 0;
-    if (share >= P.down2Share && s.n >= P.down2MinPlayers) d = -2;
-    else if (share >= P.down1Share && s.n >= P.down1MinPlayers) d = -1;
+    if (share >= P.down2Share && s.e >= P.down2MinPlayers) d = -2;
+    else if (share >= P.down1Share && s.e >= P.down1MinPlayers) d = -1;
+    if (!d) continue;
+    if (base === 'LEGENDARY') d = Math.max(d, -Math.max(0, P.legendaryMaxDown | 0));
     if (!d) continue;
     const live = TIERS[Math.max(0, TIER_INDEX[base] + d)];
     movers.push({ word, delta: TIER_INDEX[live] - TIER_INDEX[base], base, live, players: s.n, plays: s.plays, share: round(share, 10000), expected: null });
@@ -123,7 +141,7 @@ function* computeSteps(input, params, dict) {
   const prompts = new Map(); // prompt -> decayed distinct players who answered it
   for (const r of input.promptDays || []) {
     if (r.age >= P.windowDays || !r.prompt) continue;
-    prompts.set(r.prompt, (prompts.get(r.prompt) || 0) + r.players * wt(r.age));
+    prompts.set(r.prompt, (prompts.get(r.prompt) || 0) + eff(r) * wt(r.age));
   }
   const maxUp = TIER_INDEX[P.upMaxLiveTier];
   if (prompts.size && P.upQuota > 0) {
@@ -213,43 +231,71 @@ function hasTable(dateInt) { return tables.has(dateInt); }
 // ── Snapshot build / load / schedule ─────────────────────────────────────────
 async function buildResult(storage, cutoff, params) {
   const P = { ...DEFAULTS, ...envParams(), ...(params || {}) };
-  const agg = await storage.liveRarityAggregate({ cutoffIso: cutoff.toISOString(), windowDays: P.windowDays, minGuestWords: P.minGuestWords });
+  const agg = await storage.liveRarityAggregate({
+    cutoffIso: cutoff.toISOString(), windowDays: P.windowDays, minGuestWords: P.minGuestWords, minGuestDays: P.minGuestDays,
+  });
   if (!agg) return null;
   return computeAdjustmentsAsync(agg, P);
 }
 function metaOf(result, cutoff) {
   return {
-    builtAt: new Date().toISOString(), cutoff: cutoff.toISOString(), gated: result.gated, reason: result.reason,
-    activePlayers: result.stats.activePlayers, activeWeighted: result.stats.activeWeighted, events: result.stats.events,
+    builtAt: new Date(clock()).toISOString(), cutoff: cutoff.toISOString(), gated: result.gated, reason: result.reason,
+    activePlayers: result.stats.activePlayers, activeEffective: result.stats.activeEffective, activeWeighted: result.stats.activeWeighted, events: result.stats.events,
     down: result.movers.filter(m => m.delta < 0).length, up: result.movers.filter(m => m.delta > 0).length,
     params: result.params,
   };
 }
+// A stored table may only be used for its day if it was finished before that
+// day began. Anything else could change grades in the middle of a day.
+function usableFor(snap, dateInt) {
+  if (!snap || !snap.meta || !snap.meta.builtAt) return false;
+  const built = new Date(snap.meta.builtAt).getTime();
+  return Number.isFinite(built) && built < dayStartMs(dateInt);
+}
 // Builds and stores the snapshot for dateInt unless one is already stored (the
 // first stored snapshot for a day always wins), then loads whatever is stored.
-async function ensureSnapshot(storage, dateInt, params) {
+// A build only counts if the day is still strictly in the future when it is
+// stored: one that straddles UTC midnight is thrown away (and removed if it was
+// already written), and that day plays on base grades. opts.allowPast lifts
+// this for the simulation and tests, which build tables for arbitrary days.
+async function ensureSnapshot(storage, dateInt, params, opts) {
+  const allowPast = !!(opts && opts.allowPast);
+  const ok = (snap) => allowPast || usableFor(snap, dateInt);
   let snap = await storage.loadLiveRaritySnapshot(dateInt);
   if (!snap) {
+    if (!allowPast && dateInt <= todayInt()) return null;
     const cutoff = cutoffFor(dateInt);
     const result = await buildResult(storage, cutoff, params);
     if (!result) return null;
+    if (!allowPast && dateInt <= todayInt()) return null; // the build ran past midnight: discard
     await storage.saveLiveRaritySnapshot(dateInt, metaOf(result, cutoff), result.movers);
+    if (!allowPast && dateInt <= todayInt()) { // midnight passed during the write
+      await storage.deleteLiveRaritySnapshot(dateInt);
+      return null;
+    }
     snap = await storage.loadLiveRaritySnapshot(dateInt);
   }
-  if (snap) setTable(dateInt, snap.rows);
+  if (!snap || !ok(snap)) return null;
+  if (!allowPast && dateInt <= todayInt()) return null; // never swap a table into a day that has begun
+  setTable(dateInt, snap.rows);
   return snap;
 }
 
 let running = false;
+const LATE_MS = 10 * 60 * 1000; // no new build in the last ten minutes of a UTC day
 async function tick(storage, log) {
   if (running) return;
   running = true;
   try {
     const today = todayInt(), tomorrow = addDays(today, 1);
     if (!tables.has(tomorrow)) {
-      const t0 = Date.now();
-      const snap = await ensureSnapshot(storage, tomorrow);
-      if (snap) log(`living rarity: table for ${tomorrow} ready (${snap.meta.gated ? 'no changes: ' + snap.meta.reason : snap.meta.down + ' down, ' + snap.meta.up + ' fresh'}), took ${Date.now() - t0}ms`);
+      const stored = await storage.loadLiveRaritySnapshot(tomorrow);
+      if (stored || dayStartMs(tomorrow) - clock() > LATE_MS) {
+        const t0 = Date.now();
+        const snap = await ensureSnapshot(storage, tomorrow);
+        if (snap) log(`living rarity: table for ${tomorrow} ready (${snap.meta.gated ? 'no changes: ' + snap.meta.reason : snap.meta.down + ' down, ' + snap.meta.up + ' fresh'}), took ${Date.now() - t0}ms`);
+        else log(`living rarity: no table for ${tomorrow} (it was not finished before the day began)`);
+      }
     }
     for (const k of [...tables.keys()]) if (k < addDays(today, -1)) tables.delete(k);
     await storage.pruneLiveRaritySnapshots(addDays(today, -30));
@@ -259,28 +305,67 @@ async function tick(storage, log) {
     running = false;
   }
 }
-// Called once after storage.init. Today's table is only ever loaded from what
-// was stored before today began; if there is none, today plays on base grades.
+
+// ── Ready gate ───────────────────────────────────────────────────────────────
+// With the flag on, nothing should be scored until today's stored table has
+// been loaded (or found absent). The server waits on ready() before scoring.
+// With the flag off this is resolved from the first moment.
+let readyFlag = !enabled(), readyResolve = null;
+let readyPromise = readyFlag ? Promise.resolve() : new Promise(res => { readyResolve = res; });
+function markReady() { readyFlag = true; if (readyResolve) { readyResolve(); readyResolve = null; } }
+function isReady() { return readyFlag || !enabled(); }
+function ready() { return isReady() ? Promise.resolve() : readyPromise; }
+// Resolves true once ready, false if capMs passes first.
+function waitReady(capMs) {
+  if (isReady()) return Promise.resolve(true);
+  return new Promise(res => {
+    const t = setTimeout(() => res(isReady()), Math.max(0, capMs | 0));
+    readyPromise.then(() => { clearTimeout(t); res(true); });
+  });
+}
+function resetReadyForTests() { readyFlag = !enabled(); readyResolve = null; readyPromise = readyFlag ? Promise.resolve() : new Promise(res => { readyResolve = res; }); }
+
+// Called once after storage.init (pass null when there is no usable database).
+// Today's table is only ever loaded from what was stored before today began;
+// if there is none, today plays on base grades. If the database cannot be read
+// at boot it is retried for about a minute (the Daily answers "starting"
+// meanwhile); after that today is fixed on base grades rather than switching
+// tables in the middle of the day.
+const BOOT_RETRIES = 20, BOOT_RETRY_MS = 3000;
 async function start(storage, opts) {
   const log = (opts && opts.log) || console.log;
-  if (!enabled()) return false;
-  if (!storage || storage.name !== 'postgres') { log('living rarity: off (no database)'); return false; }
+  if (!enabled()) { markReady(); return false; }
+  if (!storage || storage.name !== 'postgres') { log('living rarity: off (no database)'); markReady(); return false; }
   activate();
-  try {
-    const today = todayInt();
-    for (const d of [today, addDays(today, 1)]) {
-      const snap = await storage.loadLiveRaritySnapshot(d);
-      if (snap) setTable(d, snap.rows);
+  const retryMs = opts && opts.retryMs != null ? opts.retryMs : BOOT_RETRY_MS;
+  let loaded = false;
+  for (let attempt = 0; attempt < BOOT_RETRIES && !loaded; attempt++) {
+    try {
+      const today = todayInt();
+      const picked = [];
+      for (const d of [today, addDays(today, 1)]) {
+        const snap = await storage.loadLiveRaritySnapshot(d);
+        if (snap && usableFor(snap, d)) picked.push([d, snap.rows]);
+        else if (snap) log(`living rarity: ignoring the stored table for ${d} (it was not finished before that day began)`);
+      }
+      if (todayInt() !== today) continue; // midnight passed while loading: read again for the new day
+      for (const [d, rows] of picked) setTable(d, rows);
+      const t = tables.get(today);
+      log(`living rarity: on, ${t ? t.size + ' words adjusted today' : 'no usable table for today (base grades until tomorrow)'}`);
+      loaded = true;
+    } catch (err) {
+      console.error('living rarity: boot load failed:', err.message);
+      await new Promise(res => setTimeout(res, retryMs));
     }
-    const t = tables.get(today);
-    log(`living rarity: on, ${t ? t.size + ' words adjusted today' : 'no stored table for today (base grades until tomorrow)'}`);
-  } catch (err) {
-    console.error('living rarity: boot load failed:', err.message);
   }
+  if (!loaded) console.error('living rarity: could not read the stored table; today stays on base grades');
+  markReady();
   const envMs = Number(process.env.BP_LIVE_RARITY_BOOT_MS); // test override for the first build delay
   const bootMs = process.env.BP_LIVE_RARITY_BOOT_MS && envMs >= 0 ? envMs : 45 * 1000;
-  setTimeout(() => tick(storage, log), bootMs);
-  setInterval(() => tick(storage, log), 30 * 60 * 1000);
+  if (!(opts && opts.noTimers)) {
+    setTimeout(() => tick(storage, log), bootMs);
+    setInterval(() => tick(storage, log), 30 * 60 * 1000);
+  }
   return true;
 }
 
@@ -300,7 +385,7 @@ async function adminView(storage) {
   let applied = null;
   if (enabled()) {
     const snap = await storage.loadLiveRaritySnapshot(today);
-    if (snap) applied = { dateInt: today, meta: snap.meta, ...trimMovers(snap.rows) };
+    if (snap && usableFor(snap, today)) applied = { dateInt: today, meta: snap.meta, ...trimMovers(snap.rows) };
   }
   const now = Date.now();
   if (!previewCache || now - previewCache.at > PREVIEW_TTL_MS) {
@@ -313,6 +398,7 @@ async function adminView(storage) {
 
 module.exports = {
   DEFAULTS, enabled, start, tick, ensureSnapshot, adminView,
+  ready, isReady, waitReady, markReady, setClock, resetReadyForTests, usableFor,
   computeAdjustments, computeAdjustmentsAsync, decayWeight, lengthBucket,
   activate, deactivate, setTable, hasTable,
   todayInt, addDays, cutoffFor, dateIntOf,

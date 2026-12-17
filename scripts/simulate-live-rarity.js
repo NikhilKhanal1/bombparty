@@ -108,7 +108,7 @@ function nextPrompt() {
   await pool.query(`DELETE FROM live_rarity_words WHERE date_int = $1`, [target]);
   await pool.query(`DELETE FROM live_rarity_days WHERE date_int = $1`, [target]);
   const t0 = Date.now();
-  const snap = await liveRarity.ensureSnapshot(storage, target);
+  const snap = await liveRarity.ensureSnapshot(storage, target, null, { allowPast: true });
   const ms = Date.now() - t0;
   const m = snap.meta;
   const distinct = new Set(rows.map(r => r[5])).size;
