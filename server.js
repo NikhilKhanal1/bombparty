@@ -897,6 +897,73 @@ function userPayload(acct) {
   };
 }
 
+// ── Batch 65: friends ──
+// Requests are rate-limited per account; names pass the identity filter; the
+// other side's open tabs get a 'friends_changed' nudge so lists stay current.
+const FRIEND_REQ_MAX = 20, FRIEND_REQ_WINDOW_MS = 60 * 60 * 1000;
+const friendReqLog = new Map(); // uid -> [at]
+function friendsNudge(uid, payload) {
+  for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('friends_changed', payload || {}); }
+}
+const friendView = p => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player', online: onlineUsers.has(p.id) });
+function friendAuth(req, res) {
+  if (!authEnabled()) { res.status(401).json({ error: 'auth_required' }); return null; }
+  const sess = readSession(req);
+  if (!sess) { res.status(401).json({ error: 'auth_required' }); return null; }
+  return Number(sess.uid);
+}
+app.get('/me/friends', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  try {
+    const f = await storage.getFriends(uid);
+    const hidden = p => ({ ...friendView(p), online: false }); // presence is for accepted friends only
+    res.json({ friends: f.friends.map(friendView), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
+  } catch (err) { console.error('GET /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.get('/me/friends/status', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const other = Number(req.query.id);
+  if (!Number.isInteger(other) || other <= 0 || other === uid) return res.json({ status: 'none' });
+  try { res.json({ status: await storage.friendStatus(uid, other) }); }
+  catch (err) { res.status(503).json({ error: 'unavailable' }); }
+});
+app.post('/me/friends/:action', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const action = req.params.action;
+  const other = Number(req.body && req.body.userId);
+  if (!Number.isInteger(other) || other <= 0 || other === uid) return res.status(400).json({ error: 'invalid' });
+  try {
+    if (action === 'request') {
+      if (await storage.isLocked(uid)) return res.status(403).json({ error: 'locked' });
+      const now = Date.now();
+      const log = (friendReqLog.get(uid) || []).filter(t => now - t < FRIEND_REQ_WINDOW_MS);
+      if (log.length >= FRIEND_REQ_MAX) { friendReqLog.set(uid, log); return res.status(429).json({ error: 'rate' }); }
+      log.push(now); friendReqLog.set(uid, log);
+      const result = await storage.friendRequest(uid, other);
+      if (result === 'sent' || result === 'accepted') {
+        let fromName = 'Player';
+        try { const a = await storage.getAccount(uid); if (a && isAllowedIdentityText(a.displayName || '')) fromName = a.displayName; } catch (e) { /* name is cosmetic */ }
+        friendsNudge(other, { kind: result === 'sent' ? 'request' : 'accepted', fromId: uid, fromName });
+        friendsNudge(uid);
+      }
+      // 'unavailable' covers missing and locked accounts alike.
+      return res.json({ result });
+    }
+    if (action === 'respond') {
+      const accept = !!(req.body && req.body.accept);
+      const ok = await storage.friendRespond(uid, other, accept);
+      if (ok) { friendsNudge(uid); if (accept) friendsNudge(other, { kind: 'accepted', fromId: uid }); else friendsNudge(other); }
+      return res.json({ ok });
+    }
+    if (action === 'remove') {
+      const ok = await storage.friendRemove(uid, other);
+      if (ok) { friendsNudge(uid); friendsNudge(other); }
+      return res.json({ ok });
+    }
+    res.status(404).json({ error: 'unknown_action' });
+  } catch (err) { console.error('POST /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+
 // Batch 62: the signed-in player's recent co-players (groundwork for friends).
 app.get('/me/played-with', async (req, res) => {
   if (!authEnabled()) return res.json({ players: [] });
@@ -1490,6 +1557,7 @@ const inviteInbox = new Map();        // target uid -> [at]
 setInterval(() => { // drop stale invite bookkeeping so the maps never grow without bound
   const now = Date.now();
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
+  for (const [k, v] of friendReqLog) { const f = v.filter(t => now - t < FRIEND_REQ_WINDOW_MS); if (f.length) friendReqLog.set(k, f); else friendReqLog.delete(k); }
   for (const [k, v] of inviteInbox) { const f = v.filter(t => now - t < INVITE_RATE_WINDOW_MS); if (f.length) inviteInbox.set(k, f); else inviteInbox.delete(k); }
 }, 60000).unref();
 
@@ -3185,7 +3253,8 @@ io.on('connection', (socket) => {
       if (log.some(e => e.to === to && now - e.at < INVITE_REPEAT_MS)) { inviteLog.set(from, log); return reply(false, 'repeat'); }
       log.push({ to, at: now }); // reserved before any await: a burst cannot slip past
       inviteLog.set(from, log);
-      if (!(await storage.hasPlayedWith(from, to))) return reply(false, 'unavailable');
+      // Friends can always invite each other; otherwise you must have shared a game.
+      if (!(await storage.areFriends(from, to)) && !(await storage.hasPlayedWith(from, to))) return reply(false, 'unavailable');
       const acct = await storage.getAccount(from);
       if (!acct || acct.locked) return reply(false, 'not_allowed');
       // Re-check after the awaits: the sender may have left or the room closed.

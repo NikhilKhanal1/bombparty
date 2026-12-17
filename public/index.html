@@ -705,6 +705,14 @@
     .inv-row.off .inv-name { color: var(--text-muted); }
     .inv-send { flex: none; height: 30px; padding: 0 12px; }
     .inv-send:disabled { opacity: 0.55; cursor: default; }
+    .fr-head { font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--text-muted); padding: 12px 4px 4px; }
+    .fr-head:first-child { padding-top: 0; }
+    .inv-row button.fr-name { background: none; border: none; box-shadow: none; border-radius: 0; text-align: left; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; padding: 0; height: auto; transform: none; }
+    .fr-name:hover { text-decoration: underline; }
+    .fr-list .inv-send + .inv-send { margin-left: -4px; }
+    .fr-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: auto; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+    .cr-friend-btn { background: none; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; margin-right: 10px; font-size: 12px; color: var(--text); cursor: pointer; }
+    .cr-friend-btn:disabled { color: var(--text-muted); cursor: default; }
     .inv-empty { font-size: 13px; color: var(--text-muted); padding: 10px 4px; line-height: 1.5; }
     .bp-invite { position: fixed; right: 20px; bottom: 20px; z-index: 10001; width: 300px; max-width: calc(100vw / 0.9 - 40px);
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; box-shadow: 0 8px 28px var(--shadow);
@@ -6644,6 +6652,7 @@
       // ── Header render ──
       function renderHeader() {
         if (BP.syncInviteBtn) BP.syncInviteBtn(); // batch 63: the room Invite button follows sign-in
+        if (BP.refreshFriendBadge) BP.refreshFriendBadge(); // batch 65
         closeMenu();
         slot.innerHTML = '';
         if (!authConfig || !authConfig.enabled) return; // account slot stays empty
@@ -6742,6 +6751,17 @@
           if (BP.openOwnCareer) BP.openOwnCareer();
         });
         menu.appendChild(career);
+
+        // Batch 65: friends list, with a count of waiting requests.
+        const friends = el('button', 'lh-menu-item');
+        friends.type = 'button';
+        friends.appendChild(iconNode('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'));
+        friends.appendChild(document.createTextNode('Friends'));
+        const fb = el('span', 'fr-badge'); const fn = BP.friendBadgeCount ? BP.friendBadgeCount() : 0;
+        fb.textContent = fn ? String(fn) : ''; fb.style.display = fn ? '' : 'none';
+        friends.appendChild(fb);
+        friends.addEventListener('click', () => { closeMenu(); if (BP.openFriends) BP.openFriends(); });
+        menu.appendChild(friends);
 
         if (claimCounts && claimCounts.words > 0) {
           const claim = el('button', 'lh-menu-item');
@@ -7145,6 +7165,19 @@
         top.appendChild(el('div', 'cr-spacer'));
         // Batch 57: report control, only on someone else's account profile.
         if (isPublic && isAccount && acctId != null && acctId !== ownAccountId()) {
+          // Batch 65: add friend, shown to signed-in viewers; label follows the current state.
+          if (ownAccountId() != null) {
+            const fr$ = el('button', 'cr-friend-btn', 'Add friend'); fr$.type = 'button'; fr$.disabled = true;
+            const LABEL = { none: 'Add friend', friends: 'Friends', outgoing: 'Request sent', incoming: 'Accept request' };
+            const setState = (st) => { fr$.textContent = LABEL[st] || 'Add friend'; fr$.disabled = !(st === 'none' || st === 'incoming'); };
+            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => setState(d.status)).catch(() => setState('none'));
+            fr$.addEventListener('click', async () => {
+              fr$.disabled = true;
+              const res = BP.addFriend ? await BP.addFriend(acctId) : null;
+              setState(res === 'accepted' || res === 'already' ? 'friends' : (res === 'sent' || res === 'pending' ? 'outgoing' : 'none'));
+            });
+            top.appendChild(fr$);
+          }
           const rep$ = el('button', 'cr-report-btn', 'Report'); rep$.type = 'button';
           rep$.addEventListener('click', () => openReport(acctId));
           top.appendChild(rep$);
@@ -8376,22 +8409,29 @@
       document.body.appendChild(backdrop);
       let players = [];
       try {
-        const r = await fetch('/me/played-with');
+        const [r, fr] = await Promise.all([fetch('/me/played-with'), fetch('/me/friends')]);
         if (r.ok) players = (await r.json()).players || [];
+        if (fr.ok) { // batch 65: friends first, then other recent co-players
+          const friends = ((await fr.json()).friends || []).map(f => ({ ...f, friend: true }));
+          const seen = new Set(friends.map(f => f.id));
+          const games = new Map(players.map(p => [p.id, p]));
+          players = friends.map(f => ({ ...f, ...(games.get(f.id) ? { games: games.get(f.id).games, lastAt: games.get(f.id).lastAt } : {}) }))
+            .concat(players.filter(p => !seen.has(p.id)));
+        }
       } catch (e) { /* empty list below */ }
       list.textContent = '';
       if (!players.length) {
         list.appendChild(mk('div', 'inv-empty', 'Nobody yet. Finish a game with other signed-in players and they will show up here. You can also share the room link.'));
         return;
       }
-      players.sort((a, b) => (b.online - a.online));
+      players.sort((a, b) => (b.online - a.online) || ((b.friend ? 1 : 0) - (a.friend ? 1 : 0)));
       for (const p of players) {
         const r = mk('div', 'inv-row' + (p.online ? '' : ' off'));
         const av = mk('div', 'inv-av');
         if (BP.renderAvatar) BP.renderAvatar(av, p.avatarUrl, p.avatarAnimal || ('u:' + p.id), 30);
         if (p.online) av.appendChild(mk('span', 'inv-dot'));
         const name = mk('div', 'inv-name', p.name);
-        name.appendChild(mk('span', 'inv-meta', (p.online ? 'Online' : 'Offline') + ' · ' + p.games + (p.games === 1 ? ' game' : ' games') + ' · ' + ago(p.lastAt)));
+        name.appendChild(mk('span', 'inv-meta', [p.friend ? 'Friend' : null, p.online ? 'Online' : 'Offline', p.games ? p.games + (p.games === 1 ? ' game' : ' games') + ' · ' + ago(p.lastAt) : null].filter(Boolean).join(' · ')));
         const b = mk('button', 'bp-btn-primary inv-send', p.online ? 'Invite' : 'Offline'); b.type = 'button';
         b.disabled = !p.online;
         b.addEventListener('click', () => { b.disabled = true; b.textContent = '...'; inviteButtons.set(p.id, b); socket.emit('invite', { toUserId: p.id }); });
@@ -8400,6 +8440,114 @@
       }
     }
     inviteBtn.addEventListener('click', openInviteModal);
+
+    // ── Batch 65: friends ──
+    async function friendPost(action, userId, extra) {
+      try {
+        const r = await fetch('/me/friends/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, ...(extra || {}) }) });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      } catch (e) { return { status: 0, body: {} }; }
+    }
+    const FRIEND_RESULT = { sent: 'Request sent', accepted: 'You are now friends', already: 'Already friends', pending: 'Request already sent', unavailable: 'Could not add this player', limit: 'Friend limit reached' };
+    async function addFriend(userId) {
+      const r = await friendPost('request', userId);
+      const msg = r.status === 429 ? 'Too many requests. Try again later.' : (r.status === 200 ? (FRIEND_RESULT[r.body.result] || 'Done') : 'Could not send. Try again later.');
+      if (BP.notice) BP.notice(msg);
+      return r.status === 200 ? r.body.result : null;
+    }
+    BP.addFriend = addFriend;
+    let friendsModal = null; // { render } while open
+    let friendsIncoming = 0;
+    function setFriendBadge(n) {
+      friendsIncoming = n;
+      document.querySelectorAll('.fr-badge').forEach(b => { b.textContent = n ? String(n) : ''; b.style.display = n ? '' : 'none'; });
+    }
+    BP.friendBadgeCount = () => friendsIncoming;
+    async function refreshFriendBadge() {
+      if (!(BP.getUser && BP.getUser())) return setFriendBadge(0);
+      try { const r = await fetch('/me/friends'); if (r.ok) setFriendBadge(((await r.json()).incoming || []).length); } catch (e) { /* badge is a nicety */ }
+    }
+    BP.refreshFriendBadge = refreshFriendBadge;
+    setTimeout(refreshFriendBadge, 1500); // the account may have loaded before this block ran
+    function friendRow(p, meta, buttons) {
+      const r = mk('div', 'inv-row' + (p.online ? '' : ' off'));
+      const av = mk('div', 'inv-av');
+      if (BP.renderAvatar) BP.renderAvatar(av, p.avatarUrl, p.avatarAnimal || ('u:' + p.id), 30);
+      if (p.online) av.appendChild(mk('span', 'inv-dot'));
+      const name = mk('button', 'inv-name fr-name', p.name); name.type = 'button'; name.title = 'View profile';
+      name.addEventListener('click', () => { window.location.href = '/player/' + encodeURIComponent(p.id); });
+      if (meta) name.appendChild(mk('span', 'inv-meta', meta));
+      r.append(av, name, ...buttons);
+      return r;
+    }
+    function fbtn(label, primary, fn) { const b = mk('button', (primary ? 'bp-btn-primary' : 'bp-btn-secondary') + ' inv-send', label); b.type = 'button'; b.addEventListener('click', () => { b.disabled = true; fn(b); }); return b; }
+    async function openFriendsModal() {
+      if (friendsModal) return;
+      const backdrop = mk('div', 'bp-modal-backdrop');
+      const card = mk('div', 'bp-modal-card inv-card');
+      backdrop.appendChild(card);
+      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); friendsModal = null; };
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+      backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+      document.addEventListener('keydown', onKey);
+      card.appendChild(mk('div', 'bp-modal-title', 'Friends'));
+      const list = mk('div', 'inv-list fr-list');
+      card.appendChild(list);
+      const row = mk('div', 'bp-modal-row right');
+      const done = mk('button', 'bp-btn-secondary', 'Done'); done.type = 'button'; done.addEventListener('click', close);
+      row.appendChild(done); card.appendChild(row);
+      document.body.appendChild(backdrop);
+      let seq = 0;
+      async function render() {
+        const my = ++seq;
+        let f = { friends: [], incoming: [], outgoing: [] }, recent = [];
+        try {
+          const [a, b] = await Promise.all([fetch('/me/friends'), fetch('/me/played-with')]);
+          if (a.ok) f = await a.json();
+          if (b.ok) recent = (await b.json()).players || [];
+        } catch (e) { /* render what we have */ }
+        if (my !== seq) return;
+        setFriendBadge(f.incoming.length);
+        list.textContent = '';
+        const head = t => list.appendChild(mk('div', 'fr-head', t));
+        if (f.incoming.length) {
+          head('Requests');
+          for (const p of f.incoming) list.appendChild(friendRow(p, 'Wants to be friends', [
+            fbtn('Accept', true, async () => { await friendPost('respond', p.id, { accept: true }); render(); }),
+            fbtn('Decline', false, async () => { await friendPost('respond', p.id, { accept: false }); render(); })]));
+        }
+        head('Friends');
+        if (!f.friends.length) list.appendChild(mk('div', 'inv-empty', 'No friends yet. Add people you have played with below, or use Add friend on any player profile.'));
+        f.friends.sort((x, y) => (y.online - x.online));
+        for (const p of f.friends) {
+          const btns = [];
+          if (p.online && currentRoomCode && currentRoomMode !== 'sabotage') btns.push(fbtn('Invite', true, (b) => { b.textContent = '...'; inviteButtons.set(p.id, b); socket.emit('invite', { toUserId: p.id }); }));
+          let armed = false;
+          const rm = mk('button', 'bp-btn-secondary inv-send', 'Remove'); rm.type = 'button';
+          rm.addEventListener('click', async () => { if (!armed) { armed = true; rm.textContent = 'Sure?'; return; } rm.disabled = true; await friendPost('remove', p.id); render(); });
+          btns.push(rm);
+          list.appendChild(friendRow(p, p.online ? 'Online' : 'Offline', btns));
+        }
+        if (f.outgoing.length) {
+          head('Sent requests');
+          for (const p of f.outgoing) list.appendChild(friendRow(p, 'Waiting for a reply', [fbtn('Cancel', false, async () => { await friendPost('remove', p.id); render(); })]));
+        }
+        const known = new Set([...f.friends, ...f.incoming, ...f.outgoing].map(p => p.id));
+        const sugg = recent.filter(p => !known.has(p.id)).slice(0, 8);
+        if (sugg.length) {
+          head('Recently played with');
+          for (const p of sugg) list.appendChild(friendRow({ ...p, online: false }, p.games + (p.games === 1 ? ' game' : ' games') + ' · ' + ago(p.lastAt), [fbtn('Add friend', true, async () => { await addFriend(p.id); render(); })]));
+        }
+      }
+      friendsModal = { render };
+      render();
+    }
+    BP.openFriends = openFriendsModal;
+    socket.on('friends_changed', (p) => {
+      if (p && p.kind === 'request' && BP.notice) BP.notice(`${String(p.fromName || 'Someone')} sent you a friend request`);
+      if (p && p.kind === 'accepted' && p.fromName && BP.notice) BP.notice(`${String(p.fromName)} is now your friend`);
+      if (friendsModal) friendsModal.render(); else refreshFriendBadge();
+    });
     // Incoming invite: one card at a time, newest wins, gone after 30 s.
     // Mute is per sender and kept on this device.
     function mutedInviters() { try { return new Set(JSON.parse(localStorage.getItem('bp-invite-mute') || '[]')); } catch (e) { return new Set(); } }
