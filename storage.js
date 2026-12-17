@@ -109,6 +109,25 @@ const MIGRATIONS = [
     key TEXT PRIMARY KEY,
     value JSONB NOT NULL
   )`,
+  // Batch 81: living rarity. One row per word whose grade is shifted on a UTC
+  // day, plus one meta row per day (present even when nothing moved, so a day
+  // is never rebuilt). Rows are written once per day and never updated.
+  `CREATE TABLE IF NOT EXISTS live_rarity_days (
+    date_int INTEGER PRIMARY KEY,
+    meta JSONB NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS live_rarity_words (
+    date_int INTEGER NOT NULL,
+    word TEXT NOT NULL,
+    delta SMALLINT NOT NULL,
+    base_tier TEXT NOT NULL,
+    live_tier TEXT NOT NULL,
+    players INTEGER NOT NULL,
+    plays INTEGER NOT NULL,
+    share REAL,
+    expected REAL,
+    PRIMARY KEY (date_int, word)
+  )`,
   // Batch 44: the prompt each accepted word answered (forward-only; older rows
   // keep NULL). Powers the legendary wall's "answering PROMPT" line.
   `ALTER TABLE word_events ADD COLUMN IF NOT EXISTS prompt TEXT`,
@@ -933,6 +952,90 @@ function createPgBackend(url) {
       const res = await pool.query(`SELECT value FROM snapshot_meta WHERE key = $1`, [key]);
       return res.rows.length ? res.rows[0].value : null;
     },
+    // ── Living rarity (batch 81) ──
+    // Raw material for live-rarity.js: distinct QUALIFIED players (every
+    // account; a guest device only once it has minGuestWords accepted words in
+    // the window), bucketed by whole days between their latest play and the cutoff.
+    async liveRarityAggregate({ cutoffIso, windowDays, minGuestWords, minGuestDays }) {
+      const args = [cutoffIso, Math.max(1, windowDays | 0), Math.max(1, minGuestWords | 0), Math.max(1, minGuestDays | 0)];
+      // q: who counts. Every account; a guest device only with enough accepted
+      // words AND plays on enough different UTC days. Daily plays count here
+      // (a Daily player is an active player) but NOT in the per-word or
+      // per-prompt counts below: everyone gets the same Daily prompts, so the
+      // same answers from many players there are forced, not a habit.
+      const BASE = `
+        WITH ev AS (
+          SELECT word, prompt, played_at, user_id, mode, COALESCE('u:' || user_id::text, 'd:' || device_id) AS ik
+          FROM word_events
+          WHERE played_at < $1::timestamptz AND played_at >= $1::timestamptz - make_interval(days => $2::int)
+        ), q AS (
+          SELECT ik, bool_or(user_id IS NOT NULL) AS acct, MAX(played_at) AS last, COUNT(*) AS n FROM ev WHERE ik IS NOT NULL
+          GROUP BY ik HAVING bool_or(user_id IS NOT NULL)
+            OR (COUNT(*) >= $3::int AND COUNT(DISTINCT (played_at AT TIME ZONE 'UTC')::date) >= $4::int)
+        )`;
+      const AGE = (col) => `FLOOR(EXTRACT(EPOCH FROM ($1::timestamptz - ${col})) / 86400)::int`;
+      const SPLIT = `COUNT(*) FILTER (WHERE acct)::int AS accounts, COUNT(*) FILTER (WHERE NOT acct)::int AS guests`;
+      const pause = () => new Promise(res => setTimeout(res, 250)); // leave the pool to the game between the three scans
+      const active = await pool.query(`${BASE}
+        SELECT ${AGE('last')} AS age, ${SPLIT}, SUM(n)::int AS events FROM q GROUP BY 1`, args);
+      await pause();
+      const words = await pool.query(`${BASE},
+        wp AS (SELECT ev.word, ev.ik, q.acct, MAX(ev.played_at) AS last, COUNT(*) AS n FROM ev JOIN q USING (ik)
+               WHERE ev.mode <> 'daily' GROUP BY ev.word, ev.ik, q.acct)
+        SELECT word, ${AGE('last')} AS age, ${SPLIT}, SUM(n)::int AS plays FROM wp GROUP BY 1, 2`, args);
+      await pause();
+      const prompts = await pool.query(`${BASE},
+        pp AS (SELECT ev.prompt, ev.ik, q.acct, MAX(ev.played_at) AS last FROM ev JOIN q USING (ik)
+               WHERE ev.prompt IS NOT NULL AND ev.mode <> 'daily' GROUP BY ev.prompt, ev.ik, q.acct)
+        SELECT prompt, ${AGE('last')} AS age, ${SPLIT} FROM pp GROUP BY 1, 2`, args);
+      return { activeDays: active.rows, wordDays: words.rows, promptDays: prompts.rows };
+    },
+    // First writer for a day wins; returns false when the day was already stored.
+    async saveLiveRaritySnapshot(dateInt, meta, rows) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const ins = await client.query(
+          `INSERT INTO live_rarity_days (date_int, meta) VALUES ($1, $2) ON CONFLICT (date_int) DO NOTHING RETURNING date_int`,
+          [dateInt, JSON.stringify(meta)]);
+        if (!ins.rows.length) { await client.query('ROLLBACK'); return false; }
+        const list = rows || [];
+        for (let i = 0; i < list.length; i += 500) {
+          const chunk = list.slice(i, i + 500), params = [], values = [];
+          chunk.forEach((r, j) => {
+            const b = j * 9;
+            params.push(`($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6},$${b + 7},$${b + 8},$${b + 9})`);
+            values.push(dateInt, r.word, r.delta, r.base, r.live, r.players | 0, r.plays | 0, r.share ?? null, r.expected ?? null);
+          });
+          await client.query(`INSERT INTO live_rarity_words (date_int, word, delta, base_tier, live_tier, players, plays, share, expected) VALUES ${params.join(',')}`, values);
+        }
+        await client.query('COMMIT');
+        return true;
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+    async loadLiveRaritySnapshot(dateInt) {
+      const day = await pool.query(`SELECT meta FROM live_rarity_days WHERE date_int = $1`, [dateInt]);
+      if (!day.rows.length) return null;
+      const res = await pool.query(
+        `SELECT word, delta::int AS delta, base_tier AS base, live_tier AS live, players, plays, share, expected
+         FROM live_rarity_words WHERE date_int = $1
+         ORDER BY delta ASC, (CASE WHEN delta > 0 THEN -expected ELSE -players END) ASC, word ASC`, [dateInt]);
+      return { meta: day.rows[0].meta, rows: res.rows };
+    },
+    async deleteLiveRaritySnapshot(dateInt) {
+      await pool.query(`DELETE FROM live_rarity_words WHERE date_int = $1`, [dateInt]);
+      await pool.query(`DELETE FROM live_rarity_days WHERE date_int = $1`, [dateInt]);
+    },
+    async close() { await pool.end(); }, // batch 81: lets a test that uses this backend directly exit cleanly
+    async pruneLiveRaritySnapshots(beforeDateInt) {
+      await pool.query(`DELETE FROM live_rarity_words WHERE date_int < $1`, [beforeDateInt]);
+      await pool.query(`DELETE FROM live_rarity_days WHERE date_int < $1`, [beforeDateInt]);
+    },
     // Batch 43: nightly global percentile rebuild. One qualification pass, then
     // per-stat ranking (RANK desc) and the skill composite (PERCENT_RANK), all
     // among qualified identities, assembled into one JSONB per identity. Written
@@ -1570,6 +1673,13 @@ function createMemoryBackend() {
     async rebuildRankSnapshots() { return null; },
     async getRankSnapshot() { return null; },
     async getSnapshotMeta() { return null; },
+    // ── Living rarity (batch 81) ── postgres-only: with no database it is simply off.
+    async liveRarityAggregate() { return null; },
+    async saveLiveRaritySnapshot() { return false; },
+    async loadLiveRaritySnapshot() { return null; },
+    async pruneLiveRaritySnapshots() {},
+    async deleteLiveRaritySnapshot() {},
+    async close() {},
     // ── Trophies (batch 44) ── postgres-only, same posture as accounts.
     async awardTrophies() { return []; },
     async legendaryWall() { return []; },
