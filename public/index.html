@@ -3489,6 +3489,34 @@
     /* Results screen: generous vertical rhythm so the summary reads airy
        instead of cluttered */
     #daily-results { padding-top: 10px; }
+    /* Batch 60: daily insights. The curve of everyone's scores with YOU marked,
+       and per round what everyone typed, with a stamp for words only you found. */
+    .dins { max-width: 520px; margin: 0 auto 22px; }
+    .dins[hidden], #daily-rounds-wrap[hidden] { display: none; }
+    .dins-line { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+    .dins-line .dins-pct { color: var(--primary); }
+    .dins-curve { width: 100%; height: auto; display: block; }
+    .dins-sub { color: var(--text-muted); font-size: 13px; margin: -6px 0 12px; }
+    #daily-rounds { max-width: 560px; margin: 0 auto 30px; text-align: left; }
+    .drd-row { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--surface); }
+    .drd-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; background: none; border: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+    .drd-n { color: var(--text-muted); font-size: 12px; min-width: 22px; }
+    .drd-prompt { font-family: var(--font-pixel); font-size: 10px; letter-spacing: 1px; color: var(--text-muted); min-width: 44px; }
+    .drd-word { font-weight: 600; letter-spacing: 0.5px; }
+    .drd-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+    .drd-dot.tier-common { background: var(--text-muted); } .drd-dot.tier-uncommon { background: var(--success); }
+    .drd-dot.tier-rare { background: var(--blue); } .drd-dot.tier-epic { background: var(--purple); } .drd-dot.tier-legendary { background: var(--gold-1); }
+    .drd-count { margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+    .drd-only { margin-left: auto; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 8px; border-radius: 999px; color: var(--gold-text-2); border: 1px solid var(--gold-text-1); white-space: nowrap; }
+    .drd-body { padding: 2px 12px 10px 44px; display: none; }
+    .drd-row.open .drd-body { display: block; }
+    .drd-ans { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; }
+    .drd-ans.me { font-weight: 700; }
+    .drd-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; max-width: 160px; }
+    .drd-bar > span { display: block; height: 100%; background: var(--text-muted); }
+    .drd-ans-word { min-width: 120px; }
+    .drd-ans-n { color: var(--text-muted); font-size: 12px; min-width: 24px; text-align: right; }
+    .drd-more { color: var(--text-muted); font-size: 12px; padding-top: 4px; }
     #daily-results #daily-result-score { margin: 14px 0 10px; }
     #daily-results #daily-result-meta { margin-bottom: 18px; }
     #daily-results .streak-badge { margin-bottom: 14px; }
@@ -4027,6 +4055,7 @@
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
         <span class="streak-n"></span>
       </div>
+      <section id="daily-curve" class="dins" hidden></section>
       <div id="daily-killer"></div>
       <div id="daily-awards"></div>
       <div id="daily-result-best"></div>
@@ -4036,6 +4065,11 @@
         <button id="daily-copy-btn" class="btn-primary"><span class="dcopy-default">Copy Score</span><span class="dcopy-done">Copied!</span></button>
         <button id="daily-home-btn" class="btn-ghost">Back to Home</button>
       </div>
+      <section id="daily-rounds-wrap" hidden>
+        <h3 class="stats-subtitle">Round by round</h3>
+        <p class="dins-sub">What everyone typed. Tap a round to see the top answers.</p>
+        <div id="daily-rounds"></div>
+      </section>
       <!-- Your Words lives in the shared solo panel -->
       <section id="daily-lb-wrap">
         <h3 class="stats-subtitle">Today's Leaderboard</h3>
@@ -8938,6 +8972,7 @@
       dailyCopyBtn.classList.remove('copied');
       dailyCopyBtn._shareText = state.shareText || '';
       fetchDailyLeaderboard(state);
+      fetchDailyInsights(state); // batch 60
       if (state.completed && !fromCache) {
         Sound.winner();
         Particles.confettiRain(true);
@@ -8961,6 +8996,131 @@
         dailyShareGrid.appendChild(sq);
       });
     }
+    // ── Batch 60: daily insights ──
+    const dailyCurveEl = document.getElementById('daily-curve');
+    const dailyRoundsWrap = document.getElementById('daily-rounds-wrap');
+    const dailyRoundsEl = document.getElementById('daily-rounds');
+    async function fetchDailyInsights(state) {
+      dailyCurveEl.hidden = true; dailyRoundsWrap.hidden = true;
+      const myId = (state && state.sessionId) || dailySessionId || '';
+      try {
+        const res = await fetch('/daily/insights' + (myId ? '?id=' + encodeURIComponent(myId) : ''));
+        if (!res.ok) return;
+        const data = await res.json();
+        renderDailyCurve(data.scores || [], state.score);
+        renderDailyRounds(data.rounds || [], data.mine || (state.words || []).map((w, i) => ({ i, word: w.word, tier: w.tier, count: 1 })));
+        // Share text gains the percentile line once there are enough players to mean it.
+        const pct = dailyPercentile(data.scores || [], state.score);
+        if (pct != null && pct >= 50 && dailyCopyBtn._shareText) { // brag line only when it is one
+          const lines = dailyCopyBtn._shareText.split('\n');
+          if (!lines.some(l => l.startsWith('Better than'))) {
+            lines.splice(1, 0, `Better than ${pct}% of today's players`);
+            dailyCopyBtn._shareText = lines.join('\n');
+          }
+        }
+      } catch (e) { /* insights are a bonus; the results screen stands without them */ }
+    }
+    // Share of OTHER runs scoring strictly below mine. Null under 5 players.
+    function dailyPercentile(scores, mine) {
+      if (scores.length < 5) return null;
+      let below = 0, mineSeen = false;
+      for (const sc of scores) { if (sc < mine) below++; else if (sc === mine && !mineSeen) mineSeen = true; }
+      const others = scores.length - (mineSeen ? 1 : 0);
+      return others > 0 ? Math.round((below / others) * 100) : null;
+    }
+    function renderDailyCurve(scores, mine) {
+      dailyCurveEl.innerHTML = '';
+      const n = scores.length;
+      if (!n) return;
+      const line = document.createElement('div'); line.className = 'dins-line';
+      const pct = dailyPercentile(scores, mine);
+      if (pct != null) {
+        line.appendChild(document.createTextNode('Better than '));
+        const b = document.createElement('span'); b.className = 'dins-pct'; b.textContent = pct + '%';
+        line.appendChild(b);
+        line.appendChild(document.createTextNode(` of today's ${n} players`));
+      } else {
+        line.textContent = n <= 1 ? "You're the first to finish today." : `You're one of the first ${n} players today.`;
+      }
+      dailyCurveEl.appendChild(line);
+      if (n >= 5) {
+        // Histogram of everyone's scores as a smoothed area, YOU marked.
+        const W = 520, H = 90, B = 24;
+        const max = Math.max(mine || 0, scores[n - 1], 1);
+        const bins = new Array(B).fill(0);
+        for (const sc of scores) bins[Math.min(B - 1, Math.floor((sc / max) * B))]++;
+        const sm = bins.map((v, i) => (0.25 * (bins[i - 1] || 0) + 0.5 * v + 0.25 * (bins[i + 1] || 0)));
+        const top = Math.max(...sm, 1);
+        const pts = sm.map((v, i) => [(i + 0.5) / B * W, H - (v / top) * (H - 8)]);
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', `0 0 ${W} ${H + 18}`); svg.setAttribute('class', 'dins-curve'); svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', `Score distribution of ${n} players with your score marked`);
+        const d = `M0 ${H} L${pts.map(p => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L')} L${W} ${H} Z`;
+        const area = document.createElementNS(ns, 'path'); area.setAttribute('d', d);
+        area.setAttribute('fill', 'color-mix(in srgb, var(--primary) 22%, transparent)'); area.setAttribute('stroke', 'var(--primary)'); area.setAttribute('stroke-width', '1.5');
+        svg.appendChild(area);
+        const base = document.createElementNS(ns, 'line'); base.setAttribute('x1', '0'); base.setAttribute('x2', String(W)); base.setAttribute('y1', String(H)); base.setAttribute('y2', String(H)); base.setAttribute('stroke', 'var(--border)');
+        svg.appendChild(base);
+        const x = Math.min(W - 2, Math.max(2, (mine / max) * W));
+        const mark = document.createElementNS(ns, 'line'); mark.setAttribute('x1', String(x)); mark.setAttribute('x2', String(x)); mark.setAttribute('y1', '4'); mark.setAttribute('y2', String(H));
+        mark.setAttribute('stroke', 'var(--text)'); mark.setAttribute('stroke-width', '2');
+        svg.appendChild(mark);
+        const lbl = document.createElementNS(ns, 'text'); lbl.setAttribute('x', String(x)); lbl.setAttribute('y', String(H + 14));
+        lbl.setAttribute('text-anchor', x < 30 ? 'start' : (x > W - 30 ? 'end' : 'middle')); lbl.setAttribute('font-size', '11'); lbl.setAttribute('font-weight', '700'); lbl.setAttribute('fill', 'var(--text)');
+        lbl.textContent = 'YOU';
+        svg.appendChild(lbl);
+        dailyCurveEl.appendChild(svg);
+      }
+      dailyCurveEl.hidden = false;
+    }
+    function renderDailyRounds(rounds, mine) {
+      dailyRoundsEl.innerHTML = '';
+      const list = (mine || []).filter(m => m && m.i != null && rounds[m.i]);
+      if (!list.length) return;
+      for (const m of list) {
+        const r = rounds[m.i];
+        const row = document.createElement('div'); row.className = 'drd-row';
+        const head = document.createElement('button'); head.type = 'button'; head.className = 'drd-head';
+        head.setAttribute('aria-expanded', 'false');
+        const n = document.createElement('span'); n.className = 'drd-n'; n.textContent = String(m.i + 1);
+        const pr = document.createElement('span'); pr.className = 'drd-prompt'; pr.textContent = String(r.prompt).toUpperCase();
+        const dot = document.createElement('span'); dot.className = 'drd-dot tier-' + String(m.tier || 'COMMON').toLowerCase();
+        const w = document.createElement('span'); w.className = 'drd-word'; w.textContent = String(m.word).toUpperCase();
+        head.append(n, pr, dot, w);
+        if (m.count <= 1 && r.answered > 1) {
+          const only = document.createElement('span'); only.className = 'drd-only'; only.textContent = 'ONLY YOU';
+          head.appendChild(only);
+        } else {
+          const c = document.createElement('span'); c.className = 'drd-count';
+          c.textContent = r.answered > 1 ? `${m.count} of ${r.answered} played this` : 'first to answer';
+          head.appendChild(c);
+        }
+        const body = document.createElement('div'); body.className = 'drd-body';
+        const topN = Math.max(...r.top.map(t => t.count), 1);
+        for (const t of r.top) {
+          const a = document.createElement('div'); a.className = 'drd-ans' + (t.word === String(m.word).toLowerCase() ? ' me' : '');
+          const td = document.createElement('span'); td.className = 'drd-dot tier-' + String(t.tier || 'COMMON').toLowerCase();
+          const tw = document.createElement('span'); tw.className = 'drd-ans-word'; tw.textContent = t.word.toUpperCase();
+          const bar = document.createElement('span'); bar.className = 'drd-bar';
+          const fill = document.createElement('span'); fill.style.width = Math.round((t.count / topN) * 100) + '%'; bar.appendChild(fill);
+          const tn = document.createElement('span'); tn.className = 'drd-ans-n'; tn.textContent = String(t.count);
+          a.append(td, tw, bar, tn);
+          body.appendChild(a);
+        }
+        const others = r.distinct - r.top.length;
+        if (others > 0) {
+          const more = document.createElement('div'); more.className = 'drd-more';
+          more.textContent = `+ ${others} more word${others === 1 ? '' : 's'}` + (r.unique ? `, ${r.unique} played by only one person` : '');
+          body.appendChild(more);
+        }
+        head.addEventListener('click', () => { const open = row.classList.toggle('open'); head.setAttribute('aria-expanded', open ? 'true' : 'false'); });
+        row.append(head, body);
+        dailyRoundsEl.appendChild(row);
+      }
+      dailyRoundsWrap.hidden = false;
+    }
+
     // Total finished runs today (the board's entry count), top-right of daily.
     const dailyPlaysEl = document.getElementById('daily-plays');
     function setDailyPlays(n) {

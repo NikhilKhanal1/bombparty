@@ -19,7 +19,7 @@ app.use(express.json({ limit: '8kb' }));
 // Batch 57: words removed from the dictionary (data/removals.txt) stop validating,
 // but past plays still sit in word_events. Every read route that shows words from
 // history is scrubbed here, at the boundary, so no single query can forget it.
-const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard'];
+const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard', '/daily/insights'];
 app.use((req, res, next) => {
   const lp = req.path.toLowerCase(); // Express routes ignore case, so this must too
   if (req.method !== 'GET' || !SCRUBBED_PREFIXES.some(p => lp === p || lp.startsWith(p + '/'))) return next();
@@ -245,7 +245,8 @@ function endDaily(session, daily, req, reason) {
     id: session.id, name: session.name, score: session.score, round,
     completed: session.completed, bestWord: session.bestWord,
     words: session.words, tiles: session.tiles,
-  }).catch(err => console.error('daily run save failed:', err.message));
+  }).then(() => { insightsCache = null; }) // batch 60: a new run refreshes the curve
+    .catch(err => console.error('daily run save failed:', err.message));
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
   for (const t of session.tiles) tc[t] = (tc[t] || 0) + 1;
@@ -395,6 +396,77 @@ app.get('/daily/leaderboard', async (req, res) => {
   } catch (err) {
     console.error('daily leaderboard read failed:', err.message);
     res.status(503).json({ error: 'leaderboard_unavailable' });
+  }
+});
+
+// ── Daily insights (batch 60) ────────────────────────────────────────────────
+// What everyone did today: every score (for the curve and "better than N%"),
+// and per prompt, how many runs answered it and what they typed. Built from
+// today's runs, cached for 60s; `mine` (with ?id=<sessionId>) adds, for each of
+// that run's words, how many runs played the same word on the same prompt.
+const INSIGHTS_TTL_MS = 60 * 1000;
+let insightsCache = null; // { dateInt, at, scores, rounds, counts }
+async function dailyInsightsData(daily) {
+  if (insightsCache && insightsCache.dateInt === daily.int && Date.now() - insightsCache.at < INSIGHTS_TTL_MS) return insightsCache;
+  const runs = await storage.getDailyBoard(daily.int);
+  const promptIndex = new Map(daily.prompts.map((p, i) => [String(p).toLowerCase(), i]));
+  const counts = daily.prompts.map(() => new Map()); // per prompt: word -> { count, tier }
+  const answered = daily.prompts.map(() => 0);
+  for (const run of runs) {
+    for (const w of (run.words || [])) {
+      if (!w || !w.word || removedWords.has(String(w.word).toLowerCase())) continue;
+      const i = promptIndex.get(String(w.prompt || '').toLowerCase());
+      if (i == null) continue;
+      const word = String(w.word).toLowerCase();
+      const e = counts[i].get(word) || { count: 0, tier: w.tier };
+      e.count += 1;
+      counts[i].set(word, e);
+      answered[i] += 1;
+    }
+  }
+  const rounds = daily.prompts.map((prompt, i) => {
+    const all = [...counts[i].entries()].map(([word, e]) => ({ word, tier: e.tier, count: e.count }));
+    all.sort((a, b) => b.count - a.count || a.word.localeCompare(b.word));
+    return { i, prompt, answered: answered[i], distinct: all.length, unique: all.filter(x => x.count === 1).length, top: all.slice(0, 6) };
+  });
+  const scores = runs.map(r => r.score).filter(n => Number.isFinite(n)).sort((a, b) => a - b);
+  const ids = new Set(runs.map(r => r.sessionId || r.id).filter(Boolean));
+  insightsCache = { dateInt: daily.int, at: Date.now(), scores, rounds, counts, ids };
+  return insightsCache;
+}
+app.get('/daily/insights', async (req, res) => {
+  const daily = ensureDaily();
+  try {
+    const id = String(req.query.id || '');
+    let data = await dailyInsightsData(daily);
+    // The player who just finished must be in the numbers they are shown. If the
+    // cache predates their saved run, rebuild once (cheap: one day's runs).
+    const liveRun = id ? dailySessions.get(id) : null;
+    if (liveRun && liveRun.finished && liveRun.date === daily.int && !data.ids.has(id)) {
+      insightsCache = null;
+      data = await dailyInsightsData(daily);
+    }
+    let mine = null;
+    if (id) {
+      // The finishing player's save can still be in flight; their live session
+      // has the same words, so prefer it over the stored row.
+      const live = dailySessions.get(id);
+      const run = (live && live.finished) ? live : await storage.getDailyRun(id);
+      if (run && (run.words || []).length) {
+        const promptIndex = new Map(daily.prompts.map((p, i) => [String(p).toLowerCase(), i]));
+        mine = run.words.map(w => {
+          const i = promptIndex.get(String(w.prompt || '').toLowerCase());
+          const e = i == null ? null : data.counts[i].get(String(w.word).toLowerCase());
+          return { i: i == null ? null : i, word: w.word, tier: w.tier, count: e ? e.count : 1 };
+        });
+      }
+    }
+    // If the cache predates this player's run, count them in so the curve and
+    // the "only you" stamps include the run they just finished.
+    res.json({ date: daily.iso, players: data.scores.length, scores: data.scores, rounds: data.rounds, mine });
+  } catch (err) {
+    console.error('daily insights failed:', err.message);
+    res.status(503).json({ error: 'insights_unavailable' });
   }
 });
 
