@@ -792,6 +792,17 @@
     .cr-banner-btn { height: 30px; padding: 0 12px; border-radius: 6px; border: none; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 500; cursor: pointer; flex: none; }
     .cr-namelink { color: var(--blue); cursor: pointer; }
     .cr-namelink:hover { text-decoration: underline; }
+    /* Batch 57: quiet report control on other players' profiles + transient notice. */
+    .cr-report-btn { background: none; border: none; padding: 4px 6px; margin-right: 10px; font-size: 12px; color: var(--text-muted); cursor: pointer; }
+    .cr-report-btn:hover, .cr-report-btn:focus-visible { color: var(--text); text-decoration: underline; }
+    .cr-report-reasons { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+    .cr-report-reasons .cr-pick-opt.sel { border-color: var(--border); }
+    .cr-report-note { width: 100%; box-sizing: border-box; font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); margin-bottom: 12px; }
+    .bp-notice { position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%); z-index: 1000; padding: 8px 14px; border-radius: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border); font-size: 13px; box-shadow: 0 4px 16px var(--shadow); pointer-events: none; }
+    /* Batch 57: per-player chat mute (session only). */
+    .chat-mute { display: none; margin-left: 8px; background: none; border: none; padding: 0; font-size: 11px; color: var(--text-muted); cursor: pointer; }
+    #chat-log p:hover .chat-mute, #chat-log p:focus-within .chat-mute { display: inline; }
+    .chat-system { color: var(--text-muted); font-style: italic; }
     /* ── Trophy Case (batch 44) ── */
     .tc-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
     .tc-head-label { font-size: 14px; color: var(--text-muted); }
@@ -6887,8 +6898,50 @@
             if (screen.style.display === 'block') await load();
             return true;
           }
+          // Batch 57: the identity filter refused it. Never echo the text back.
+          const err = await r.json().catch(() => null);
+          if (err && err.error === 'not allowed') bpNotice('Pick something else.');
         } catch (e) { /* keep current on failure */ }
         return false;
+      }
+      // Batch 57: a small transient notice, bottom center. Text only, never HTML.
+      function bpNotice(text) {
+        const n = el('div', 'bp-notice', text);
+        document.body.appendChild(n);
+        setTimeout(() => n.remove(), 2600);
+      }
+      // Batch 57: report another player's public profile.
+      function openReport(targetId) {
+        crModal((card, close) => {
+          card.appendChild(el('div', 'bp-modal-title', 'Report this player'));
+          const reasons = el('div', 'cr-report-reasons');
+          let reason = null;
+          const opts = [['name', 'Inappropriate name'], ['bio', 'Inappropriate bio'], ['other', 'Something else']];
+          const btns = opts.map(([key, label]) => {
+            const b = el('button', 'cr-pick-opt', label); b.type = 'button';
+            b.addEventListener('click', () => { reason = key; btns.forEach(x => x.classList.toggle('sel', x === b)); send.disabled = false; });
+            reasons.appendChild(b);
+            return b;
+          });
+          card.appendChild(reasons);
+          const note = el('input', 'cr-report-note'); note.type = 'text'; note.maxLength = 200; note.placeholder = 'Anything we should know (optional)';
+          card.appendChild(note);
+          const row = el('div', 'bp-modal-row right');
+          const cancel = el('button', 'bp-btn-secondary', 'Cancel'); cancel.type = 'button'; cancel.addEventListener('click', close);
+          const send = el('button', 'bp-btn-primary', 'Send'); send.type = 'button'; send.disabled = true;
+          send.addEventListener('click', async () => {
+            if (!reason) return;
+            send.disabled = true;
+            try {
+              const r = await fetch('/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ targetUserId: targetId, reason, note: note.value.trim() || null, deviceId: deviceId() }) });
+              close();
+              bpNotice(r.ok ? "Thanks. We'll take a look." : (r.status === 429 ? 'Too many reports. Try again later.' : 'Could not send. Try again later.'));
+            } catch (e) { close(); bpNotice('Could not send. Try again later.'); }
+          });
+          row.appendChild(cancel); row.appendChild(send);
+          card.appendChild(row);
+        });
       }
       // Minimal centered modal (reuses the batch 41 .bp-modal-* recipe).
       function crModal(build) {
@@ -6996,6 +7049,12 @@
         back$.addEventListener('click', back);
         top.appendChild(back$);
         top.appendChild(el('div', 'cr-spacer'));
+        // Batch 57: report control, only on someone else's account profile.
+        if (isPublic && isAccount && acctId != null && acctId !== ownAccountId()) {
+          const rep$ = el('button', 'cr-report-btn', 'Report'); rep$.type = 'button';
+          rep$.addEventListener('click', () => openReport(acctId));
+          top.appendChild(rep$);
+        }
         const badge = ranks ? buildBadge(ranks.skill, ranks.population, false) : null;
         if (badge) top.appendChild(badge);
         wrap.appendChild(top);
@@ -9888,9 +9947,27 @@
       overtimeStartInput.disabled = !isHost;
     });
 
-    socket.on('chat_message', ({ name, text }) => {
+    // Batch 57: per-player mute, in memory for this session only.
+    const mutedChat = new Set();
+    socket.on('chat_message', ({ name, text, playerId }) => {
+      if (playerId && mutedChat.has(playerId)) return;
       const p = document.createElement('p');
-      p.textContent = `${name}: ${text}`;
+      if (playerId) p.dataset.pid = playerId;
+      p.appendChild(document.createTextNode(`${name}: ${text}`));
+      if (playerId && playerId !== socket.id) {
+        p.tabIndex = 0;
+        const mute = document.createElement('button');
+        mute.type = 'button'; mute.className = 'chat-mute'; mute.textContent = 'mute';
+        mute.setAttribute('aria-label', `Mute ${name}`);
+        mute.addEventListener('click', () => {
+          mutedChat.add(playerId);
+          chatLog.querySelectorAll('p[data-pid]').forEach(line => { if (line.dataset.pid === playerId) line.remove(); });
+          const note = document.createElement('p'); note.className = 'chat-system'; note.textContent = `Muted ${name}.`;
+          chatLog.appendChild(note);
+          chatLog.scrollTop = chatLog.scrollHeight;
+        });
+        p.appendChild(mute);
+      }
       chatLog.appendChild(p);
       chatLog.scrollTop = chatLog.scrollHeight;
     });

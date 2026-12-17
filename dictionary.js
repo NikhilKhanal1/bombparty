@@ -15,12 +15,13 @@ const validWords = new Set(
 // set at load, so they stop validating without any tiers-v2.txt regeneration
 // (a removed word simply never appears again). Missing file = no removals.
 let removalsCount = 0;
+const removedWords = new Set(); // batch 57: words the loader actually removed (hidden on historic surfaces)
 try {
   const removalsRaw = fs.readFileSync(path.join(__dirname, 'data', 'removals.txt'), 'utf8');
   for (const line of removalsRaw.split('\n')) {
     const word = line.trim().toLowerCase();
     if (!word || word.startsWith('#')) continue;
-    if (validWords.delete(word)) removalsCount++;
+    if (validWords.delete(word)) { removalsCount++; removedWords.add(word); }
   }
 } catch (err) {
   if (err.code !== 'ENOENT') throw err;
@@ -440,6 +441,7 @@ function isValidWord(word, prompt, usedWords) {
 }
 
 module.exports = {
+  removedWords,
   validWords,
   wordsByMinLen,
   substringCounts,
