@@ -3380,6 +3380,8 @@ io.on('connection', (socket) => {
   function leaveCurrentRoom() {
     const code = socket.data.roomCode;
     if (code && rooms[code] && rooms[code].players.some(p => p.id === socket.id)) {
+      // Walking out of a duel's ready window cancels the match for the other player (same as a disconnect).
+      if (rooms[code].pendingMatch) { socket.leave(code); sabotageAbortMatch(code, 'opponent_left', socket.id); socket.data.roomCode = null; return; }
       socket.leave(code);
       const stillExists = removePlayerFromRoom(code, socket.id);
       if (stillExists) { broadcastRoom(code); qpSync(code); }
@@ -3479,6 +3481,15 @@ io.on('connection', (socket) => {
     // Batch 84: already seated in this very room (a repeated join): nothing to do.
     if (socket.data.roomCode === upper && rooms[upper].players.some(p => p.id === socket.id)) return;
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
+    // A join that would be refused as full must not cost the player the seat they
+    // already have somewhere else (a held seat of theirs in the target still rebinds).
+    if (socket.data.roomCode && socket.data.roomCode !== upper) {
+      const target = rooms[upper];
+      const held = target.game && target.game.started && target.game.players.some(p => p.disconnectedAt &&
+        ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
+      if (!held && target.quickplay && target.players.length >= QP_MAX_PLAYERS) { socket.emit('join_error', 'This room is full.'); return; }
+      if (!held && target.settings.mode === 'sabotage' && target.players.length >= 2) { socket.emit('join_error', 'This match is full.'); return; }
+    }
     leaveCurrentRoom(); // batch 84
     enterExistingRoom(upper, name, devId);
   });
@@ -3927,7 +3938,10 @@ io.on('connection', (socket) => {
   // keep the socket connected (it returns to the landing page and the lobby feed).
   socket.on('leave_room', () => {
     const code = socket.data.roomCode;
-    if (code && rooms[code]) {
+    if (code && rooms[code] && rooms[code].pendingMatch && rooms[code].players.some(p => p.id === socket.id)) {
+      // Leaving during a duel's ready window cancels the match, so the other player cannot start alone.
+      socket.leave(code); sabotageAbortMatch(code, 'opponent_left', socket.id);
+    } else if (code && rooms[code]) {
       socket.leave(code);
       const stillExists = removePlayerFromRoom(code, socket.id);
       if (stillExists) { broadcastRoom(code); qpSync(code); }

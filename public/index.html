@@ -13630,7 +13630,7 @@
         autoJoinPending = false;
         lobbyScreen.style.display = 'block';
         roomScreen.style.display = 'none';
-        joinError.textContent = 'Room not found. Returning to the lobby…';
+        joinError.textContent = 'Room not found. Returning to the lobby...';
         setTimeout(() => {
           if (codeFromPath()) history.replaceState({}, '', '/');
           joinError.textContent = '';
