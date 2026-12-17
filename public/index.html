@@ -6629,6 +6629,10 @@
             try {
               const res = await fetch('/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: v }) });
               if (res.ok) { const data = await res.json(); if (data.user) currentUser = data.user; }
+              else {
+                const err = await res.json().catch(() => null);
+                if (err && err.error === 'not allowed' && BP.notice) BP.notice('Pick something else.'); // batch 57
+              }
             } catch (e) { /* keep old name on failure */ }
             closeMenu(); renderHeader();
           };
@@ -6958,6 +6962,7 @@
       function renderLoading() { inner.innerHTML = ''; inner.appendChild(el('div', 'cr-empty', 'Loading...')); }
 
       BP.openOwnCareer = openOwn;
+      BP.notice = bpNotice; // batch 57: shared with the header rename
       BP.exitCareer = back; // batch 47: logo click leaves the career screen
       BP.careerOpen = () => screen.style.display === 'block';
       BP.openAnimalPicker = () => openAnimalPicker(); // batch 47: reused by the profile menu

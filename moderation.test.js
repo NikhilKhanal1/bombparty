@@ -28,6 +28,17 @@ test('blocks capitalised, padded and leetspeak forms', () => {
   assert.strictEqual(isAllowedIdentityText(`xX_${s}_Xx`), false);
 });
 
+test('blocks accented, fullwidth and Cyrillic lookalike spellings', () => {
+  const t = LONG[0];
+  const cyr = t.replace(/a/g, '\u0430').replace(/e/g, '\u0435').replace(/o/g, '\u043e');
+  const accented = t.replace(/a/g, '\u00e1').replace(/e/g, '\u00e9').replace(/i/g, '\u00ed');
+  const fullwidth = Array.from(t).map(c => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).join('');
+  assert.strictEqual(isAllowedIdentityText(cyr), false, 'cyrillic');
+  assert.strictEqual(isAllowedIdentityText(accented), false, 'accented');
+  assert.strictEqual(isAllowedIdentityText(fullwidth), false, 'fullwidth');
+  assert.strictEqual(isAllowedIdentityText('Zo\u00eb Bj\u00f6rk'), true, 'ordinary accented name');
+});
+
 test('blocks long terms glued into other text', () => {
   assert.strictEqual(isAllowedIdentityText(`super${LONG[0]}99`), false);
   assert.strictEqual(isAllowedIdentityText(`${leet(LONG[1])}lord`), false);
@@ -66,4 +77,11 @@ test('scrubRemovedWords hides removed words everywhere in a payload', () => {
   assert.deepStrictEqual(out.words, ['happily']);
   assert.deepStrictEqual(out.turns.map(t => t.word), ['happily']);
   assert.strictEqual(payload.overview.best.length, 2, 'input not mutated');
+});
+
+test('scrubRemovedWords passes Dates and other non-plain objects through', () => {
+  const when = new Date('2026-07-22T10:00:00Z');
+  const out = scrubRemovedWords({ trophies: [{ id: 'leg_1', earned_at: when }] }, new Set(['x']));
+  assert.ok(out.trophies[0].earned_at instanceof Date);
+  assert.strictEqual(out.trophies[0].earned_at.toISOString(), '2026-07-22T10:00:00.000Z');
 });

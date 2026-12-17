@@ -19,6 +19,13 @@ const fs = require('fs');
 const path = require('path');
 
 const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's', '!': 'i' };
+// Cyrillic and Greek letters that look identical to Latin ones. NFKD (below)
+// already folds accents and fullwidth forms; it does not touch these.
+const HOMOGLYPH = {
+  '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0445': 'x', '\u0443': 'y',
+  '\u0456': 'i', '\u043a': 'k', '\u0455': 's', '\u0501': 'd', '\u0261': 'g', '\u0131': 'i', '\u0458': 'j',
+  '\u03bf': 'o', '\u03b1': 'a', '\u03b5': 'e', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v', '\u03c1': 'p',
+};
 
 // blocklist.txt lines: a plain term is blocked; a `+word` line is an ALLOWED
 // CONTAINER, a real dictionary word that happens to contain a long term
@@ -40,7 +47,8 @@ const LONG_TERMS = BLOCKLIST.filter(t => t.length >= 5);
 const SHORT_TERMS = new Set(BLOCKLIST.filter(t => t.length <= 4));
 
 function deLeet(text) {
-  return String(text == null ? '' : text).toLowerCase().split('').map(c => LEET[c] || c).join('');
+  const folded = String(text == null ? '' : text).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  return Array.from(folded).map(c => LEET[c] || HOMOGLYPH[c] || c).join('');
 }
 function normalize(text) {
   return deLeet(text).replace(/[^a-z]/g, '').replace(/(.)\1{2,}/g, '$1$1');
@@ -68,7 +76,10 @@ function scrubRemovedWords(value, removed) {
         .filter(item => !isRemoved(item) && !(item && typeof item === 'object' && isRemoved(item.word)))
         .map(walk);
     }
-    if (v && typeof v === 'object') {
+    // Only plain objects are rebuilt. Anything else (a Date from a TIMESTAMPTZ
+    // column, a Buffer) passes through untouched: Object.entries on a Date is
+    // empty, and rebuilding it would turn it into {}.
+    if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
       const out = {};
       for (const [k, val] of Object.entries(v)) {
         if (val && typeof val === 'object' && !Array.isArray(val) && isRemoved(val.word)) out[k] = null;

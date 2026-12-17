@@ -298,7 +298,9 @@ function generateDailyPrompts(dateInt) {
   // The full-dictionary distribution must equal the build script's counts.
   const EXPECT_DIST = { COMMON: 21220, UNCOMMON: 60193, RARE: 67479, EPIC: 119808, LEGENDARY: 4511 };
   const counts = {};
+  // Batch 57: the canon describes the full built dictionary, so removed words count too.
   for (const w of validWords) counts[getWordTier(w)] = (counts[getWordTier(w)] || 0) + 1;
+  for (const w of removedWords) counts[getWordTier(w)] = (counts[getWordTier(w)] || 0) + 1;
   const distOk = TIER_NAMES.every(t => (counts[t] || 0) === EXPECT_DIST[t]);
   if (mismatches > 0 || !distOk) {
     console.log('Batch 50 tier verification FAILED:');

@@ -21,7 +21,8 @@ app.use(express.json({ limit: '8kb' }));
 // history is scrubbed here, at the boundary, so no single query can forget it.
 const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard'];
 app.use((req, res, next) => {
-  if (req.method !== 'GET' || !SCRUBBED_PREFIXES.some(p => req.path === p || req.path.startsWith(p + '/'))) return next();
+  const lp = req.path.toLowerCase(); // Express routes ignore case, so this must too
+  if (req.method !== 'GET' || !SCRUBBED_PREFIXES.some(p => lp === p || lp.startsWith(p + '/'))) return next();
   const json = res.json.bind(res);
   res.json = (body) => json(scrubRemovedWords(body, removedWords));
   next();
@@ -776,12 +777,14 @@ app.post('/auth/logout', (req, res) => {
 // assignment (ANIMAL_ORDER must match); the server only validates membership.
 const ANIMAL_IDS = ['cat', 'dog', 'frog', 'meerkat', 'redpanda', 'rabbit', 'bear', 'polarbear', 'koala', 'tiger', 'deer', 'pig', 'duck', 'mouse', 'chick', 'whale', 'axolotl', 'frenchie', 'bat', 'elephant'];
 // The account-facing user object, including batch 46 personalization fields.
+// Batch 57: a signature word removed from the dictionary is never shown.
+function visibleSignature(w) { return w && !removedWords.has(String(w).toLowerCase()) ? w : null; }
 function userPayload(acct) {
   return {
     id: acct.id, displayName: acct.displayName, provider: acct.provider,
     avatarUrl: acct.avatarUrl || null, avatarAnimal: acct.avatarAnimal || null,
-    flairTitle: acct.flairTitle || null, bio: acct.bio || null, signatureWord: acct.signatureWord || null,
-    signatureTier: acct.signatureWord ? getWordTier(acct.signatureWord) : null,
+    flairTitle: acct.flairTitle || null, bio: acct.bio || null, signatureWord: visibleSignature(acct.signatureWord),
+    signatureTier: visibleSignature(acct.signatureWord) ? getWordTier(acct.signatureWord) : null,
   };
 }
 
@@ -841,6 +844,7 @@ app.patch('/me', async (req, res) => {
         if (typeof w !== 'string') return res.status(400).json({ error: 'invalid word' });
         const word = w.trim().toLowerCase();
         if (!word) return res.status(400).json({ error: 'invalid word' });
+        if (removedWords.has(word)) return res.status(400).json({ error: 'invalid word' }); // batch 57
         if (!(await storage.hasPlayedWord({ userId: uid }, word))) return res.status(400).json({ error: 'word not played' });
         await storage.setSignatureWord(uid, word);
       } else {
@@ -1000,8 +1004,8 @@ function acctFields(acct) {
     avatarAnimal: acct ? (acct.avatarAnimal || null) : null,
     flairTitle: acct ? (acct.flairTitle || null) : null,
     bio: acct ? (acct.bio || null) : null,
-    signatureWord: acct ? (acct.signatureWord || null) : null,
-    signatureTier: (acct && acct.signatureWord) ? getWordTier(acct.signatureWord) : null,
+    signatureWord: acct ? visibleSignature(acct.signatureWord) : null,
+    signatureTier: (acct && visibleSignature(acct.signatureWord)) ? getWordTier(acct.signatureWord) : null,
   };
 }
 // Award (idempotent) then assemble the trophy list + legendary wall for a career.
@@ -2456,7 +2460,9 @@ io.on('connection', (socket) => {
 
   // ── Sabotage queue ──
   socket.on('sabotage_queue_join', ({ name, deviceId }) => {
-    if (!name || !name.trim()) return; // same validation as create_room
+    if (typeof name !== 'string' || !name.trim()) return; // same validation as create_room
+    name = name.trim().slice(0, 20); // batch 57: same cap and filter as room names
+    if (!isAllowedIdentityText(name)) { socket.emit('join_error', 'Pick a different name.'); return; }
     sabotageQueueRemove(socket.id); // re-join replaces the existing entry
     sabotageQueue.push({
       socketId: socket.id,
