@@ -1872,9 +1872,25 @@ function clamp(val, min, max) {
   return Math.min(max, Math.max(min, Number(val) || min));
 }
 
+// Batch 77: a player's device id is a secret (it rebinds a dropped seat and
+// claims guest history), so it never leaves the server. Guests keep the same
+// lobby avatar because the animal the client used to derive from the device id
+// is now worked out here with the same hash.
+const ROOM_ANIMALS = ['cat', 'dog', 'frog', 'meerkat', 'redpanda', 'rabbit', 'bear', 'polarbear', 'koala', 'tiger', 'deer', 'pig', 'duck', 'mouse', 'chick', 'whale', 'axolotl', 'frenchie', 'bat', 'elephant'];
+function guestAnimal(key) {
+  const str = String(key || '');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return ROOM_ANIMALS[(h >>> 0) % 20];
+}
+function roomPlayer(p) {
+  const { deviceId, ...rest } = p;
+  if (!rest.avatarAnimal && rest.userId == null && deviceId) rest.avatarAnimal = guestAnimal(deviceId);
+  return rest;
+}
 function getRoomState(code) {
   const room = rooms[code];
-  return { players: room.players, hostId: room.hostId, settings: room.settings,
+  return { players: room.players.map(roomPlayer), hostId: room.hostId, settings: room.settings,
     quickplay: !!room.quickplay, qpEndsAt: room.qpEndsAt || null }; // batch 59
 }
 
