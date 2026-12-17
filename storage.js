@@ -222,6 +222,8 @@ const MIGRATIONS = [
   `CREATE INDEX IF NOT EXISTS idx_dm_thread ON direct_messages (LEAST(from_id, to_id), GREATEST(from_id, to_id), id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_dm_unread ON direct_messages (to_id) WHERE read_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS idx_dm_created ON direct_messages (created_at)`,
+  // Batch 84: when the recipient visibly read a message (never set while they appear offline).
+  `ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ`,
   // Batch 70: block list. A block is one-directional in storage but applies both ways.
   `CREATE TABLE IF NOT EXISTS blocks (
     user_id BIGINT NOT NULL,
@@ -230,6 +232,17 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, blocked_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks (blocked_id)`,
+  // Batch 83: first-game tutorial funnel (started / completed / skipped). Counts only, no words.
+  `CREATE TABLE IF NOT EXISTS tutorial_events (
+    id BIGSERIAL PRIMARY KEY,
+    event TEXT NOT NULL,
+    step INTEGER,
+    source TEXT NOT NULL DEFAULT 'first',
+    device_id TEXT,
+    user_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_tut_created ON tutorial_events (created_at)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -286,6 +299,11 @@ function createPgBackend(url) {
     async init() {
       for (const sql of MIGRATIONS) await pool.query(sql);
       return 'postgres';
+    },
+    // Batch 83: one row per tutorial start / finish / skip.
+    async recordTutorialEvent({ event, step, source, deviceId, userId }) {
+      await pool.query(`INSERT INTO tutorial_events (event, step, source, device_id, user_id) VALUES ($1, $2, $3, $4, $5)`,
+        [event, step ?? null, source || 'first', deviceId || null, userId ?? null]);
     },
     async recordWordEvent(evt) {
       await pool.query(
@@ -529,6 +547,10 @@ function createPgBackend(url) {
       const r = await pool.query(`SELECT 1 FROM blocks WHERE (user_id = $1 AND blocked_id = $2) OR (user_id = $2 AND blocked_id = $1)`, [a, b]);
       return r.rows.length > 0;
     },
+    async getBlockIds(uid) { // batch 84: ids only, for the per-socket room chat filter
+      const r = await pool.query(`SELECT blocked_id FROM blocks WHERE user_id = $1`, [uid]);
+      return r.rows.map(x => Number(x.blocked_id));
+    },
     async getBlocks(uid) {
       const r = await pool.query(
         `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal FROM blocks b JOIN accounts x ON x.id = b.blocked_id
@@ -627,16 +649,57 @@ function createPgBackend(url) {
     async dmThread(uid, other, beforeId, limit = 50) {
       const [lo, hi] = uid < other ? [uid, other] : [other, uid];
       const r = await pool.query(
-        `SELECT id, from_id, body, created_at FROM direct_messages
+        `SELECT id, from_id, body, created_at, seen_at FROM direct_messages
          WHERE LEAST(from_id, to_id) = $1 AND GREATEST(from_id, to_id) = $2 AND id < COALESCE($3::bigint, 9223372036854775807)
          ORDER BY id DESC LIMIT $4`, [lo, hi, beforeId || null, Math.max(1, Math.min(100, limit | 0))]);
-      return r.rows.reverse().map(x => ({ id: Number(x.id), fromId: Number(x.from_id), text: x.body, at: x.created_at }));
+      // Batch 84: `seen` is only ever attached to the caller's own messages.
+      return r.rows.reverse().map(x => ({ id: Number(x.id), fromId: Number(x.from_id), text: x.body, at: x.created_at,
+        ...(Number(x.from_id) === uid && x.seen_at ? { seen: true } : {}) }));
     },
     async dmPrune(days) {
       await pool.query(`DELETE FROM direct_messages WHERE created_at < now() - ($1 || ' days')::interval`, [String(days | 0)]);
     },
-    async dmMarkRead(uid, other) {
-      await pool.query(`UPDATE direct_messages SET read_at = now() WHERE to_id = $1 AND from_id = $2 AND read_at IS NULL`, [uid, other]);
+    // Batch 84: returns the newest message id that became visibly seen, or null.
+    // A reader who appears offline or is locked (or a `quiet` call) clears their own unread
+    // count without ever stamping seen_at, so the sender learns nothing.
+    async dmMarkRead(uid, other, quiet) {
+      const r = await pool.query(
+        `UPDATE direct_messages SET read_at = now(),
+           seen_at = CASE WHEN $3::boolean OR (SELECT appear_offline OR locked FROM accounts WHERE id = $1) THEN seen_at ELSE now() END
+         WHERE to_id = $1 AND from_id = $2 AND read_at IS NULL RETURNING id, seen_at`, [uid, other, !!quiet]);
+      let top = null;
+      for (const x of r.rows) if (x.seen_at && (top == null || Number(x.id) > top)) top = Number(x.id);
+      return top;
+    },
+    // Batch 84: the inbox. One row per accepted friend: their newest message with
+    // me (if any) and how many of theirs I have not read. Newest conversation first.
+    async dmConversations(uid) {
+      const r = await pool.query(
+        `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal, x.appear_offline,
+                lm.id AS last_id, lm.from_id AS last_from, left(lm.body, 80) AS last_body, lm.created_at AS last_at,
+                COALESCE(u.n, 0) AS unread
+         FROM friends f
+         JOIN accounts x ON x.id = CASE WHEN f.a = $1 THEN f.b ELSE f.a END
+         LEFT JOIN LATERAL (SELECT m.id, m.from_id, m.body, m.created_at FROM direct_messages m
+           WHERE LEAST(m.from_id, m.to_id) = f.a AND GREATEST(m.from_id, m.to_id) = f.b ORDER BY m.id DESC LIMIT 1) lm ON true
+         LEFT JOIN (SELECT from_id, COUNT(*)::int AS n FROM direct_messages
+           WHERE to_id = $1 AND read_at IS NULL GROUP BY from_id) u ON u.from_id = x.id
+         WHERE (f.a = $1 OR f.b = $1) AND f.status = 'accepted' AND NOT x.locked
+           AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.user_id = f.a AND k.blocked_id = f.b) OR (k.user_id = f.b AND k.blocked_id = f.a))
+         ORDER BY lm.id DESC NULLS LAST, lower(x.display_name), x.id`, [uid]);
+      return r.rows.map(x => ({ id: Number(x.id), name: x.display_name, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null,
+        appearOffline: !!x.appear_offline, unread: x.unread,
+        last: x.last_id == null ? null : { id: Number(x.last_id), mine: Number(x.last_from) === uid, text: x.last_body, at: x.last_at } }));
+    },
+    // Batch 84: may `from` show `to` a typing hint? Accepted friends, no block,
+    // neither locked, and the typist is not appearing offline. One query.
+    async dmTypingAllowed(from, to) {
+      const [a, b] = from < to ? [from, to] : [to, from];
+      const r = await pool.query(
+        `SELECT 1 FROM friends f JOIN accounts me ON me.id = $3 JOIN accounts x ON x.id = $4
+         WHERE f.a = $1 AND f.b = $2 AND f.status = 'accepted' AND NOT me.locked AND NOT x.locked AND NOT me.appear_offline
+           AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.user_id = f.a AND k.blocked_id = f.b) OR (k.user_id = f.b AND k.blocked_id = f.a))`, [a, b, from, to]);
+      return r.rows.length > 0;
     },
     // Unread counts per sender, accepted friends only (an unfriended sender's old messages stop nagging).
     async dmUnread(uid) {
@@ -750,6 +813,16 @@ function createPgBackend(url) {
                   (SELECT COUNT(*) FROM accounts WHERE locked)::int AS locked`),
         topWords: () => q(`SELECT word, COUNT(*)::int AS n FROM word_events WHERE played_at > now() - interval '7 days'
            GROUP BY 1 ORDER BY n DESC, word LIMIT 15`),
+        // Batch 83: first-time tutorial funnel, last 30 days (replays from the menu are left out).
+        // Counted per person (account, else device), and only people with a "started" row can
+        // count as finished or skipped, so repeats and stray posts cannot inflate it.
+        tutorial: () => q(`SELECT COUNT(*) FILTER (WHERE st)::int AS started,
+                  COUNT(*) FILTER (WHERE st AND co)::int AS completed,
+                  COUNT(*) FILTER (WHERE st AND sk AND NOT co)::int AS skipped
+           FROM (SELECT bool_or(event = 'started') AS st, bool_or(event = 'completed') AS co, bool_or(event = 'skipped') AS sk
+                 FROM tutorial_events WHERE source = 'first' AND created_at > now() - interval '30 days'
+                   AND COALESCE('u:' || user_id::text, 'd:' || device_id) IS NOT NULL
+                 GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)) t`),
       };
       const names = Object.keys(jobs), r = {};
       for (let i = 0; i < names.length; i += 2) {
@@ -762,6 +835,7 @@ function createPgBackend(url) {
         totals: r.totals[0],
         daily: r.daily.map(x => ({ day: x.day, players: x.players, signedIn: x.signed_in, games: x.games, words: x.words, fresh: newBy.get(x.day) || 0 })),
         yesterdaySoFar: r.yesterday[0],
+        tutorial: r.tutorial[0],
         modes: r.modes, hours: r.hours, hoursZone: zone, active: r.active[0], social: r.social[0], topWords: r.topWords,
         accountsWeekly: r.accountsWeekly,
         topWeek: r.topWeek.map(x => ({ name: x.name || (x.ik && x.ik.startsWith('d:') ? 'Guest' : (x.ik || 'Guest')), words: x.words, points: x.points })),
@@ -1522,6 +1596,7 @@ function createMemoryBackend() {
     name: 'memory',
     async init() { return 'memory'; },
     async recordWordEvent() { /* no database: word events are skipped */ },
+    async recordTutorialEvent() { /* no database: tutorial counts are skipped */ },
     async saveDailyRun(run) {
       forDay(run.dateInt).entries.set(run.sessionId, run);
     },
@@ -1561,6 +1636,7 @@ function createMemoryBackend() {
     async isBlockedEither() { return false; },
     async hasBlocked() { return false; },
     async getBlocks() { return []; },
+    async getBlockIds() { return []; },
     async friendRespond() { return false; },
     async friendRemove() { return false; },
     async areFriends() { return false; },
@@ -1568,7 +1644,9 @@ function createMemoryBackend() {
     async getFriends() { return { friends: [], incoming: [], outgoing: [] }; },
     async dmSend() { throw new Error('no database'); },
     async dmThread() { return []; },
-    async dmMarkRead() {},
+    async dmMarkRead() { return null; },
+    async dmConversations() { return []; },
+    async dmTypingAllowed() { return false; },
     async dmPrune() {},
     async dmUnread() { return []; },
     async touchProfile() {},
