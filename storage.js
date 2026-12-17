@@ -211,6 +211,17 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, blocked_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks (blocked_id)`,
+  // Batch 83: first-game tutorial funnel (started / completed / skipped). Counts only, no words.
+  `CREATE TABLE IF NOT EXISTS tutorial_events (
+    id BIGSERIAL PRIMARY KEY,
+    event TEXT NOT NULL,
+    step INTEGER,
+    source TEXT NOT NULL DEFAULT 'first',
+    device_id TEXT,
+    user_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_tut_created ON tutorial_events (created_at)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -267,6 +278,11 @@ function createPgBackend(url) {
     async init() {
       for (const sql of MIGRATIONS) await pool.query(sql);
       return 'postgres';
+    },
+    // Batch 83: one row per tutorial start / finish / skip.
+    async recordTutorialEvent({ event, step, source, deviceId, userId }) {
+      await pool.query(`INSERT INTO tutorial_events (event, step, source, device_id, user_id) VALUES ($1, $2, $3, $4, $5)`,
+        [event, step ?? null, source || 'first', deviceId || null, userId ?? null]);
     },
     async recordWordEvent(evt) {
       await pool.query(
@@ -731,6 +747,16 @@ function createPgBackend(url) {
                   (SELECT COUNT(*) FROM accounts WHERE locked)::int AS locked`),
         topWords: () => q(`SELECT word, COUNT(*)::int AS n FROM word_events WHERE played_at > now() - interval '7 days'
            GROUP BY 1 ORDER BY n DESC, word LIMIT 15`),
+        // Batch 83: first-time tutorial funnel, last 30 days (replays from the menu are left out).
+        // Counted per person (account, else device), and only people with a "started" row can
+        // count as finished or skipped, so repeats and stray posts cannot inflate it.
+        tutorial: () => q(`SELECT COUNT(*) FILTER (WHERE st)::int AS started,
+                  COUNT(*) FILTER (WHERE st AND co)::int AS completed,
+                  COUNT(*) FILTER (WHERE st AND sk AND NOT co)::int AS skipped
+           FROM (SELECT bool_or(event = 'started') AS st, bool_or(event = 'completed') AS co, bool_or(event = 'skipped') AS sk
+                 FROM tutorial_events WHERE source = 'first' AND created_at > now() - interval '30 days'
+                   AND COALESCE('u:' || user_id::text, 'd:' || device_id) IS NOT NULL
+                 GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)) t`),
       };
       const names = Object.keys(jobs), r = {};
       for (let i = 0; i < names.length; i += 2) {
@@ -743,6 +769,7 @@ function createPgBackend(url) {
         totals: r.totals[0],
         daily: r.daily.map(x => ({ day: x.day, players: x.players, signedIn: x.signed_in, games: x.games, words: x.words, fresh: newBy.get(x.day) || 0 })),
         yesterdaySoFar: r.yesterday[0],
+        tutorial: r.tutorial[0],
         modes: r.modes, hours: r.hours, hoursZone: zone, active: r.active[0], social: r.social[0], topWords: r.topWords,
         accountsWeekly: r.accountsWeekly,
         topWeek: r.topWeek.map(x => ({ name: x.name || (x.ik && x.ik.startsWith('d:') ? 'Guest' : (x.ik || 'Guest')), words: x.words, points: x.points })),
@@ -1419,6 +1446,7 @@ function createMemoryBackend() {
     name: 'memory',
     async init() { return 'memory'; },
     async recordWordEvent() { /* no database: word events are skipped */ },
+    async recordTutorialEvent() { /* no database: tutorial counts are skipped */ },
     async saveDailyRun(run) {
       forDay(run.dateInt).entries.set(run.sessionId, run);
     },
