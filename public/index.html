@@ -733,6 +733,23 @@
     .bp-dm-input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg, var(--surface)); color: var(--text); font-size: 13px; }
     .bp-dm .bp-dm-send { height: 34px; padding: 0 14px; flex: none; }
     @media (max-width: 360px) { .bp-dm { left: 14px; right: 14px; width: auto; } }
+    /* Batch 84: messages inbox, typing and seen lines, the header Messages button. */
+    .dm-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: auto; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; flex: none; }
+    #hc-messages-btn { position: relative; }
+    #hc-messages-btn .dm-badge { position: absolute; top: -6px; right: -6px; margin: 0; pointer-events: none; }
+    /* On the narrowest phones a fifth header button would run into the logo: Messages
+       stays in the avatar menu there and the avatar dot counts unread messages too. */
+    @media (max-width: 350px) { #header-controls:not(.docked) #hc-messages-btn { display: none; } }
+    .bp-dm-seen { align-self: flex-end; font-size: 10px; color: var(--text-muted); margin-top: -3px; }
+    .bp-dm-typing { padding: 0 12px; font-size: 11px; font-style: italic; color: var(--text-muted); }
+    .bp-dm-typing:not(:empty) { padding-bottom: 4px; }
+    .bp-dm .bp-dm-back { background: none; border: none; box-shadow: none; font-size: 20px; line-height: 1; color: var(--text-muted); cursor: pointer; padding: 0 8px 0 0; height: auto; flex: none; }
+    .bp-dm-head strong { flex: 1; }
+    .inbox-row { cursor: pointer; }
+    .inbox-row:hover { background: var(--surface-2); }
+    button.bp-notice { pointer-events: auto; cursor: pointer; font-family: inherit; height: auto; box-shadow: 0 4px 16px var(--shadow); }
+    body.in-game button.bp-notice { bottom: auto; top: 64px; } /* clickable, so it must never sit on the word box or Submit */
+    #chat-log p.chat-mention { font-weight: 600; }
     .fr-offline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 4px 0 12px; cursor: pointer; }
     .fr-offline input { width: 16px; height: 16px; margin: 0; flex: none; }
     .fr-offline-hint { flex-basis: 100%; font-size: 12px; color: var(--text-muted); margin-left: 24px; }
@@ -4600,6 +4617,10 @@
     <button id="hc-feedback-btn" class="icon-btn" title="Send feedback" aria-label="Send feedback">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
     </button>
+    <button id="hc-messages-btn" class="icon-btn" title="Messages" aria-label="Messages" style="display:none">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><polyline points="22 6 12 13 2 6"/></svg>
+      <span class="dm-badge" style="display:none"></span>
+    </button>
     <div id="lh-account"></div>
   </div>
 
@@ -6809,11 +6830,22 @@
         friends.type = 'button';
         friends.appendChild(iconNode('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'));
         friends.appendChild(document.createTextNode('Friends'));
-        const fb = el('span', 'fr-badge'); const fn = BP.friendBadgeCount ? BP.friendBadgeCount() : 0;
+        const fb = el('span', 'fr-badge'); const fn = BP.friendReqCount ? BP.friendReqCount() : 0;
         fb.textContent = fn ? String(fn) : ''; fb.style.display = fn ? '' : 'none';
         friends.appendChild(fb);
         friends.addEventListener('click', () => { closeMenu(); if (BP.openFriends) BP.openFriends(); });
         menu.appendChild(friends);
+
+        // Batch 84: the messages inbox, with a count of unread messages.
+        const inbox = el('button', 'lh-menu-item');
+        inbox.type = 'button';
+        inbox.appendChild(iconNode('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><polyline points="22 6 12 13 2 6"/></svg>'));
+        inbox.appendChild(document.createTextNode('Messages'));
+        const ib = el('span', 'dm-badge'); const inN = BP.dmUnreadCount ? BP.dmUnreadCount() : 0;
+        ib.textContent = inN ? String(inN) : ''; ib.style.display = inN ? '' : 'none';
+        inbox.appendChild(ib);
+        inbox.addEventListener('click', () => { closeMenu(); if (BP.openInbox) BP.openInbox(); });
+        menu.appendChild(inbox);
 
         if (claimCounts && claimCounts.words > 0) {
           const claim = el('button', 'lh-menu-item');
@@ -8603,6 +8635,7 @@
         const d = await r.json().catch(() => ({}));
         const ok = r.ok && d.ok === true;
         if (!ok && BP.notice) BP.notice(r.status === 429 ? 'Slow down a little.' : (d.reason === 'full' ? 'Your block list is full. Unblock someone first.' : 'Could not change that. Try again.'));
+        if (ok && BP.blockChanged) BP.blockChanged(Number(userId), on); // batch 84: room chat follows at once
         return ok;
       } catch (e) { if (BP.notice) BP.notice('Could not change that. Try again.'); return false; }
     }
@@ -8673,19 +8706,41 @@
     const dmUnread = new Map(); // batch 66: friend id -> unread direct messages
     const dmUnreadTotal = () => { let t = 0; for (const n of dmUnread.values()) t += n; return t; };
     function paintFriendBadge() {
-      const n = friendsIncoming + dmUnreadTotal();
+      // Batch 84: requests and messages are counted apart. Friends shows requests;
+      // the Messages button and menu item show unread messages.
+      const n = friendsIncoming, d = dmUnreadTotal();
       document.querySelectorAll('.fr-badge').forEach(b => { b.textContent = n ? String(n) : ''; b.style.display = n ? '' : 'none'; });
+      document.querySelectorAll('.dm-badge').forEach(b => { if (b.dataset.fixed) return; b.textContent = d ? String(d > 99 ? '99+' : d) : ''; b.style.display = d ? '' : 'none'; });
+      const mb = document.getElementById('hc-messages-btn');
+      if (mb) { const lab = d ? `Messages, ${d} unread` : 'Messages'; mb.title = lab; mb.setAttribute('aria-label', lab); }
       const slot = document.getElementById('lh-account');
-      if (slot) slot.classList.toggle('has-unread', n > 0); // dot on the avatar, visible with the menu closed
+      if (slot) slot.classList.toggle('has-unread', n > 0 || (d > 0 && !(mb && mb.offsetParent))); // dot on the avatar, visible with the menu closed
     }
+    BP.friendReqCount = () => friendsIncoming;
+    BP.dmUnreadCount = () => dmUnreadTotal();
+    // Batch 84: ids I have blocked, so their room chat can be dropped on arrival.
+    const blockedIds = new Set();
+    BP.isBlocked = (id) => blockedIds.has(Number(id));
+    // Batch 84: count things that arrived while the tab was in the background in
+    // the tab title, and put the title back when the player returns.
+    const baseTitle = document.title;
+    let bgCount = 0;
+    const tabAway = () => document.hidden || !document.hasFocus();
+    function bgBump() { if (!tabAway()) return; bgCount++; document.title = `(${bgCount}) ${baseTitle}`; }
+    function bgClear() { if (!bgCount) return; bgCount = 0; document.title = baseTitle; }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { bgClear(); if (dmPanel && dmPanel.flushRead) dmPanel.flushRead(); } });
+    window.addEventListener('focus', () => { bgClear(); if (dmPanel && dmPanel.flushRead) dmPanel.flushRead(); });
+    BP.bgBump = bgBump;
     function setFriendBadge(n) { friendsIncoming = n; paintFriendBadge(); }
     BP.friendBadgeCount = () => friendsIncoming + dmUnreadTotal();
     async function refreshFriendBadge() {
-      if (!(BP.getUser && BP.getUser())) { dmReset(); return setFriendBadge(0); }
+      const mbtn = document.getElementById('hc-messages-btn'); // batch 84: signed-in players only
+      if (mbtn) mbtn.style.display = (BP.getUser && BP.getUser()) ? '' : 'none';
+      if (!(BP.getUser && BP.getUser())) { dmReset(); blockedIds.clear(); return setFriendBadge(0); }
       try {
         const [r, u] = await Promise.all([fetch('/me/friends'), fetch('/me/dm/unread')]);
         if (u.ok) { dmUnread.clear(); for (const x of (await u.json()).unread || []) if (!(dmPanel && dmPanel.id === x.fromId)) dmUnread.set(x.fromId, x.count); }
-        if (r.ok) { const f = await r.json(); for (const p of f.friends || []) friendNames.set(p.id, p.name); setFriendBadge((f.incoming || []).length); }
+        if (r.ok) { const f = await r.json(); for (const p of f.friends || []) friendNames.set(p.id, p.name); blockedIds.clear(); for (const id of (f.me && f.me.blocked) || []) blockedIds.add(Number(id)); setFriendBadge((f.incoming || []).length); }
       } catch (e) { /* badge is a nicety */ }
     }
 
@@ -8694,16 +8749,17 @@
     const friendNames = new Map(); // id -> display name, for notices
     let dmPanel = null;            // { id, list, add, close } while open
     let dmOwner = null;            // account the panel and counts belong to
-    function dmReset() { if (dmPanel) dmPanel.close(); dmUnread.clear(); friendNames.clear(); dmOwner = null; paintFriendBadge(); }
+    let inboxModal = null;         // batch 84: { render, close } while the inbox is open
+    function dmReset() { if (dmPanel) dmPanel.close(); if (inboxModal) inboxModal.close(); dmUnread.clear(); friendNames.clear(); dmOwner = null; paintFriendBadge(); }
     BP.dmReset = dmReset;
     // True while the chat box has focus: the game then leaves focus alone and
     // the panel says it is your turn instead.
     BP.dmTyping = () => !!(dmPanel && document.activeElement === dmPanel.input);
     BP.dmTurnHint = () => { if (dmPanel) dmPanel.hint('Your turn! Click the word box to play.'); };
     socket.on('dm_read', ({ userId }) => { // another of my tabs read this thread
-      if (dmUnread.delete(Number(userId))) { paintFriendBadge(); if (friendsModal) friendsModal.render(); }
+      if (dmUnread.delete(Number(userId))) { paintFriendBadge(); if (friendsModal) friendsModal.render(); if (inboxModal) inboxModal.render(); }
     });
-    const DM_REASONS = { rate: 'Slow down a little.', not_friends: 'You can only message friends.', sign_in: 'Sign in to send messages.', not_allowed: 'Messaging is unavailable.', invalid: 'Message not sent.', error: 'Could not send. Try again.' };
+    const DM_REASONS = { rate: 'You are sending messages too fast. Wait a few seconds and send again.', not_friends: 'You can only message friends.', sign_in: 'Sign in to send messages.', not_allowed: 'Messaging is turned off for your account.', invalid: 'That message is empty, so it was not sent.', error: 'Could not send. Try again.' };
     function dmTime(ts) { const d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
     async function openDm(friend) {
       if (dmPanel) dmPanel.close();
@@ -8712,16 +8768,21 @@
       dmOwner = myId;
       const box = mk('section', 'bp-dm'); box.setAttribute('aria-label', 'Chat with ' + friend.name);
       const head = mk('div', 'bp-dm-head');
+      const back = mk('button', 'bp-dm-back', '\u2039'); back.type = 'button'; back.title = 'All messages'; back.setAttribute('aria-label', 'All messages');
+      back.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
+      back.addEventListener('click', () => openInbox());
+      head.appendChild(back);
       head.appendChild(mk('strong', null, friend.name));
       const x = mk('button', 'bp-dm-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close chat');
       head.appendChild(x);
       const list = mk('div', 'bp-dm-list'); list.setAttribute('role', 'log');
       const note = mk('div', 'bp-dm-note');
+      const typing = mk('div', 'bp-dm-typing'); typing.setAttribute('aria-live', 'polite'); // batch 84
       const form = mk('form', 'bp-dm-form');
       const input = mk('input', 'bp-dm-input'); input.type = 'text'; input.maxLength = 500; input.placeholder = 'Message ' + friend.name; input.setAttribute('aria-label', 'Message');
       const send = mk('button', 'bp-btn-primary bp-dm-send', 'Send'); send.type = 'submit';
       form.append(input, send);
-      box.append(head, list, note, form);
+      box.append(head, list, typing, note, form);
       document.body.appendChild(box);
       let lastDay = '', lastId = 0, loading = true; const held = [];
       const shown = []; // every message on screen, oldest first (batch 71)
@@ -8738,13 +8799,39 @@
         if (loading && m.live) { held.push(m); return; }   // shown after the history lands
         if (m.id && m.id <= lastId) return;                 // already shown
         if (m.id) lastId = m.id;
+        if (m.seen && m.id > seenUpTo) seenUpTo = m.id;
+        if (m.fromId !== myId) showTyping(false);
         const empty = list.querySelector('.bp-dm-empty'); if (empty) empty.remove();
         // Stay put while the reader is scrolled up in history; follow only at the bottom or for my own message.
         const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
         shown.push(m);
         drawMsg(m);
+        paintSeen();
         if (atBottom || m.fromId === myId || !m.live) list.scrollTop = list.scrollHeight;
       }
+      // Batch 84: "Seen" under my newest message once the friend has read it,
+      // and a short "is typing" line while they write.
+      let seenUpTo = 0, seenEl = null, typingT = null, typingSentAt = 0, readOwed = false;
+      function paintSeen() {
+        if (seenEl) { seenEl.remove(); seenEl = null; }
+        const last = shown[shown.length - 1];
+        if (!last || last.fromId !== myId || !last.id || last.id > seenUpTo) return;
+        const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+        seenEl = mk('div', 'bp-dm-seen', 'Seen');
+        list.appendChild(seenEl);
+        if (atBottom) list.scrollTop = list.scrollHeight;
+      }
+      const seen = (upTo) => { if (Number(upTo) > seenUpTo) { seenUpTo = Number(upTo); paintSeen(); } };
+      function showTyping(on) {
+        clearTimeout(typingT);
+        typing.textContent = on ? friend.name + ' is typing...' : '';
+        if (on) typingT = setTimeout(() => { typing.textContent = ''; }, 4500);
+      }
+      // A message that lands while the tab is in the background is only marked
+      // read (and shown as seen to the sender) once the player is back.
+      const postRead = () => fetch('/me/dm/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: friend.id }) }).catch(() => {});
+      const markRead = () => { if (tabAway()) { readOwed = true; bgBump(); } else postRead(); };
+      const flushRead = () => { if (readOwed && !tabAway()) { readOwed = false; postRead(); } };
       // Batch 71: earlier history, 50 at a time, keeping your place in the scroll.
       function offerOlder() {
         if (older) return;
@@ -8774,19 +8861,32 @@
         shown.unshift(...msgs.filter(m => !have.has(m.id)));
         list.textContent = ''; lastDay = ''; older = null;
         shown.forEach(drawMsg);
+        seenEl = null; paintSeen();
         if (msgs.length >= 50) offerOlder();
         else list.insertBefore(mk('div', 'bp-dm-day', 'Start of your messages'), list.firstChild);
         list.scrollTop = list.scrollHeight - fromBottom;
         if (hadFocus) (older || input).focus({ preventScroll: true });
       }
-      const close = () => { box.remove(); document.body.classList.remove('dm-open'); if (dmPanel && dmPanel.id === friend.id) dmPanel = null; };
+      const close = () => { clearTimeout(typingT); box.remove(); document.body.classList.remove('dm-open'); if (dmPanel && dmPanel.box === box) dmPanel = null; };
       x.addEventListener('click', close);
       document.body.classList.add('dm-open');
       let hintT = null;
       const hint = (t) => { note.textContent = t; note.classList.add('info'); clearTimeout(hintT); hintT = setTimeout(() => { if (note.textContent === t) { note.textContent = ''; note.classList.remove('info'); } }, 5000); };
-      dmPanel = { id: friend.id, add, close, input, hint };
+      dmPanel = { id: friend.id, box, add, close, input, hint, seen, showTyping, markRead, flushRead };
       dmUnread.delete(friend.id); paintFriendBadge();
-      input.addEventListener('keydown', (e) => e.stopPropagation()); // typing here never reaches game shortcuts
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation(); // typing here never reaches game shortcuts
+        if (e.key === 'Escape') { // batch 84: close, and hand the keyboard back to the game if a word is due
+          e.preventDefault(); close();
+          if (gameInProgress && currentRoomCode && !wordInput.disabled && wordInput.offsetParent) wordInput.focus();
+        }
+      });
+      input.addEventListener('input', () => { // batch 84: tell the friend I am typing, at most every 2.5 s
+        const now = Date.now();
+        if (!input.value.trim() || now - typingSentAt < 2500) return;
+        typingSentAt = now;
+        socket.emit('dm_typing', { toUserId: friend.id });
+      });
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         const text = input.value.trim();
@@ -8797,7 +8897,7 @@
         const t = setTimeout(() => { if (!answered) { answered = true; fail('Could not send. Check your connection.'); } }, 6000);
         socket.emit('dm_send', { toUserId: friend.id, text }, (r) => {
           if (answered) return; answered = true; clearTimeout(t);
-          if (r && r.ok) { input.value = ''; send.disabled = false; add(r.message); }
+          if (r && r.ok) { input.value = ''; send.disabled = false; typingSentAt = 0; add(r.message); }
           else fail(DM_REASONS[r && r.reason] || DM_REASONS.error);
         });
       });
@@ -8822,16 +8922,96 @@
       const other = m.fromId === myId ? m.toId : m.fromId;
       if (dmPanel && dmPanel.id === other) {
         dmPanel.add({ ...m, live: true });
-        if (m.fromId !== myId) fetch('/me/dm/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: other }) }).catch(() => {});
+        if (m.fromId !== myId) dmPanel.markRead();
+        if (inboxModal) inboxModal.render();
         return;
       }
-      if (m.fromId === myId) return; // sent from another of my tabs
+      if (m.fromId === myId) { if (inboxModal) inboxModal.render(); return; } // sent from another of my tabs
       dmUnread.set(other, (dmUnread.get(other) || 0) + 1);
       paintFriendBadge();
-      // The notice never shows the message itself (screen shares, streams).
-      if (BP.notice) BP.notice(`${friendNames.get(other) || 'A friend'} sent you a message`);
+      bgBump();
+      dmNotice(other);
       if (friendsModal) friendsModal.render();
+      if (inboxModal) inboxModal.render();
     });
+    // Batch 84: the notice never shows the message itself (screen shares,
+    // streams). Clicking it opens the conversation.
+    function dmNotice(other) {
+      const name = friendNames.get(other);
+      const n = mk('button', 'bp-notice', `${name || 'A friend'} sent you a message`); n.type = 'button';
+      n.title = 'Open the conversation';
+      n.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
+      n.addEventListener('click', () => { n.remove(); if (name) openDm({ id: other, name }); else openInbox(); });
+      document.body.appendChild(n);
+      setTimeout(() => n.remove(), 4000);
+    }
+    socket.on('dm_seen', (p) => { if (p && dmPanel && dmPanel.id === Number(p.userId)) dmPanel.seen(p.upTo); });
+    socket.on('dm_typing', (p) => { if (p && dmPanel && dmPanel.id === Number(p.fromId)) dmPanel.showTyping(true); });
+    // Batch 84: the inbox. Every friend in one list, newest conversation first.
+    async function openInbox() {
+      if (inboxModal) return;
+      if (!(BP.getUser && BP.getUser())) return;
+      const backdrop = mk('div', 'bp-modal-backdrop');
+      const card = mk('div', 'bp-modal-card inv-card');
+      card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Messages');
+      backdrop.appendChild(card);
+      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); inboxModal = null; };
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+      backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+      document.addEventListener('keydown', onKey);
+      card.appendChild(mk('div', 'bp-modal-title', 'Messages'));
+      const list = mk('div', 'inv-list');
+      list.appendChild(mk('div', 'inv-empty', 'Loading...'));
+      card.appendChild(list);
+      const row = mk('div', 'bp-modal-row right');
+      const fr = mk('button', 'bp-btn-secondary', 'Friends'); fr.type = 'button';
+      fr.addEventListener('click', () => { close(); openFriendsModal(); });
+      const done = mk('button', 'bp-btn-secondary', 'Done'); done.type = 'button'; done.addEventListener('click', close);
+      row.append(fr, done); card.appendChild(row);
+      document.body.appendChild(backdrop);
+      let seq = 0;
+      async function render() {
+        const my = ++seq;
+        let convs = null;
+        try { const r = await fetch('/me/dm/conversations'); if (r.ok) convs = (await r.json()).conversations || []; } catch (e) { /* shown below */ }
+        if (my !== seq || !backdrop.isConnected) return;
+        list.textContent = '';
+        if (!convs) { list.appendChild(mk('div', 'inv-empty', 'Could not load your messages. Close this and try again.')); return; }
+        if (!convs.length) { list.appendChild(mk('div', 'inv-empty', 'No friends yet. Add a friend to start a conversation.')); return; }
+        // The server count is the truth, except for the thread that is open right now.
+        dmUnread.clear();
+        for (const c of convs) { friendNames.set(c.id, c.name); if (c.unread && !(dmPanel && dmPanel.id === c.id)) dmUnread.set(c.id, c.unread); }
+        paintFriendBadge();
+        let headed = false;
+        for (const c of convs) {
+          if (!c.last && !headed) { headed = true; list.appendChild(mk('div', 'fr-head', 'Start a conversation')); }
+          const r = mk('div', 'inv-row inbox-row' + (c.online ? '' : ' off'));
+          const av = mk('div', 'inv-av');
+          if (BP.renderAvatar) BP.renderAvatar(av, c.avatarUrl, c.avatarAnimal || ('u:' + c.id), 30);
+          if (c.online) av.appendChild(mk('span', 'inv-dot'));
+          const name = mk('div', 'inv-name', c.name);
+          const un = dmUnread.get(c.id) || 0;
+          name.appendChild(mk('span', 'inv-meta', c.last ? (ago(c.last.at) + ' \u00b7 ' + (c.last.mine ? 'You: ' : '') + c.last.text) : (c.online ? 'Online' : 'Offline')));
+          r.append(av, name);
+          if (un) { const b = mk('span', 'dm-badge', String(un > 99 ? '99+' : un)); b.dataset.fixed = '1'; b.setAttribute('aria-label', un + ' unread'); r.appendChild(b); }
+          const go = mk('button', 'bp-btn-secondary inv-send', c.last ? 'Open' : 'Chat'); go.type = 'button';
+          go.setAttribute('aria-label', (c.last ? 'Open conversation with ' : 'Chat with ') + c.name);
+          r.appendChild(go);
+          r.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
+          r.addEventListener('click', () => { close(); openDm({ id: c.id, name: c.name }); });
+          list.appendChild(r);
+        }
+      }
+      inboxModal = { render, close };
+      render();
+    }
+    BP.openInbox = openInbox;
+    (function () { // the header Messages button
+      const b = document.getElementById('hc-messages-btn');
+      if (!b) return;
+      b.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
+      b.addEventListener('click', () => openInbox());
+    })();
     BP.refreshFriendBadge = refreshFriendBadge;
     setTimeout(refreshFriendBadge, 1500); // the account may have loaded before this block ran
     function friendRow(p, meta, buttons) {
@@ -8955,6 +9135,7 @@
       if (p && p.kind === 'request' && BP.notice && !mutedInviters().has(Number(p.fromId))) BP.notice(`${String(p.fromName || 'Someone')} sent you a friend request`);
       if (p && p.kind === 'accepted' && p.fromName && BP.notice) BP.notice(`${String(p.fromName)} is now your friend`);
       if (friendsModal) friendsModal.render(); else refreshFriendBadge();
+      if (inboxModal) inboxModal.render(); // batch 84
       resyncChips(); // batch 69: post-game chips follow accepts, requests and removals made elsewhere
     });
     // Incoming invite: one card at a time, newest wins, gone after 30 s.
@@ -10680,11 +10861,26 @@
     startGameBtn.addEventListener('click', () => socket.emit('start_game'));
 
     // ── Chat ──
+    // Batch 84: a refused message says why and comes back into the box.
+    function chatNote(text) {
+      const prev = chatLog.lastElementChild;
+      if (!(prev && prev.classList.contains('chat-system') && prev.textContent === text)) { // say it once, not per attempt
+        const note = document.createElement('p'); note.className = 'chat-system'; note.textContent = text;
+        chatLog.appendChild(note);
+      }
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
     function sendMessage() {
       const text = chatInput.value.trim();
       if (!text) return;
-      socket.emit('chat_message', { text });
       chatInput.value = '';
+      socket.emit('chat_message', { text }, (r) => {
+        if (r && r.ok) return;
+        if (!chatInput.value) chatInput.value = text;
+        const why = r && r.reason;
+        chatNote(why === 'rate' ? 'You are sending messages too fast. Wait a few seconds and send again.'
+          : why === 'no_room' ? 'You are not in a room, so that message was not sent.' : 'That message could not be sent.');
+      });
     }
     sendBtn.addEventListener('click', sendMessage);
     chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMessage(); });
@@ -10865,10 +11061,37 @@
 
     // Batch 57: per-player mute, in memory for this session only.
     const mutedChat = new Set();
-    socket.on('chat_message', ({ name, text, playerId }) => {
+    // Batch 84: lines carry the sender's account (so a block or a mute follows
+    // them through a reconnect), the time as a tooltip, and a server id so a
+    // replay after a refresh or reconnect never repeats a line.
+    let myChatName = '';
+    socket.on('room_updated', ({ players }) => { const me = (players || []).find(p => p.id === socket.id); if (me) myChatName = String(me.name || ''); });
+    socket.on('seat_rebound', ({ oldId, newId }) => {
+      if (mutedChat.has(oldId)) mutedChat.add(newId);
+      chatLog.querySelectorAll('p[data-pid]').forEach(line => { if (line.dataset.pid === oldId) line.dataset.pid = newId; });
+    });
+    BP.blockChanged = (id, on) => {
+      if (on) { blockedIds.add(id); chatLog.querySelectorAll('p[data-uid]').forEach(line => { if (Number(line.dataset.uid) === id) line.remove(); }); }
+      else blockedIds.delete(id);
+    };
+    socket.on('chat_history', ({ messages }) => {
+      for (const m of messages || []) chatLine(m, true);
+      chatLog.scrollTop = chatLog.scrollHeight;
+    });
+    socket.on('chat_message', (m) => chatLine(m || {}, false));
+    function chatLine({ id, name, text, playerId, uid, at }, replay) {
       if (playerId && mutedChat.has(playerId)) return;
+      if (uid != null && (mutedChat.has('u:' + uid) || blockedIds.has(Number(uid)))) return;
+      if (id != null && chatLog.querySelector(`p[data-mid="${Number(id)}"]`)) return; // already on screen
+      // Stay put while the reader is scrolled up; follow at the bottom or for my own line.
+      const stick = replay || playerId === socket.id || chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 40;
       const p = document.createElement('p');
       if (playerId) p.dataset.pid = playerId;
+      if (uid != null) p.dataset.uid = uid;
+      if (id != null) p.dataset.mid = Number(id);
+      if (at) { const d = new Date(at); if (!isNaN(d)) p.title = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+      const mention = playerId !== socket.id && myChatName && String(text).toLowerCase().includes('@' + myChatName.toLowerCase());
+      if (mention) { p.classList.add('chat-mention'); if (!replay) bgBump(); }
       p.appendChild(document.createTextNode(`${name}: ${text}`));
       if (playerId && playerId !== socket.id) {
         p.tabIndex = 0;
@@ -10876,8 +11099,9 @@
         mute.type = 'button'; mute.className = 'chat-mute'; mute.textContent = 'mute';
         mute.setAttribute('aria-label', `Mute ${name}`);
         mute.addEventListener('click', () => {
-          mutedChat.add(playerId);
-          chatLog.querySelectorAll('p[data-pid]').forEach(line => { if (line.dataset.pid === playerId) line.remove(); });
+          mutedChat.add(p.dataset.pid || playerId);
+          if (uid != null) mutedChat.add('u:' + uid);
+          chatLog.querySelectorAll('p[data-pid]').forEach(line => { if (line.dataset.pid === p.dataset.pid || (uid != null && line.dataset.uid === String(uid))) line.remove(); });
           const note = document.createElement('p'); note.className = 'chat-system'; note.textContent = `Muted ${name}.`;
           chatLog.appendChild(note);
           chatLog.scrollTop = chatLog.scrollHeight;
@@ -10885,8 +11109,8 @@
         p.appendChild(mute);
       }
       chatLog.appendChild(p);
-      chatLog.scrollTop = chatLog.scrollHeight;
-    });
+      if (stick) chatLog.scrollTop = chatLog.scrollHeight;
+    }
 
     socket.on('game_start', () => {
       // Batch 59: a Quick Play rematch can start while the results timer is pending.

@@ -994,6 +994,7 @@ app.post('/me/blocks', async (req, res) => {
     // ONLY when a friendship or my own request to them ended (the same thing an
     // unfriend or a cancel does), and nothing otherwise, so a block is not a signal.
     friendsNudge(uid);
+    reloadBlocksFor(uid); // batch 84: room chat follows the block list at once
     if (r === 'ended') friendsNudge(other);
     if (r === 'full') return res.json({ ok: false, reason: 'full' });
     res.json({ ok: req.body.on ? !!r : true });
@@ -1047,7 +1048,7 @@ app.post('/me/friends/:action', async (req, res) => {
       const ok = await storage.friendRemove(uid, other);
       if (ok) {
         // Old unread messages should not come back as a badge if they re-friend.
-        storage.dmMarkRead(uid, other).catch(() => {}); storage.dmMarkRead(other, uid).catch(() => {});
+        storage.dmMarkRead(uid, other, true).catch(() => {}); storage.dmMarkRead(other, uid, true).catch(() => {});
         friendsNudge(uid); friendsNudge(other);
       }
       return res.json({ ok });
@@ -1064,6 +1065,39 @@ const dmRate = new Map(); // uid -> [at]
 // Tell every tab of `uid` that the thread with `other` is read, so badges agree.
 function dmReadNudge(uid, other) {
   for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_read', { userId: other }); }
+}
+// Batch 84: mark the thread read, sync my own tabs, and tell the sender their
+// messages were seen. The sender hears nothing when the reader appears offline
+// (storage never stamps seen_at then) or when the two are no longer friends.
+async function dmMarkReadAndTell(uid, other, knownFriends) {
+  const upTo = await storage.dmMarkRead(uid, other);
+  dmReadNudge(uid, other);
+  if (upTo == null || !onlineUsers.has(other)) return;
+  if (!knownFriends && !(await storage.areFriends(uid, other))) return;
+  for (const sid of onlineUsers.get(other) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_seen', { userId: uid, upTo }); }
+}
+// Batch 84: typing hints. At most one relayed per account every DM_TYPING_MIN_MS.
+const DM_TYPING_MIN_MS = 2000;
+const dmTypingAt = new Map(); // uid -> last relayed at
+// Batch 84: room chat keeps its last few messages in memory (on the room, so
+// they die with it) and replays the recent ones to whoever joins or reconnects.
+const CHAT_HISTORY_MAX = 50, CHAT_HISTORY_MS = 30 * 60 * 1000;
+// A signed-in socket carries the ids its account has blocked, so room chat from
+// those players is never sent to it.
+async function loadSocketBlocks(socket) {
+  const uid = socket.data.uid;
+  if (uid == null) { socket.data.blocked = null; return; }
+  try { const ids = (await storage.getBlocks(uid)).map(p => p.id); if (socket.data.uid === uid) socket.data.blocked = new Set(ids); }
+  catch (err) { /* chat still works; the client filters too */ }
+}
+function reloadBlocksFor(uid) {
+  for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) loadSocketBlocks(s); }
+}
+const chatHidden = (socket, msg) => !!(msg.uid != null && socket.data.blocked && socket.data.blocked.has(msg.uid));
+function sendChatHistory(socket, room) {
+  const cutoff = Date.now() - CHAT_HISTORY_MS;
+  const messages = (room.chatLog || []).filter(m => m.at >= cutoff && !chatHidden(socket, m));
+  socket.emit('chat_history', { messages });
 }
 // Messages older than this are deleted (checked at boot and daily).
 const DM_RETENTION_DAYS = 180;
@@ -1093,7 +1127,7 @@ app.get('/me/dm/thread', async (req, res) => {
     if (!(await storage.areFriends(uid, other))) return res.status(403).json({ error: 'not_friends' });
     const messages = await storage.dmThread(uid, other, before, 50);
     // Only opening the thread marks it read; paging back through history never does.
-    if (before == null) { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); }
+    if (before == null) await dmMarkReadAndTell(uid, other, true);
     res.json({ messages });
   } catch (err) { console.error('GET /me/dm/thread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
@@ -1101,8 +1135,17 @@ app.post('/me/dm/read', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   const other = cleanId(req.body && req.body.userId);
   if (other == null) return res.status(400).json({ error: 'invalid' });
-  try { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); res.json({ ok: true }); }
+  try { await dmMarkReadAndTell(uid, other, false); res.json({ ok: true }); }
   catch (err) { console.error('POST /me/dm/read failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+// Batch 84: the inbox. Every accepted friend, newest conversation first, with a
+// short preview of the last message, my unread count and the usual presence.
+app.get('/me/dm/conversations', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  try {
+    const list = await storage.dmConversations(uid);
+    res.json({ conversations: list.map(c => friendView(c)) });
+  } catch (err) { console.error('GET /me/dm/conversations failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 
 // Batch 62: the signed-in player's recent co-players (groundwork for friends).
@@ -1741,6 +1784,7 @@ setInterval(() => { // drop stale invite bookkeeping so the maps never grow with
   const now = Date.now();
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
   for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
+  for (const [k, at] of dmTypingAt) if (now - at > 60000) dmTypingAt.delete(k); // batch 84
   for (const [k, t] of friendNudgeAt) if (now - t > FRIEND_NUDGE_COOLDOWN_MS) friendNudgeAt.delete(k);
   for (const [k, v] of offlineToggleLog) { const f = v.filter(t => now - t < 60000); if (f.length) offlineToggleLog.set(k, f); else offlineToggleLog.delete(k); }
   for (const [k, v] of blockLog) { const f = v.filter(t => now - t < 60000); if (f.length) blockLog.set(k, f); else blockLog.delete(k); }
@@ -2119,9 +2163,11 @@ function rebindSeat(code, seat, socket) {
   socket.data.roomCode = code;
   socket.data.name = seat.name;
   socket.emit('room_joined', { code, socketId: newId, mode: room.settings.mode });
+  for (const m of room.chatLog || []) if (m.playerId === oldId) m.playerId = newId; // batch 84: my old lines stay mine
   io.to(code).emit('seat_rebound', { oldId, newId, name: seat.name });
   socket.emit('rejoin_state', buildRejoinState(game, seat));
   broadcastRoom(code);
+  sendChatHistory(socket, room); // batch 84: after the roster, so the client knows its own name
   if (game.mode === 'sabotage') broadcastSabotageOnline();
   console.log(`${seat.name} reconnected to room ${code} (rebind)`);
 }
@@ -3028,6 +3074,7 @@ io.on('connection', (socket) => {
   socket.data.uid = readSessionFromCookieHeader(socket.handshake.headers.cookie || '')?.uid ?? null;
   if (socket.data.uid != null) socket.data.uid = Number(socket.data.uid);
   presenceAdd(socket.data.uid, socket.id); // batch 63
+  loadSocketBlocks(socket); // batch 84
   socket.emit('sabotage_online', { count: sabotageOnlineCount() }); // correct landing card at once
 
   // Clients on the landing page subscribe to the public lobby feed.
@@ -3138,6 +3185,7 @@ io.on('connection', (socket) => {
     socket.emit('room_joined', { code: upper, socketId: socket.id, mode: room.settings.mode, quickplay: !!room.quickplay });
     touch(upper);
     broadcastRoom(upper);
+    sendChatHistory(socket, room); // batch 84: after the roster, so the client knows its own name
     broadcastLobby();
     console.log(`${name} joined room ${upper}`);
   }
@@ -3486,7 +3534,7 @@ io.on('connection', (socket) => {
     // Signing out ends the session for every tab, so drop them all.
     for (const sid of [...(onlineUsers.get(uid) || [])]) {
       const s = io.sockets.sockets.get(sid);
-      if (s) s.data.uid = null;
+      if (s) { s.data.uid = null; s.data.blocked = null; }
       presenceRemove(uid, sid);
     }
     socket.data.uid = null;
@@ -3530,20 +3578,56 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('chat_message', (payload) => {
+  // Batch 84: a friend is typing a direct message. Nothing is stored; the hint
+  // is dropped unless the two are friends and the typist is not appearing offline.
+  socket.on('dm_typing', async (payload) => {
+    try {
+      const from = socket.data.uid;
+      const to = cleanId(payload && payload.toUserId);
+      if (from == null || to == null || to === from) return;
+      const now = Date.now();
+      if (now - (dmTypingAt.get(from) || 0) < DM_TYPING_MIN_MS) return;
+      dmTypingAt.set(from, now); // reserved before any await
+      if (!onlineUsers.has(to)) return;
+      if (!(await storage.dmTypingAllowed(from, to))) return;
+      if (socket.data.uid !== from) return; // signed out during the await
+      for (const sid of onlineUsers.get(to) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_typing', { fromId: from }); }
+    } catch (err) { /* a typing hint is a nicety */ }
+  });
+
+  // Batch 84: the optional ack tells the sender when a message was refused, so
+  // the client can say so and give the text back instead of losing it.
+  socket.on('chat_message', (payload, ack) => {
+    const done = (r) => { if (typeof ack === 'function') ack(r); };
     const code = socket.data.roomCode;
     const name = socket.data.name;
     const raw = payload && payload.text;
-    if (!code || !name || typeof raw !== 'string') return;
-    const text = raw.trim().slice(0, CHAT_MAX_CHARS);
-    if (!text) return;
+    const room = code && rooms[code];
+    if (!room || !name) return done({ ok: false, reason: 'no_room' });
+    if (typeof raw !== 'string') return done({ ok: false, reason: 'invalid' });
+    let text = raw.replace(/\u0000/g, '').trim().slice(0, CHAT_MAX_CHARS);
+    if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1); // never split an emoji
+    if (!text) return done({ ok: false, reason: 'invalid' });
     const now = Date.now();
     const recent = (socket.data.chatTimes || []).filter(t => now - t < CHAT_RATE_WINDOW_MS);
-    if (recent.length >= CHAT_RATE_MAX) { socket.data.chatTimes = recent; return; }
+    if (recent.length >= CHAT_RATE_MAX) {
+      socket.data.chatTimes = recent;
+      return done({ ok: false, reason: 'rate', retryMs: Math.max(500, CHAT_RATE_WINDOW_MS - (now - recent[0])) });
+    }
     recent.push(now);
     socket.data.chatTimes = recent;
     touch(code);
-    io.to(code).emit('chat_message', { name, text, playerId: socket.id });
+    if (!room.chatLog) room.chatLog = [];
+    room.chatSeq = (room.chatSeq || 0) + 1;
+    const msg = { id: room.chatSeq, name, text, playerId: socket.id, uid: socket.data.uid ?? null, at: now };
+    room.chatLog.push(msg);
+    if (room.chatLog.length > CHAT_HISTORY_MAX) room.chatLog.shift();
+    // Sent socket by socket so a player you blocked never reaches your chat.
+    for (const sid of io.sockets.adapter.rooms.get(code) || []) {
+      const s = io.sockets.sockets.get(sid);
+      if (s && !chatHidden(s, msg)) s.emit('chat_message', msg);
+    }
+    done({ ok: true });
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,
