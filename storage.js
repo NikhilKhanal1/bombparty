@@ -32,6 +32,8 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_we_device ON word_events (device_id)`,
   `CREATE INDEX IF NOT EXISTS idx_we_mode_time ON word_events (mode, played_at)`,
+  // Batch 73: time-window reads for the admin overview.
+  `CREATE INDEX IF NOT EXISTS idx_we_played ON word_events (played_at)`,
   `CREATE INDEX IF NOT EXISTS idx_we_legendary ON word_events (device_id) WHERE tier = 'LEGENDARY'`,
   `CREATE TABLE IF NOT EXISTS daily_runs (
     id BIGSERIAL PRIMARY KEY,
@@ -193,6 +195,7 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_dm_thread ON direct_messages (LEAST(from_id, to_id), GREATEST(from_id, to_id), id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_dm_unread ON direct_messages (to_id) WHERE read_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_dm_created ON direct_messages (created_at)`,
   // Batch 70: block list. A block is one-directional in storage but applies both ways.
   `CREATE TABLE IF NOT EXISTS blocks (
     user_id BIGINT NOT NULL,
@@ -661,35 +664,82 @@ function createPgBackend(url) {
       const r = await pool.query(`SELECT locked FROM accounts WHERE id = $1`, [id]);
       return !!(r.rows[0] && r.rows[0].locked);
     },
-    async adminOverview() {
+    // Batch 73: the admin overview. Queries run two at a time so the game always
+    // keeps most of the connection pool; the server caches the result for a minute.
+    async adminOverview(tz) {
       const q = async (sql, args) => (await pool.query(sql, args)).rows;
-      const [daily, accountsWeekly, totals, topWeek, dailyRuns] = await Promise.all([
-        q(`SELECT (played_at AT TIME ZONE 'UTC')::date AS day,
+      // The viewer's time zone is only used for the hour-of-day chart. Anything Postgres does not know falls back to UTC.
+      let zone = 'UTC';
+      if (typeof tz === 'string' && /^[A-Za-z0-9_+\-\/]{1,64}$/.test(tz)) {
+        const ok = await q(`SELECT 1 FROM pg_timezone_names WHERE name = $1`, [tz]);
+        if (ok.length) zone = tz;
+      }
+      const jobs = {
+        daily: () => q(`SELECT (played_at AT TIME ZONE 'UTC')::date::text AS day,
                   COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players,
+                  COUNT(DISTINCT user_id)::int AS signed_in,
+                  COUNT(DISTINCT game_id)::int AS games,
                   COUNT(*)::int AS words
            FROM word_events WHERE played_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`),
-        q(`SELECT date_trunc('week', created_at)::date AS week, COUNT(*)::int AS accounts
+        // Yesterday up to this same time of day, for a fair "vs yesterday".
+        yesterday: () => q(`SELECT COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players, COUNT(*)::int AS words FROM word_events
+           WHERE played_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 day'
+             AND played_at <= now() - interval '1 day'`),
+        accountsWeekly: () => q(`SELECT date_trunc('week', created_at AT TIME ZONE 'UTC')::date::text AS week, COUNT(*)::int AS accounts
            FROM accounts WHERE created_at > now() - interval '12 weeks' GROUP BY 1 ORDER BY 1`),
-        q(`SELECT (SELECT COUNT(*) FROM accounts)::int AS accounts,
+        totals: () => q(`SELECT (SELECT COUNT(*) FROM accounts)::int AS accounts,
                   (SELECT COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id)) FROM word_events)::int AS identities,
+                  (SELECT COUNT(DISTINCT user_id) FROM word_events)::int AS played_accounts,
                   (SELECT COUNT(*) FROM word_events)::int AS words,
                   (SELECT COUNT(*) FROM daily_runs)::int AS daily_runs,
                   (SELECT COUNT(*) FROM reports WHERE handled_at IS NULL)::int AS open_reports,
                   (SELECT COUNT(*) FROM feedback WHERE handled_at IS NULL)::int AS open_feedback`),
-        q(`SELECT COALESCE('u:' || w.user_id::text, 'd:' || w.device_id) AS ik, MAX(a.display_name) AS name,
+        topWeek: () => q(`SELECT COALESCE('u:' || w.user_id::text, 'd:' || w.device_id) AS ik, MAX(a.display_name) AS name,
                   COUNT(*)::int AS words, SUM(w.points)::int AS points
            FROM word_events w LEFT JOIN accounts a ON a.id = w.user_id
            WHERE w.played_at > now() - interval '7 days' GROUP BY 1 ORDER BY points DESC LIMIT 10`),
-        q(`SELECT date_int, COUNT(*)::int AS runs, MAX(score)::int AS best FROM daily_runs
+        dailyRuns: () => q(`SELECT date_int, COUNT(*)::int AS runs, MAX(score)::int AS best, ROUND(AVG(score))::int AS avg_score,
+                  ROUND(AVG(round_reached), 1)::float AS avg_round FROM daily_runs
            GROUP BY 1 ORDER BY 1 DESC LIMIT 30`),
-      ]);
-      const day = d => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d));
+        // First-ever day per player (the one query that reads the whole table).
+        newDaily: () => q(`SELECT day::text AS day, COUNT(*)::int AS n FROM (
+             SELECT MIN((played_at AT TIME ZONE 'UTC')::date) AS day FROM word_events WHERE COALESCE('u:' || user_id::text, 'd:' || device_id) IS NOT NULL GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)
+           ) t WHERE day > ((now() AT TIME ZONE 'UTC') - interval '30 days')::date GROUP BY 1 ORDER BY 1`),
+        modes: () => q(`SELECT mode, COUNT(*)::int AS words, COUNT(DISTINCT game_id)::int AS games,
+                  COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players
+           FROM word_events WHERE played_at > now() - interval '30 days' GROUP BY 1 ORDER BY words DESC`),
+        hours: () => q(`SELECT EXTRACT(HOUR FROM played_at AT TIME ZONE $1)::int AS hour, COUNT(*)::int AS words,
+                  COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players
+           FROM word_events WHERE played_at > now() - interval '14 days' GROUP BY 1 ORDER BY 1`, [zone]),
+        // One pass over the last 30 days: who played in each window.
+        active: () => q(`SELECT COUNT(*) FILTER (WHERE w7)::int AS d7, COUNT(*) FILTER (WHERE p7)::int AS prev7,
+                  COUNT(*)::int AS d30, COUNT(*) FILTER (WHERE w7 AND p7)::int AS returned
+           FROM (SELECT bool_or(played_at > now() - interval '7 days') AS w7,
+                        bool_or(played_at <= now() - interval '7 days' AND played_at > now() - interval '14 days') AS p7
+                 FROM word_events WHERE played_at > now() - interval '30 days' AND COALESCE('u:' || user_id::text, 'd:' || device_id) IS NOT NULL GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)) t`),
+        social: () => q(`SELECT (SELECT COUNT(*) FROM friends WHERE status = 'accepted')::int AS friendships,
+                  (SELECT COUNT(*) FROM friends WHERE status = 'pending')::int AS pending,
+                  (SELECT COUNT(*) FROM direct_messages WHERE created_at > now() - interval '7 days')::int AS messages7,
+                  (SELECT COUNT(*) FROM blocks)::int AS blocks,
+                  (SELECT COUNT(*) FROM accounts WHERE locked)::int AS locked`),
+        topWords: () => q(`SELECT word, COUNT(*)::int AS n FROM word_events WHERE played_at > now() - interval '7 days'
+           GROUP BY 1 ORDER BY n DESC, word LIMIT 15`),
+      };
+      const names = Object.keys(jobs), r = {};
+      for (let i = 0; i < names.length; i += 2) {
+        const pair = names.slice(i, i + 2);
+        const got = await Promise.all(pair.map(n => jobs[n]()));
+        pair.forEach((n, j) => { r[n] = got[j]; });
+      }
+      const newBy = new Map(r.newDaily.map(x => [x.day, x.n]));
       return {
-        totals: totals[0],
-        daily: daily.map(r => ({ day: day(r.day), players: r.players, words: r.words })),
-        accountsWeekly: accountsWeekly.map(r => ({ week: day(r.week), accounts: r.accounts })),
-        topWeek: topWeek.map(r => ({ name: r.name || (r.ik.startsWith('d:') ? 'Guest' : r.ik), words: r.words, points: r.points })),
-        dailyRuns: dailyRuns.reverse(),
+        totals: r.totals[0],
+        daily: r.daily.map(x => ({ day: x.day, players: x.players, signedIn: x.signed_in, games: x.games, words: x.words, fresh: newBy.get(x.day) || 0 })),
+        yesterdaySoFar: r.yesterday[0],
+        modes: r.modes, hours: r.hours, hoursZone: zone, active: r.active[0], social: r.social[0], topWords: r.topWords,
+        accountsWeekly: r.accountsWeekly,
+        topWeek: r.topWeek.map(x => ({ name: x.name || (x.ik && x.ik.startsWith('d:') ? 'Guest' : (x.ik || 'Guest')), words: x.words, points: x.points })),
+        dailyRuns: r.dailyRuns.reverse(),
       };
     },
     async adminReports() {

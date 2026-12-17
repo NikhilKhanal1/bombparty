@@ -26,6 +26,30 @@
   h2 { font-size: 14px; font-weight: 600; margin: 24px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
   .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
   .chart svg { width: 100%; height: auto; display: block; }
+  .chart .hit { fill: transparent; cursor: default; }
+  .chart svg { touch-action: pan-y; border-radius: 6px; }
+  .chart svg:focus-visible, .tile:focus-visible, .live span:focus-visible, .words .tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chart svg:focus:not(:focus-visible) { outline: none; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .scroll { overflow-x: auto; border-radius: 10px; }
+  .chart .bar { fill: var(--accent); transition: opacity 0.1s; }
+  .chart svg.hovering .bar { opacity: 0.45; }
+  .chart svg.hovering .bar.on { opacity: 1; }
+  .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button { background: none; border: 0; color: var(--muted); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .seg button.on { background: var(--surface-2); color: var(--text); }
+  .tile .sub { color: var(--muted); font-size: 12px; margin-top: 2px; min-height: 18px; }
+  .tile .sub .up { color: var(--good); } .tile .sub .down { color: var(--bad); }
+  .tile[data-tip], th[data-tip] { cursor: help; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 760px) { .two { grid-template-columns: 1fr; } }
+  .live { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+  .live b { font-size: 16px; } .live .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; margin-right: 6px; }
+  .live .grow { flex: 1; } .live button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  #tip { position: fixed; z-index: 10; pointer-events: none; background: #0c0d10; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5; max-width: 260px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); display: none; }
+  #tip .t { font-weight: 600; margin-bottom: 2px; } #tip .r { display: flex; justify-content: space-between; gap: 16px; } #tip .r span:first-child { color: var(--muted); }
+  .words { display: flex; flex-wrap: wrap; gap: 6px; } .words .tag { font-size: 12px; padding: 2px 9px; color: var(--text); }
   table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; background: var(--surface-2); }
@@ -40,7 +64,7 @@
   .empty, .gate { padding: 40px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 10px; }
   a { color: var(--accent); }
   .wrap { white-space: pre-wrap; word-break: break-word; }
-  @media (max-width: 640px) { main { padding: 12px; } table { display: block; overflow-x: auto; } th, td { white-space: nowrap; } td.wrap { white-space: pre-wrap; min-width: 220px; } }
+  @media (max-width: 640px) { main { padding: 12px; } th, td { white-space: nowrap; } td.wrap { white-space: pre-wrap; min-width: 220px; } }
 </style>
 </head>
 <body>
@@ -49,6 +73,7 @@
   <nav id="nav"></nav>
 </header>
 <main id="main"><div class="empty">Loading...</div></main>
+<div id="tip" role="tooltip"></div>
 <script>
 (() => {
   const main = document.getElementById('main');
@@ -98,36 +123,108 @@
     main.appendChild(g);
   }
 
-  // A small bar chart drawn as SVG. Values only; labels are text nodes.
-  function bars(rows, key, labelKey, title) {
+  // One shared tooltip. Content is built from text nodes only.
+  const tip = document.getElementById('tip');
+  let tipOwner = null; // { node, again() } while a keyboard-focused element owns the tip
+  function showTip(x, y, title, lines) {
+    tip.textContent = '';
+    if (title) tip.appendChild(el('div', 't', title));
+    for (const l of lines || []) {
+      if (Array.isArray(l)) { const r = el('div', 'r'); r.appendChild(el('span', '', l[0])); r.appendChild(el('span', '', l[1])); tip.appendChild(r); }
+      else tip.appendChild(el('div', '', l));
+    }
+    tip.style.left = '0px'; tip.style.top = '0px'; tip.style.display = 'block'; // measure at a neutral spot
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x + 14)) + 'px';
+    tip.style.top = Math.max(8, (y + h + 24 > window.innerHeight ? y - h - 12 : y + 16)) + 'px';
+  }
+  const hideTip = () => { tip.style.display = 'none'; };
+  // Scrolling hides a hover tip; a tip owned by the focused element follows it instead.
+  window.addEventListener('scroll', () => { if (tipOwner && document.activeElement === tipOwner.node) tipOwner.again(); else hideTip(); }, { passive: true });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); });
+  // A tap anywhere else dismisses a tip left open by a tap.
+  document.addEventListener('pointerdown', (e) => { if (!(e.target.closest && e.target.closest('[data-tip], .chart svg'))) hideTip(); });
+  // Anything with data-tip explains itself on hover, focus or tap.
+  function explain(node, title, text) {
+    node.dataset.tip = '1'; node.tabIndex = 0;
+    const at = () => { const r = node.getBoundingClientRect(); showTip(r.left, r.bottom - 8, title, [text]); };
+    node.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') showTip(e.clientX, e.clientY, title, [text]); });
+    node.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hideTip(); });
+    node.addEventListener('click', at);
+    node.addEventListener('focus', () => { tipOwner = { node, again: at }; at(); });
+    node.addEventListener('blur', () => { if (tipOwner && tipOwner.node === node) tipOwner = null; hideTip(); });
+    return node;
+  }
+  const weekday = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const count = (n, one, many) => num(n) + ' ' + (Number(n) === 1 ? one : many);
+  const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) + '%' : '-');
+  const compact = n => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : String(n));
+
+  // A bar chart drawn as SVG. opts: { key, label(r), tip(r) -> [title, lines], title, first, last, w, metrics:[[key,label]] }.
+  // The whole chart is one tab stop: Left/Right/Home/End move between bars. Mouse hovers, touch taps or scrubs.
+  function bars(rows, opts) {
     const box = el('div', 'chart');
-    box.appendChild(el('div', 'muted', title));
+    const head = el('div', 'chart-head'); head.appendChild(el('div', 'muted', opts.title)); box.appendChild(head);
     if (!rows.length) { box.appendChild(el('div', 'muted', 'No data yet.')); return box; }
-    const W = 760, H = 160, pad = 24, max = Math.max(1, ...rows.map(r => r[key]));
     const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${W} ${H + 22}`);
-    const slot = (W - pad) / rows.length, bw = Math.min(slot - 2, 28);
-    rows.forEach((r, i) => {
-      const h = r[key] ? Math.max(2, (r[key] / max) * H) : 0;
-      const rect = document.createElementNS(ns, 'rect');
-      rect.setAttribute('x', String(pad + i * slot + (slot - bw) / 2)); rect.setAttribute('y', String(H - h));
-      rect.setAttribute('width', String(Math.max(1, bw))); rect.setAttribute('height', String(h));
-      rect.setAttribute('rx', '2'); rect.setAttribute('fill', 'var(--accent)');
-      const t = document.createElementNS(ns, 'title'); t.textContent = `${r[labelKey]}: ${r[key]}`; rect.appendChild(t);
-      svg.appendChild(rect);
-    });
-    const label = (x, text, anchor) => {
-      const t = document.createElementNS(ns, 'text');
-      t.setAttribute('x', String(x)); t.setAttribute('y', String(H + 16)); t.setAttribute('fill', 'var(--muted)');
-      t.setAttribute('font-size', '11'); t.setAttribute('text-anchor', anchor); t.textContent = text; svg.appendChild(t);
-    };
-    label(pad, rows[0][labelKey], 'start');
-    label(W, rows[rows.length - 1][labelKey], 'end');
-    const top = document.createElementNS(ns, 'text');
-    top.setAttribute('x', '0'); top.setAttribute('y', '10'); top.setAttribute('fill', 'var(--muted)'); top.setAttribute('font-size', '11');
-    top.textContent = String(max); svg.appendChild(top);
-    box.appendChild(svg);
+    const holder = el('div'); box.appendChild(holder);
+    const said = el('div', 'sr'); said.setAttribute('aria-live', 'polite'); box.appendChild(said);
+    let key = opts.key, active = -1;
+    function draw() {
+      holder.textContent = '';
+      const narrow = window.innerWidth < 640;
+      const W = narrow ? 400 : (opts.w || 760), H = 160, pad = 38, top = 14, max = Math.max(1, ...rows.map(r => r[key] || 0));
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${W} ${H + 22}`); svg.setAttribute('tabindex', '0'); svg.setAttribute('role', 'group');
+      svg.setAttribute('aria-label', opts.title + '. Use the left and right arrow keys to read each bar.');
+      const mkn = (tag, attrs) => { const n = document.createElementNS(ns, tag); for (const k in attrs) n.setAttribute(k, String(attrs[k])); return n; };
+      const text = (x, y, str, anchor) => { const t = mkn('text', { x, y, fill: 'var(--muted)', 'font-size': 11, 'text-anchor': anchor || 'start' }); t.textContent = str; svg.appendChild(t); };
+      // Guide lines at the top value and at a real middle value.
+      const ticks = max >= 2 ? [max, Math.floor(max / 2)] : [max];
+      for (const v of ticks) {
+        const y = H - (v / max) * (H - top);
+        svg.appendChild(mkn('line', { x1: pad, x2: W, y1: y, y2: y, stroke: 'var(--border)', 'stroke-dasharray': '2 4' }));
+        text(pad - 6, y + 4, compact(v), 'end');
+      }
+      const slot = (W - pad) / rows.length, bw = Math.max(1, Math.min(slot - 2, 28));
+      const rects = rows.map((r, i) => {
+        const v = r[key] || 0, h = v ? Math.max(2, (v / max) * (H - top)) : 0;
+        const rect = mkn('rect', { x: pad + i * slot + (slot - bw) / 2, y: H - h, width: bw, height: h, rx: 2, class: 'bar' });
+        svg.appendChild(rect); return rect;
+      });
+      const hitArea = mkn('rect', { x: pad, y: 0, width: W - pad, height: H, class: 'hit' }); svg.appendChild(hitArea);
+      const indexAt = (clientX) => { const b = hitArea.getBoundingClientRect(); return Math.max(0, Math.min(rows.length - 1, Math.floor(((clientX - b.left) / b.width) * rows.length))); };
+      const light = (i) => { active = i; svg.classList.toggle('hovering', i >= 0); rects.forEach((q, j) => q.classList.toggle('on', j === i)); };
+      const show = (i, x, y) => { light(i); const [t, lines] = opts.tip(rows[i]); showTip(x, y, t, lines); };
+      const off = () => { light(-1); hideTip(); };
+      const atBar = (i) => { const b = hitArea.getBoundingClientRect(); show(i, b.left + ((i + 0.5) / rows.length) * b.width, b.top + 20); };
+      svg.addEventListener('pointermove', (e) => { if (e.pointerType === 'touch' && !e.buttons && e.pressure === 0) return; show(indexAt(e.clientX), e.clientX, e.clientY); });
+      svg.addEventListener('pointerdown', (e) => show(indexAt(e.clientX), e.clientX, e.clientY));
+      svg.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch' && document.activeElement !== svg) off(); });
+      svg.addEventListener('keydown', (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        let i = active < 0 ? rows.length - 1 : active;
+        if (step) i = Math.max(0, Math.min(rows.length - 1, active < 0 ? i : i + step));
+        else if (e.key === 'Home') i = 0; else if (e.key === 'End') i = rows.length - 1; else return;
+        e.preventDefault(); atBar(i);
+        const [t, lines] = opts.tip(rows[i]); said.textContent = t + ': ' + lines.map(l => Array.isArray(l) ? l[0] + ' ' + l[1] : l).join(', ');
+      });
+      svg.addEventListener('focus', () => { tipOwner = { node: svg, again: () => { if (active >= 0) atBar(active); } }; });
+      svg.addEventListener('blur', () => { if (tipOwner && tipOwner.node === svg) tipOwner = null; off(); });
+      text(pad, H + 16, opts.first != null ? opts.first : opts.label(rows[0]), 'start');
+      text(W, H + 16, opts.last != null ? opts.last : opts.label(rows[rows.length - 1]), 'end');
+      holder.appendChild(svg);
+    }
+    if (opts.metrics) {
+      const seg = el('div', 'seg');
+      for (const [k, label] of opts.metrics) {
+        const b = el('button', k === key ? 'on' : '', label); b.type = 'button';
+        b.addEventListener('click', () => { key = k; [...seg.children].forEach(c => c.classList.toggle('on', c === b)); draw(); });
+        seg.appendChild(b);
+      }
+      head.appendChild(seg);
+    }
+    draw();
     return box;
   }
 
@@ -137,7 +234,7 @@
     const out = [];
     for (let i = n - 1; i >= 0; i--) {
       const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
-      out.push(by.get(d) || { day: d, players: 0, words: 0 });
+      out.push(by.get(d) || { day: d, players: 0, signedIn: 0, games: 0, words: 0, fresh: 0 });
     }
     return out;
   }
@@ -160,7 +257,8 @@
     headers.forEach(h => hr.appendChild(el('th', '', h)));
     t.appendChild(hr);
     rows.forEach(r => t.appendChild(rowFn(r)));
-    return t;
+    const wrap = el('div', 'scroll'); wrap.appendChild(t);
+    return wrap;
   }
   function td(content, cls) {
     const c = el('td', cls || '');
@@ -193,32 +291,111 @@
     return box;
   }
 
+  let loadSeq = 0;
   async function load() {
-    try {
+    const seq = ++loadSeq;
+    hideTip();
+    try { await loadTab(seq); }
+    catch (e) {
+      if (seq !== loadSeq) return;
+      if (e.gate) gate(e.gate); else { main.innerHTML = ''; main.appendChild(el('div', 'empty', 'Could not load. ' + e.message)); }
+    }
+  }
+  // Each tab fetches first, then draws only if it is still the newest request.
+  async function loadTab(seq) {
+    const stale = () => seq !== loadSeq;
+    {
       if (tab === 'overview') {
-        const d = await api('/admin/api/overview');
+        let zone = ''; try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* UTC */ }
+        const d = await api('/admin/api/overview?tz=' + encodeURIComponent(zone)); if (stale()) return;
         counts = { reports: d.totals.open_reports, feedback: d.totals.open_feedback };
         renderNav();
         main.innerHTML = '';
+        const days = fillDays(d.daily, 30);
+        const today = days[days.length - 1];
+        const active = d.active || {}, soc = d.social || {}, live = d.live || {}, ysf = d.yesterdaySoFar || {};
+        const delta = (now, before, word) => {
+          const s = el('span', '');
+          if (before == null) return s;
+          const diff = now - before;
+          const mark = el('span', diff > 0 ? 'up' : (diff < 0 ? 'down' : ''), (diff > 0 ? '+' : '') + num(diff));
+          s.appendChild(mark); s.appendChild(document.createTextNode(' vs ' + word));
+          return s;
+        };
+        // Right now.
+        const lv = el('div', 'live');
+        const lvItem = (n, label, tipText) => { const x = el('span', ''); x.appendChild(el('b', '', num(n))); x.appendChild(document.createTextNode(' ' + label)); explain(x, label, tipText); return x; };
+        const first = lvItem(live.connections || 0, 'connected now', 'Browser tabs with the game open on this server right now, signed in or not.');
+        first.insertBefore(el('span', 'dot'), first.firstChild);
+        lv.appendChild(first);
+        lv.appendChild(lvItem(live.signedIn || 0, 'signed in', 'Accounts with at least one tab open right now.'));
+        lv.appendChild(lvItem(live.rooms || 0, 'rooms open', 'Rooms that exist right now, in the lobby or in a game.'));
+        lv.appendChild(lvItem(live.inGame || 0, 'games running', 'Rooms with a multiplayer game in progress right now. Daily and Practice runs are not rooms and are not counted.'));
+        lv.appendChild(lvItem(live.seated || 0, 'players in rooms', 'Seats taken in rooms right now, including spectators and anyone who dropped in the last few seconds.'));
+        lv.appendChild(el('span', 'grow'));
+        lv.appendChild(explain(el('span', 'muted', 'Totals as of ' + new Date(d.cachedAt || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })), 'Freshness', 'The live counts on this strip are always current. Everything below is recalculated at most once a minute.'));
+        const rf = el('button', '', 'Refresh'); rf.type = 'button'; rf.addEventListener('click', () => { rf.disabled = true; load(); }); lv.appendChild(rf);
+        main.appendChild(lv);
+
         const tiles = el('div', 'tiles');
-        const today = d.daily.length ? d.daily[d.daily.length - 1] : null;
-        [['Players today (UTC)', today ? today.players : 0], ['Words today', today ? today.words : 0],
-         ['Accounts', d.totals.accounts], ['Players ever', d.totals.identities], ['Words ever', d.totals.words],
-         ['Daily runs ever', d.totals.daily_runs], ['Open reports', d.totals.open_reports], ['Unread feedback', d.totals.open_feedback]]
-          .forEach(([l, v]) => { const t = el('div', 'tile'); t.appendChild(el('div', 'label', l)); t.appendChild(el('div', 'value', num(v))); tiles.appendChild(t); });
+        const tile = (label, value, sub, tipText) => {
+          const t = el('div', 'tile'); t.appendChild(el('div', 'label', label)); t.appendChild(el('div', 'value', value));
+          const s = el('div', 'sub'); if (sub instanceof Node) s.appendChild(sub); else if (sub) s.textContent = sub; t.appendChild(s);
+          if (tipText) explain(t, label, tipText);
+          tiles.appendChild(t);
+        };
+        tile('Players today', num(today.players), delta(today.players, ysf.players, 'this time yesterday'), 'Different people who played at least one word today. Days run on UTC time. Guests are counted by device.');
+        tile('Words today', num(today.words), delta(today.words, ysf.words, 'this time yesterday'), 'Accepted words played today across every mode.');
+        tile('Active, 7 days', num(active.d7), delta(active.d7 || 0, active.prev7, 'the 7 days before'), 'Different people who played in the last 7 days.');
+        tile('Came back', pct(active.returned, active.prev7), num(active.returned) + ' of ' + num(active.prev7) + ' from last week', 'Of the people who played 8 to 14 days ago, how many played again in the last 7 days. The best single sign of whether the game holds people.');
+        tile('Active, 30 days', num(active.d30), null, 'Different people who played in the last 30 days.');
+        tile('Accounts', num(d.totals.accounts), num(soc.locked) + ' locked', 'Signed-up accounts. Locked accounts are ones you locked from Reports or Profiles.');
+        tile('Players ever', num(d.totals.identities), num(d.totals.played_accounts) + ' signed in, the rest are guests', 'Every account or guest device that has ever played a word. A guest who later signs in without claiming their history counts twice.');
+        tile('Words ever', num(d.totals.words), null, 'Every accepted word ever played.');
+        tile('Daily runs ever', num(d.totals.daily_runs), null, 'Finished Daily runs, all time.');
+        tile('Friendships', num(soc.friendships), count(soc.pending, 'request', 'requests') + ' waiting', 'Accepted friend pairs. Requests waiting are ones nobody has answered yet.');
+        tile('Messages, 7 days', num(soc.messages7), count(soc.blocks, 'block', 'blocks') + ' in total', 'Direct messages sent between friends in the last 7 days. You cannot read them here; this is only a count.');
+        tile('Needs you', num((d.totals.open_reports || 0) + (d.totals.open_feedback || 0)), count(d.totals.open_reports, 'report', 'reports') + ', ' + num(d.totals.open_feedback) + ' feedback', 'Open reports plus unread feedback. Open the Reports and Feedback tabs to clear them.');
         main.appendChild(tiles);
+
         main.appendChild(el('h2', '', 'Last 30 days'));
-        main.appendChild(bars(fillDays(d.daily, 30), 'players', 'day', 'Distinct players per day'));
-        main.appendChild(el('div', '', '')).style.height = '12px';
-        main.appendChild(bars(fillWeeks(d.accountsWeekly, 12), 'accounts', 'week', 'New accounts per week (last 12 weeks)'));
-        main.appendChild(el('h2', '', 'Top players, last 7 days'));
-        main.appendChild(table(['Player', 'Words', 'Points'], d.topWeek, r => {
-          const tr = el('tr'); tr.appendChild(td(r.name)); tr.appendChild(td(num(r.words))); tr.appendChild(td(num(r.points))); return tr;
+        main.appendChild(bars(days, { key: 'players', title: 'Per day (UTC). Hover a bar for the full picture.', label: r => weekday(r.day),
+          metrics: [['players', 'Players'], ['fresh', 'New players'], ['games', 'Games'], ['words', 'Words']],
+          tip: r => [weekday(r.day), [['Players', num(r.players)], ['Signed in', num(r.signedIn)], ['Guests', num(Math.max(0, r.players - r.signedIn))], ['First time seen', num(r.fresh)], ['Games', num(r.games)], ['Words', num(r.words)], ['Words per player', r.players ? (r.words / r.players).toFixed(1) : '-']]] }));
+        const two = el('div', 'two'); two.style.marginTop = '12px';
+        const byHour = new Map((d.hours || []).map(r => [r.hour, r]));
+        const hrs = []; for (let h = 0; h < 24; h++) { const src = byHour.get(h) || { words: 0, players: 0 }; hrs.push({ hour: h, words: src.words, players: src.players }); }
+        const hl = h => new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' });
+        two.appendChild(bars(hrs, { key: 'words', title: 'When people play (' + (d.hoursZone && d.hoursZone !== 'UTC' ? 'your local time' : 'UTC') + ', last 14 days)', label: r => hl(r.hour), first: hl(0), last: hl(23), w: 400,
+          tip: r => [hl(r.hour) + ' to ' + hl((r.hour + 1) % 24), [['Words', num(r.words)], ['Players', num(r.players)]]] }));
+        two.appendChild(bars(fillWeeks(d.accountsWeekly, 12), { key: 'accounts', title: 'New accounts per week (last 12 weeks)', label: r => weekday(r.week), w: 400,
+          tip: r => ['Week of ' + weekday(r.week), [['New accounts', num(r.accounts)]]] }));
+        main.appendChild(two);
+
+        main.appendChild(el('h2', '', 'Modes, last 30 days'));
+        const MODE = { multiplayer: 'Multiplayer', daily: 'Daily', practice: 'Practice', sabotage: 'Sabotage', scramble: 'Scramble', classic: 'Classic' };
+        const totalWords = (d.modes || []).reduce((n, r) => n + r.words, 0);
+        main.appendChild(table(['Mode', 'Players', 'Games', 'Words', 'Share of words', 'Words per game'], d.modes || [], r => {
+          const tr = el('tr'); tr.appendChild(td(MODE[r.mode] || r.mode)); tr.appendChild(td(num(r.players))); tr.appendChild(td(num(r.games))); tr.appendChild(td(num(r.words)));
+          tr.appendChild(td(pct(r.words, totalWords))); tr.appendChild(td(r.games ? (r.words / r.games).toFixed(1) : '-')); return tr;
         }));
+
+        main.appendChild(el('h2', '', 'Top players, last 7 days'));
+        main.appendChild(table(['Player', 'Words', 'Points', 'Points per word'], d.topWeek, r => {
+          const tr = el('tr'); tr.appendChild(td(r.name)); tr.appendChild(td(num(r.words))); tr.appendChild(td(num(r.points))); tr.appendChild(td(r.words ? (r.points / r.words).toFixed(1) : '-')); return tr;
+        }));
+        main.appendChild(el('h2', '', 'Most played words, last 7 days'));
+        if ((d.topWords || []).length) {
+          const ws = el('div', 'words');
+          for (const w of d.topWords) { const t = el('span', 'tag', w.word + '  ' + w.n); explain(t, w.word.toUpperCase(), 'Played ' + num(w.n) + ' times in the last 7 days.'); ws.appendChild(t); }
+          main.appendChild(ws);
+        } else main.appendChild(el('div', 'empty', 'Nothing here.'));
         main.appendChild(el('h2', '', 'Daily runs'));
-        main.appendChild(bars(d.dailyRuns.map(r => ({ ...r, label: String(r.date_int) })), 'runs', 'label', 'Runs per daily (last 30 dailies)'));
+        const dayLabel = n => { const t = String(n); return /^\d{8}$/.test(t) ? weekday(t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8)) : t; };
+        main.appendChild(bars(d.dailyRuns, { key: 'runs', title: 'Runs per Daily (last 30 Dailies)', label: r => dayLabel(r.date_int),
+          tip: r => [dayLabel(r.date_int), [['Runs', num(r.runs)], ['Best score', num(r.best)], ['Average score', num(r.avg_score)], ['Average round reached', r.avg_round == null ? '-' : String(r.avg_round) + ' of 30']]] }));
       } else if (tab === 'reports') {
-        const d = await api('/admin/api/reports');
+        const d = await api('/admin/api/reports'); if (stale()) return;
         main.innerHTML = '';
         main.appendChild(table(['Reported', 'Reason', 'Current name and bio', 'When', 'Actions'], d.reports, r => {
           const tr = el('tr');
@@ -235,7 +412,7 @@
           return tr;
         }));
       } else if (tab === 'profiles') {
-        const d = await api('/admin/api/profiles');
+        const d = await api('/admin/api/profiles'); if (stale()) return;
         main.innerHTML = '';
         main.appendChild(el('div', 'muted', 'Most recently edited or created accounts first.'));
         main.appendChild(table(['Player', 'Bio', 'Signature', 'Edited', 'Actions'], d.profiles, r => {
@@ -248,7 +425,7 @@
           return tr;
         }));
       } else if (tab === 'feedback') {
-        const d = await api('/admin/api/feedback');
+        const d = await api('/admin/api/feedback'); if (stale()) return;
         main.innerHTML = '';
         const KIND = { word_add: 'Add a word', word_remove: 'Remove a word', feature: 'Feature idea', bug: 'Bug', other: 'Other' };
         const tally = {}; for (const r of d.feedback) { const k = KIND[r.kind] || 'Other'; tally[k] = (tally[k] || 0) + 1; }
@@ -265,7 +442,7 @@
           return tr;
         }));
       } else if (tab === 'log') {
-        const d = await api('/admin/api/log');
+        const d = await api('/admin/api/log'); if (stale()) return;
         main.innerHTML = '';
         main.appendChild(table(['Action', 'Player', 'Detail', 'When'], d.log, r => {
           const tr = el('tr');
@@ -276,8 +453,6 @@
           return tr;
         }));
       }
-    } catch (e) {
-      if (e.gate) gate(e.gate); else { main.innerHTML = ''; main.appendChild(el('div', 'empty', 'Could not load. ' + e.message)); }
     }
   }
 

@@ -1300,7 +1300,35 @@ const adminRead = (fn) => async (req, res) => {
   if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
   try { res.json(await fn(req)); } catch (err) { console.error('admin read failed:', err.message); res.status(500).json({ error: 'server error' }); }
 };
-app.get('/admin/api/overview', adminRead(() => storage.adminOverview()));
+// Batch 73: the database part of the overview is cached for a minute per time
+// zone and shared between concurrent requests, so refreshing (or several open
+// tabs) can never pile queries onto the game's connection pool.
+const overviewCache = new Map(); // tz -> { at, promise }
+const OVERVIEW_TTL_MS = 60 * 1000;
+function adminOverviewCached(tz) {
+  const key = typeof tz === 'string' ? tz.slice(0, 64) : '';
+  const now = Date.now();
+  const hit = overviewCache.get(key);
+  if (hit && now - hit.at < OVERVIEW_TTL_MS) return hit.promise;
+  if (overviewCache.size > 20) overviewCache.clear();
+  const entry = { at: now, promise: storage.adminOverview(key) };
+  entry.promise.catch(() => { if (overviewCache.get(key) === entry) overviewCache.delete(key); });
+  overviewCache.set(key, entry);
+  return entry.promise;
+}
+app.get('/admin/api/overview', adminRead(async (req) => {
+  const d = await adminOverviewCached(req.query.tz);
+  // What is happening right now (in memory, this server only; never cached).
+  const list = Object.values(rooms).filter(Boolean);
+  const live = {
+    connections: io.engine.clientsCount,
+    signedIn: onlineUsers.size,
+    rooms: list.length,
+    inGame: list.filter(r => r.game && r.game.started).length,
+    seated: list.reduce((n, r) => n + (Array.isArray(r.players) ? r.players.length : 0), 0),
+  };
+  return { ...d, live, cachedAt: (overviewCache.get(typeof req.query.tz === 'string' ? req.query.tz.slice(0, 64) : '') || {}).at || Date.now() };
+}));
 app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
 app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));
