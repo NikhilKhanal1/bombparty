@@ -43,9 +43,17 @@ function pageTemplate() {
 }
 function sendPage(req, res, meta) {
   const origin = site.originFor(process.env.BASE_URL, req.protocol, req.get('host'));
-  // no-cache = always revalidate; express adds an ETag, so repeat loads are 304s.
+  // no-cache = always revalidate. The ETag is built from the template's mtime and
+  // a hash of the small injected head only, so a repeat load (304) or a HEAD never
+  // has to assemble or hash the whole 700 KB page.
+  const tpl = pageTemplate();
+  const head = tpl.hasSlot ? site.headHtml(meta, origin) : '';
   res.set('Cache-Control', 'no-cache');
-  res.type('html').send(site.renderPage(pageTemplate(), meta, origin));
+  res.set('ETag', 'W/"' + Math.round(pageTplMtime).toString(36) + '-' + require('crypto').createHash('sha1').update(head).digest('base64url').slice(0, 16) + '"');
+  res.type('html');
+  if (req.fresh) return res.status(304).end();
+  if (req.method === 'HEAD') return res.end();
+  res.send(tpl.hasSlot ? tpl.before + head + tpl.after : tpl.before);
 }
 app.get(['/', '/index.html'], (req, res) => sendPage(req, res, site.homeMeta()));
 app.get('/manifest.webmanifest', (req, res) => {
@@ -60,20 +68,29 @@ app.get('/og.png', (req, res) => res.sendFile(path.join(__dirname, 'public', 'og
 // (the page never waits more than 250 ms for this). Cached for a minute so a
 // crawler burst is one query per profile.
 const previewNameCache = new Map(); // id -> { at, name }
+const previewPending = new Map();   // id -> the lookup in flight, shared by concurrent requests
 async function previewAccount(id) {
   const hit = previewNameCache.get(id);
   if (hit && Date.now() - hit.at < 60000) return hit.name ? { displayName: hit.name } : null;
   if (storage.name !== 'postgres') return null;
   let timer;
+  // One query per profile however many requests arrive together, and never more
+  // than a handful of preview lookups at once on the pool the game shares.
+  if (!previewPending.has(id) && previewPending.size >= 3) return null;
+  const lookup = previewPending.get(id) || previewLookup(id);
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); });
+  try { return await Promise.race([lookup, timeout]); } finally { clearTimeout(timer); }
+}
+function previewLookup(id) {
   const lookup = storage.getAccount(id).then(acct => {
     const ok = acct && !acct.locked && acct.displayName && isAllowedIdentityText(acct.displayName)
       && !removedWords.has(String(acct.displayName).trim().toLowerCase()); // same scrub as every other read surface
     if (previewNameCache.size >= 2000) previewNameCache.clear();
     previewNameCache.set(id, { at: Date.now(), name: ok ? String(acct.displayName) : null });
     return ok ? { displayName: String(acct.displayName) } : null;
-  }).catch(() => null);
-  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); });
-  try { return await Promise.race([lookup, timeout]); } finally { clearTimeout(timer); }
+  }).catch(() => null).finally(() => previewPending.delete(id));
+  previewPending.set(id, lookup);
+  return lookup;
 }
 
 app.use(express.static(path.join(__dirname, 'public')));

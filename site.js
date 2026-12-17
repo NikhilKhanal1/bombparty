@@ -44,7 +44,7 @@ function escapeHtml(value) {
 // (they can reorder a preview card), whitespace collapsed, length capped.
 function cleanText(value, max) {
   const s = String(value == null ? '' : value)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202f\u2066-\u2069\ufeff]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u061c\u2028-\u202f\u2066-\u2069\ufeff]/g, ' ')
     .replace(/\s+/g, ' ').trim();
   const chars = Array.from(s);
   return chars.length > max ? chars.slice(0, max - 1).join('').trimEnd() + '\u2026' : s;
@@ -149,7 +149,7 @@ function headHtml(meta, origin) {
     `<link rel="apple-touch-icon" sizes="180x180" href="${escapeHtml(versioned(SITE.icons.appleTouch))}">`,
     `<meta name="mobile-web-app-capable" content="yes">`,
     `<meta name="apple-mobile-web-app-capable" content="yes">`,
-    `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">`,
+    `<meta name="apple-mobile-web-app-status-bar-style" content="default">`,
     `<meta name="apple-mobile-web-app-title" content="${escapeHtml(SITE.shortName)}">`,
     `<meta name="application-name" content="${name}">`,
   ].join('\n  ');
