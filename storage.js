@@ -133,6 +133,26 @@ const MIGRATIONS = [
     handled_at TIMESTAMPTZ
   )`,
   `CREATE INDEX IF NOT EXISTS idx_reports_open ON reports (handled_at, created_at)`,
+  // Batch 58: admin page. Feedback can be marked handled; profiles can be locked
+  // (no custom name/bio/signature) and carry a last-edited time; every admin
+  // action is logged; AFK-retired games are recorded so vault stats skip them.
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ`,
+  `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false`,
+  `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS profile_updated_at TIMESTAMPTZ`,
+  `CREATE TABLE IF NOT EXISTS admin_log (
+    id BIGSERIAL PRIMARY KEY,
+    admin_id BIGINT NOT NULL,
+    action TEXT NOT NULL,
+    target_user_id BIGINT,
+    detail JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS afk_games (
+    game_id TEXT NOT NULL,
+    identity_key TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (game_id, identity_key)
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -267,7 +287,7 @@ function createPgBackend(url) {
     },
     async getAccount(id) {
       const res = await pool.query(
-        `SELECT id, provider, display_name, avatar_url, avatar_animal, flair_title, bio, signature_word FROM accounts WHERE id = $1`,
+        `SELECT id, provider, display_name, avatar_url, avatar_animal, flair_title, bio, signature_word, locked FROM accounts WHERE id = $1`,
         [id]
       );
       if (!res.rows.length) return null;
@@ -275,7 +295,7 @@ function createPgBackend(url) {
       return {
         id: Number(r.id), provider: r.provider, displayName: r.display_name, avatarUrl: r.avatar_url || null,
         avatarAnimal: r.avatar_animal || null, flairTitle: r.flair_title || null,
-        bio: r.bio || null, signatureWord: r.signature_word || null,
+        bio: r.bio || null, signatureWord: r.signature_word || null, locked: !!r.locked,
       };
     },
     async setDisplayName(id, name) {
@@ -373,6 +393,97 @@ function createPgBackend(url) {
         [reporterKey, targetUserId, reason, note || null]
       );
       return { saved: r.rowCount === 1 };
+    },
+    // ── Batch 58: admin ──
+    async recordAfkGame({ gameId, identityKey }) {
+      if (!gameId || !identityKey) return;
+      await pool.query(`INSERT INTO afk_games (game_id, identity_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [gameId, identityKey]);
+    },
+    async touchProfile(id) {
+      await pool.query(`UPDATE accounts SET profile_updated_at = now() WHERE id = $1`, [id]);
+    },
+    async isLocked(id) {
+      const r = await pool.query(`SELECT locked FROM accounts WHERE id = $1`, [id]);
+      return !!(r.rows[0] && r.rows[0].locked);
+    },
+    async adminOverview() {
+      const q = async (sql, args) => (await pool.query(sql, args)).rows;
+      const [daily, accountsWeekly, totals, topWeek, dailyRuns] = await Promise.all([
+        q(`SELECT (played_at AT TIME ZONE 'UTC')::date AS day,
+                  COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players,
+                  COUNT(*)::int AS words
+           FROM word_events WHERE played_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`),
+        q(`SELECT date_trunc('week', created_at)::date AS week, COUNT(*)::int AS accounts
+           FROM accounts WHERE created_at > now() - interval '12 weeks' GROUP BY 1 ORDER BY 1`),
+        q(`SELECT (SELECT COUNT(*) FROM accounts)::int AS accounts,
+                  (SELECT COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id)) FROM word_events)::int AS identities,
+                  (SELECT COUNT(*) FROM word_events)::int AS words,
+                  (SELECT COUNT(*) FROM daily_runs)::int AS daily_runs,
+                  (SELECT COUNT(*) FROM reports WHERE handled_at IS NULL)::int AS open_reports,
+                  (SELECT COUNT(*) FROM feedback WHERE handled_at IS NULL)::int AS open_feedback`),
+        q(`SELECT COALESCE('u:' || w.user_id::text, 'd:' || w.device_id) AS ik, MAX(a.display_name) AS name,
+                  COUNT(*)::int AS words, SUM(w.points)::int AS points
+           FROM word_events w LEFT JOIN accounts a ON a.id = w.user_id
+           WHERE w.played_at > now() - interval '7 days' GROUP BY 1 ORDER BY points DESC LIMIT 10`),
+        q(`SELECT date_int, COUNT(*)::int AS runs, MAX(score)::int AS best FROM daily_runs
+           GROUP BY 1 ORDER BY 1 DESC LIMIT 30`),
+      ]);
+      const day = d => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d));
+      return {
+        totals: totals[0],
+        daily: daily.map(r => ({ day: day(r.day), players: r.players, words: r.words })),
+        accountsWeekly: accountsWeekly.map(r => ({ week: day(r.week), accounts: r.accounts })),
+        topWeek: topWeek.map(r => ({ name: r.name || (r.ik.startsWith('d:') ? 'Guest' : r.ik), words: r.words, points: r.points })),
+        dailyRuns: dailyRuns.reverse(),
+      };
+    },
+    async adminReports() {
+      return (await pool.query(`
+        SELECT r.id, r.target_user_id, r.reason, r.note, r.created_at, r.reporter_key,
+               a.display_name, a.bio, a.signature_word, a.locked,
+               (SELECT COUNT(*)::int FROM reports r2 WHERE r2.target_user_id = r.target_user_id AND r2.handled_at IS NULL) AS open_for_target
+        FROM reports r LEFT JOIN accounts a ON a.id = r.target_user_id
+        WHERE r.handled_at IS NULL ORDER BY r.created_at DESC LIMIT 200`)).rows;
+    },
+    async adminProfiles() {
+      return (await pool.query(`
+        SELECT id, display_name, bio, signature_word, locked, created_at, profile_updated_at
+        FROM accounts ORDER BY COALESCE(profile_updated_at, created_at) DESC LIMIT 100`)).rows;
+    },
+    async adminFeedback() {
+      return (await pool.query(`
+        SELECT id, device_id, text, created_at FROM feedback WHERE handled_at IS NULL ORDER BY created_at DESC LIMIT 200`)).rows;
+    },
+    async adminLog() {
+      return (await pool.query(`
+        SELECT l.id, l.action, l.target_user_id, l.detail, l.created_at, a.display_name AS target_name
+        FROM admin_log l LEFT JOIN accounts a ON a.id = l.target_user_id
+        ORDER BY l.created_at DESC LIMIT 100`)).rows;
+    },
+    async adminHandle(kind, id) {
+      const table = kind === 'report' ? 'reports' : 'feedback';
+      const r = await pool.query(`UPDATE ${table} SET handled_at = now() WHERE id = $1 AND handled_at IS NULL`, [id]);
+      return r.rowCount === 1;
+    },
+    async adminResetField(userId, field) {
+      const SQL = {
+        displayName: `UPDATE accounts SET display_name = 'Player ' || id::text WHERE id = $1`,
+        bio: `UPDATE accounts SET bio = NULL WHERE id = $1`,
+        signatureWord: `UPDATE accounts SET signature_word = NULL WHERE id = $1`,
+        flairTitle: `UPDATE accounts SET flair_title = NULL WHERE id = $1`,
+        avatarAnimal: `UPDATE accounts SET avatar_animal = NULL WHERE id = $1`,
+      }[field];
+      if (!SQL) throw new Error('bad field');
+      const r = await pool.query(SQL, [userId]);
+      return r.rowCount === 1;
+    },
+    async adminSetLocked(userId, locked) {
+      const r = await pool.query(`UPDATE accounts SET locked = $2 WHERE id = $1 AND locked IS DISTINCT FROM $2`, [userId, !!locked]);
+      return r.rowCount === 1;
+    },
+    async adminLogAction({ adminId, action, targetUserId, detail }) {
+      await pool.query(`INSERT INTO admin_log (admin_id, action, target_user_id, detail) VALUES ($1, $2, $3, $4)`,
+        [adminId, action, targetUserId ?? null, detail ? JSON.stringify(detail) : null]);
     },
     // Batch 57: one-time, idempotent: signature words that are no longer playable.
     async clearSignatureWords(words) {
@@ -495,13 +606,19 @@ function createPgBackend(url) {
 
         // Misses per identity (skill safety component).
         const misses = (await pool.query(`
-          SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) ik, COUNT(*)::int misses FROM turn_misses GROUP BY ik
+          SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) ik, COUNT(*)::int misses FROM turn_misses t
+          WHERE NOT EXISTS (SELECT 1 FROM afk_games a WHERE a.game_id = t.game_id
+                            AND a.identity_key = COALESCE('u:' || t.user_id::text, 'd:' || t.device_id))
+          GROUP BY ik
         `)).rows;
         for (const r of misses) if (M.has(r.ik)) M.get(r.ik).misses = r.misses;
 
         // Batch 48 (3c): distinct rounds appeared in (game_id, round pairs).
         const roundsRows = (await pool.query(`
-          SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) ik, COUNT(DISTINCT (game_id, round))::int rounds FROM word_events GROUP BY ik
+          SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) ik, COUNT(DISTINCT (game_id, round))::int rounds FROM word_events w
+          WHERE NOT EXISTS (SELECT 1 FROM afk_games a WHERE a.game_id = w.game_id
+                            AND a.identity_key = COALESCE('u:' || w.user_id::text, 'd:' || w.device_id))
+          GROUP BY ik
         `)).rows;
         for (const r of roundsRows) if (M.has(r.ik)) M.get(r.ik).roundsAppeared = r.rounds;
 
@@ -511,7 +628,9 @@ function createPgBackend(url) {
         // scale; REVISIT with a windowed/materialized approach past ~100k rows.
         const wordRows = (await pool.query(`
           SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) ik, game_id, word
-          FROM word_events
+          FROM word_events w
+          WHERE NOT EXISTS (SELECT 1 FROM afk_games a WHERE a.game_id = w.game_id
+                            AND a.identity_key = COALESCE('u:' || w.user_id::text, 'd:' || w.device_id))
           ORDER BY COALESCE('u:' || user_id::text, 'd:' || device_id), game_id, played_at, id
         `)).rows;
         let curKey = null, curGame = null, gameWords = [];
@@ -992,6 +1111,18 @@ function createMemoryBackend() {
     async saveFeedback() { /* no database: feedback is dropped */ },
     async saveReport() { return { saved: true }; /* no database: reports are dropped */ },
     async clearSignatureWords() { return 0; },
+    async recordAfkGame() {},
+    async touchProfile() {},
+    async isLocked() { return false; },
+    async adminOverview() { return null; },
+    async adminReports() { return []; },
+    async adminProfiles() { return []; },
+    async adminFeedback() { return []; },
+    async adminLog() { return []; },
+    async adminHandle() { return false; },
+    async adminResetField() { return false; },
+    async adminSetLocked() { return false; },
+    async adminLogAction() {},
     // ── Career (batch 42) ── postgres-only, same posture as accounts.
     async setAvatarUrl() { /* no database: avatars are postgres-only */ },
     async recordWordRejection() { /* no database: rejections are skipped */ },

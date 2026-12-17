@@ -811,6 +811,11 @@ app.patch('/me', async (req, res) => {
   const body = req.body || {};
   const trophyIds = TROPHY_DEFS.map(d => d.id);
   try {
+    // Batch 58: an admin-locked account keeps its picture and title choices but
+    // cannot set custom text (name, bio, signature).
+    if (('displayName' in body || 'bio' in body || 'signatureWord' in body) && await storage.isLocked(uid)) {
+      return res.status(403).json({ error: 'locked' });
+    }
     if ('displayName' in body) {
       const name = String(body.displayName || '').trim();
       if (name.length < 1 || name.length > 24) return res.status(400).json({ error: 'invalid name' });
@@ -850,6 +855,10 @@ app.patch('/me', async (req, res) => {
       } else {
         await storage.setSignatureWord(uid, null);
       }
+    }
+    // Batch 58: only a successful text edit moves the account up the admin Profiles list.
+    if ('displayName' in body || 'bio' in body || 'signatureWord' in body) {
+      storage.touchProfile(uid).catch(err => console.error('touchProfile failed:', err.message));
     }
     const acct = await storage.getAccount(uid);
     if (!acct) return res.status(404).json({ error: 'not found' });
@@ -924,6 +933,60 @@ app.post('/feedback', (req, res) => {
   // Fire-and-forget, same discipline as recordWordEvent.
   storage.saveFeedback({ deviceId, text }).catch(err => console.error('feedback save failed:', err.message));
   res.json({ ok: true });
+});
+
+// ── Admin (batch 58) ─────────────────────────────────────────────────────────
+// One page for running the game: totals and activity, open reports, recent
+// profile edits, feedback, and an action log. Access is a server-side check on
+// the signed-in account id (ADMIN_USER_IDS, default "1"), never a hidden link.
+// Unset means the default (account 1); set to an empty string to turn admin off.
+const ADMIN_USER_IDS = new Set(String(process.env.ADMIN_USER_IDS ?? '1').split(',').map(s => Number(s.trim())).filter(n => Number.isInteger(n) && n > 0));
+function requireAdmin(req, res) {
+  const uid = requireUser(req, res);
+  if (uid == null) return null;
+  if (!ADMIN_USER_IDS.has(uid)) { res.status(403).json({ error: 'forbidden' }); return null; }
+  return uid;
+}
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+const adminRead = (fn) => async (req, res) => {
+  if (requireAdmin(req, res) == null) return;
+  if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+  try { res.json(await fn(req)); } catch (err) { console.error('admin read failed:', err.message); res.status(500).json({ error: 'server error' }); }
+};
+app.get('/admin/api/overview', adminRead(() => storage.adminOverview()));
+app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
+app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
+app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));
+app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
+const ADMIN_FIELDS = ['displayName', 'bio', 'signatureWord', 'flairTitle', 'avatarAnimal'];
+app.post('/admin/api/action', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+  const b = req.body || {};
+  const id = Number(b.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' });
+  try {
+    let ok = false, targetUserId = null, detail = null;
+    if (b.action === 'handle_report' || b.action === 'handle_feedback') {
+      ok = await storage.adminHandle(b.action === 'handle_report' ? 'report' : 'feedback', id);
+      detail = { id };
+    } else if (b.action === 'reset_field') {
+      if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
+      ok = await storage.adminResetField(id, b.field);
+      targetUserId = id; detail = { field: b.field };
+    } else if (b.action === 'lock' || b.action === 'unlock') {
+      ok = await storage.adminSetLocked(id, b.action === 'lock');
+      targetUserId = id;
+    } else {
+      return res.status(400).json({ error: 'bad action' });
+    }
+    if (ok) await storage.adminLogAction({ adminId, action: b.action, targetUserId, detail });
+    res.json({ ok });
+  } catch (err) {
+    console.error('admin action failed:', err.message);
+    res.status(500).json({ error: 'server error' });
+  }
 });
 
 // ── Reports (batch 57) ───────────────────────────────────────────────────────
@@ -1727,8 +1790,14 @@ function onTurnTimeout(code) {
   // elimination below (no parallel path) with reason "away".
   current.afkTimeouts += 1;
   const afkRetire = current.afkTimeouts >= AFK_RETIRE_TIMEOUTS;
+  const livesDropped = afkRetire ? current.lives : Math.min(1, current.lives);
   current.lives = afkRetire ? 0 : Math.max(0, current.lives - 1);
-  current.stats.livesLost += 1;
+  current.stats.livesLost += livesDropped; // batch 58: an AFK retire drops every remaining life
+  if (afkRetire) {
+    // Batch 58 ruling: an AFK-retired game is not a performance. Vault percentiles skip it.
+    const identityKey = current.userId != null ? 'u:' + current.userId : (current.deviceId ? 'd:' + current.deviceId : null);
+    storage.recordAfkGame({ gameId: game.gameId, identityKey }).catch(err => console.error('afk_games insert failed:', err.message));
+  }
   current.stats.currentStreak = 0; // a timeout breaks the valid-word streak
   // Batch 43: the bomb exploded on this player's turn - a miss for the safety meter.
   storage.recordTurnMiss({

@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Bombparty admin</title>
+<style>
+  :root {
+    --bg: #15171b; --surface: #1e2127; --surface-2: #262a31; --border: #353a43;
+    --text: #e9eaee; --muted: #9aa0ab; --accent: #ff9f1c; --good: #8ac926; --bad: #ff4757;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 2; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  nav { display: flex; gap: 4px; flex-wrap: wrap; }
+  nav button { background: none; border: 1px solid transparent; color: var(--muted); padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
+  nav button.on { color: var(--text); border-color: var(--border); background: var(--surface); }
+  nav .count { margin-left: 6px; color: var(--accent); }
+  main { padding: 20px; max-width: 1100px; margin: 0 auto; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .tile .label { color: var(--muted); font-size: 12px; }
+  .tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; }
+  h2 { font-size: 14px; font-weight: 600; margin: 24px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; background: var(--surface-2); }
+  tr:last-child td { border-bottom: none; }
+  .muted { color: var(--muted); }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); }
+  .tag.locked { color: var(--bad); border-color: var(--bad); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .actions button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+  .actions button:hover { border-color: var(--muted); }
+  .actions button.warn { color: var(--bad); }
+  .empty, .gate { padding: 40px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 10px; }
+  a { color: var(--accent); }
+  .wrap { white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 640px) { main { padding: 12px; } table { display: block; overflow-x: auto; } th, td { white-space: nowrap; } td.wrap { white-space: pre-wrap; min-width: 220px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bombparty admin</h1>
+  <nav id="nav"></nav>
+</header>
+<main id="main"><div class="empty">Loading...</div></main>
+<script>
+(() => {
+  const main = document.getElementById('main');
+  const nav = document.getElementById('nav');
+  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['log', 'Log']];
+  let tab = (location.hash || '#overview').slice(1);
+  if (!TABS.some(t => t[0] === tab)) tab = 'overview';
+  let counts = { reports: 0, feedback: 0 };
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = String(text);
+    return e;
+  }
+  const fmtDate = d => d ? new Date(d).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  const num = n => (n == null ? '-' : Number(n).toLocaleString());
+
+  async function api(path, body) {
+    const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    if (r.status === 401) throw Object.assign(new Error('signin'), { gate: 'signin' });
+    if (r.status === 403) throw Object.assign(new Error('forbidden'), { gate: 'forbidden' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  function renderNav() {
+    nav.innerHTML = '';
+    for (const [key, label] of TABS) {
+      const b = el('button', key === tab ? 'on' : '', label);
+      const c = counts[key];
+      if (c) b.appendChild(el('span', 'count', c));
+      b.addEventListener('click', () => { tab = key; location.hash = key; renderNav(); load(); });
+      nav.appendChild(b);
+    }
+  }
+
+  function gate(kind) {
+    main.innerHTML = '';
+    const g = el('div', 'gate');
+    if (kind === 'signin') {
+      g.appendChild(el('div', '', 'Sign in on the main site with the admin account, then come back.'));
+      const a = el('a', '', 'Go to the game'); a.href = '/'; g.appendChild(el('div', '', '')); g.appendChild(a);
+    } else {
+      g.textContent = 'This page is only for the game admin.';
+    }
+    main.appendChild(g);
+  }
+
+  // A small bar chart drawn as SVG. Values only; labels are text nodes.
+  function bars(rows, key, labelKey, title) {
+    const box = el('div', 'chart');
+    box.appendChild(el('div', 'muted', title));
+    if (!rows.length) { box.appendChild(el('div', 'muted', 'No data yet.')); return box; }
+    const W = 760, H = 160, pad = 24, max = Math.max(1, ...rows.map(r => r[key]));
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H + 22}`);
+    const slot = (W - pad) / rows.length, bw = Math.min(slot - 2, 28);
+    rows.forEach((r, i) => {
+      const h = r[key] ? Math.max(2, (r[key] / max) * H) : 0;
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', String(pad + i * slot + (slot - bw) / 2)); rect.setAttribute('y', String(H - h));
+      rect.setAttribute('width', String(Math.max(1, bw))); rect.setAttribute('height', String(h));
+      rect.setAttribute('rx', '2'); rect.setAttribute('fill', 'var(--accent)');
+      const t = document.createElementNS(ns, 'title'); t.textContent = `${r[labelKey]}: ${r[key]}`; rect.appendChild(t);
+      svg.appendChild(rect);
+    });
+    const label = (x, text, anchor) => {
+      const t = document.createElementNS(ns, 'text');
+      t.setAttribute('x', String(x)); t.setAttribute('y', String(H + 16)); t.setAttribute('fill', 'var(--muted)');
+      t.setAttribute('font-size', '11'); t.setAttribute('text-anchor', anchor); t.textContent = text; svg.appendChild(t);
+    };
+    label(pad, rows[0][labelKey], 'start');
+    label(W, rows[rows.length - 1][labelKey], 'end');
+    const top = document.createElementNS(ns, 'text');
+    top.setAttribute('x', '0'); top.setAttribute('y', '10'); top.setAttribute('fill', 'var(--muted)'); top.setAttribute('font-size', '11');
+    top.textContent = String(max); svg.appendChild(top);
+    box.appendChild(svg);
+    return box;
+  }
+
+  // Fill a date series so the chart always spans the full window, zeros included.
+  function fillDays(rows, n) {
+    const by = new Map(rows.map(r => [r.day, r]));
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
+      out.push(by.get(d) || { day: d, players: 0, words: 0 });
+    }
+    return out;
+  }
+  function fillWeeks(rows, n) {
+    const by = new Map(rows.map(r => [r.week, r]));
+    const now = new Date(); const day = (now.getUTCDay() + 6) % 7; // Monday-start weeks, like date_trunc
+    const monday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day);
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const w = new Date(monday - i * 7 * 864e5).toISOString().slice(0, 10);
+      out.push(by.get(w) || { week: w, accounts: 0 });
+    }
+    return out;
+  }
+
+  function table(headers, rows, rowFn) {
+    if (!rows.length) return el('div', 'empty', 'Nothing here.');
+    const t = el('table');
+    const hr = el('tr');
+    headers.forEach(h => hr.appendChild(el('th', '', h)));
+    t.appendChild(hr);
+    rows.forEach(r => t.appendChild(rowFn(r)));
+    return t;
+  }
+  function td(content, cls) {
+    const c = el('td', cls || '');
+    if (content instanceof Node) c.appendChild(content); else if (content != null) c.textContent = String(content);
+    return c;
+  }
+  function btn(label, onClick, cls) {
+    const b = el('button', cls || '', label); b.type = 'button';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try { await onClick(); await load(); } catch (e) { b.disabled = false; alertRow(b, 'Failed'); }
+    });
+    return b;
+  }
+  function alertRow(node, text) { node.textContent = text; }
+  const act = (body) => api('/admin/api/action', body);
+  function profileActions(id, locked) {
+    const a = el('div', 'actions');
+    a.appendChild(btn('Reset name', () => act({ action: 'reset_field', id, field: 'displayName' })));
+    a.appendChild(btn('Clear bio', () => act({ action: 'reset_field', id, field: 'bio' })));
+    a.appendChild(btn('Clear signature', () => act({ action: 'reset_field', id, field: 'signatureWord' })));
+    a.appendChild(locked ? btn('Unlock', () => act({ action: 'unlock', id })) : btn('Lock', () => act({ action: 'lock', id }), 'warn'));
+    return a;
+  }
+  function profileCell(name, id, locked) {
+    const box = el('div');
+    const a = el('a', '', name || '(no name)'); a.href = '/player/' + id; a.target = '_blank'; a.rel = 'noopener';
+    box.appendChild(a);
+    if (locked) { box.appendChild(document.createTextNode(' ')); box.appendChild(el('span', 'tag locked', 'locked')); }
+    return box;
+  }
+
+  async function load() {
+    try {
+      if (tab === 'overview') {
+        const d = await api('/admin/api/overview');
+        counts = { reports: d.totals.open_reports, feedback: d.totals.open_feedback };
+        renderNav();
+        main.innerHTML = '';
+        const tiles = el('div', 'tiles');
+        const today = d.daily.length ? d.daily[d.daily.length - 1] : null;
+        [['Players today (UTC)', today ? today.players : 0], ['Words today', today ? today.words : 0],
+         ['Accounts', d.totals.accounts], ['Players ever', d.totals.identities], ['Words ever', d.totals.words],
+         ['Daily runs ever', d.totals.daily_runs], ['Open reports', d.totals.open_reports], ['Unread feedback', d.totals.open_feedback]]
+          .forEach(([l, v]) => { const t = el('div', 'tile'); t.appendChild(el('div', 'label', l)); t.appendChild(el('div', 'value', num(v))); tiles.appendChild(t); });
+        main.appendChild(tiles);
+        main.appendChild(el('h2', '', 'Last 30 days'));
+        main.appendChild(bars(fillDays(d.daily, 30), 'players', 'day', 'Distinct players per day'));
+        main.appendChild(el('div', '', '')).style.height = '12px';
+        main.appendChild(bars(fillWeeks(d.accountsWeekly, 12), 'accounts', 'week', 'New accounts per week (last 12 weeks)'));
+        main.appendChild(el('h2', '', 'Top players, last 7 days'));
+        main.appendChild(table(['Player', 'Words', 'Points'], d.topWeek, r => {
+          const tr = el('tr'); tr.appendChild(td(r.name)); tr.appendChild(td(num(r.words))); tr.appendChild(td(num(r.points))); return tr;
+        }));
+        main.appendChild(el('h2', '', 'Daily runs'));
+        main.appendChild(bars(d.dailyRuns.map(r => ({ ...r, label: String(r.date_int) })), 'runs', 'label', 'Runs per daily (last 30 dailies)'));
+      } else if (tab === 'reports') {
+        const d = await api('/admin/api/reports');
+        main.innerHTML = '';
+        main.appendChild(table(['Reported', 'Reason', 'Current name and bio', 'When', 'Actions'], d.reports, r => {
+          const tr = el('tr');
+          tr.appendChild(td(profileCell(r.display_name, r.target_user_id, r.locked)));
+          const reason = el('div'); reason.appendChild(el('div', '', r.reason)); if (r.note) reason.appendChild(el('div', 'muted wrap', r.note));
+          if (r.open_for_target > 1) reason.appendChild(el('span', 'tag', r.open_for_target + ' open reports'));
+          tr.appendChild(td(reason));
+          const cur = el('div'); cur.appendChild(el('div', '', r.display_name || '')); if (r.bio) cur.appendChild(el('div', 'muted wrap', r.bio));
+          tr.appendChild(td(cur));
+          tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+          const a = profileActions(r.target_user_id, r.locked);
+          a.appendChild(btn('Dismiss', () => act({ action: 'handle_report', id: r.id })));
+          tr.appendChild(td(a));
+          return tr;
+        }));
+      } else if (tab === 'profiles') {
+        const d = await api('/admin/api/profiles');
+        main.innerHTML = '';
+        main.appendChild(el('div', 'muted', 'Most recently edited or created accounts first.'));
+        main.appendChild(table(['Player', 'Bio', 'Signature', 'Edited', 'Actions'], d.profiles, r => {
+          const tr = el('tr');
+          tr.appendChild(td(profileCell(r.display_name, r.id, r.locked)));
+          tr.appendChild(td(r.bio || '', 'wrap'));
+          tr.appendChild(td(r.signature_word || '', 'muted'));
+          tr.appendChild(td(fmtDate(r.profile_updated_at || r.created_at), 'muted'));
+          tr.appendChild(td(profileActions(r.id, r.locked)));
+          return tr;
+        }));
+      } else if (tab === 'feedback') {
+        const d = await api('/admin/api/feedback');
+        main.innerHTML = '';
+        main.appendChild(table(['Message', 'When', ''], d.feedback, r => {
+          const tr = el('tr');
+          tr.appendChild(td(r.text, 'wrap'));
+          tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+          const a = el('div', 'actions'); a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
+          tr.appendChild(td(a));
+          return tr;
+        }));
+      } else if (tab === 'log') {
+        const d = await api('/admin/api/log');
+        main.innerHTML = '';
+        main.appendChild(table(['Action', 'Player', 'Detail', 'When'], d.log, r => {
+          const tr = el('tr');
+          tr.appendChild(td(r.action.replace(/_/g, ' ')));
+          tr.appendChild(td(r.target_user_id ? profileCell(r.target_name, r.target_user_id, false) : ''));
+          tr.appendChild(td(r.detail ? Object.values(r.detail).join(', ') : '', 'muted'));
+          tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+          return tr;
+        }));
+      }
+    } catch (e) {
+      if (e.gate) gate(e.gate); else { main.innerHTML = ''; main.appendChild(el('div', 'empty', 'Could not load. ' + e.message)); }
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    const next = (location.hash || '#overview').slice(1);
+    if (next !== tab && TABS.some(t => t[0] === next)) { tab = next; renderNav(); load(); }
+  });
+  renderNav();
+  load();
+})();
+</script>
+</body>
+</html>
