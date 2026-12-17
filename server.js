@@ -255,6 +255,14 @@ function utcDateInfo(d = new Date()) {
 
 let dailyCache = null;                 // { int, iso, prompts }
 const dailySessions = new Map();       // sessionId -> session
+// Batch 85: one scoring run per identity per day. Signed-in players are known by
+// account, guests by device id (spoofable, accepted). identity key -> sessionId.
+const dailyByIdentity = new Map();
+const dailySaves = new Set();          // run saves still in flight (the board waits for them)
+function dailyIdentity(userId, deviceId) {
+  if (userId != null) return 'u:' + userId;
+  return deviceId ? 'd:' + deviceId : null; // no identity (an old tab): cannot be held to one run
+}
 
 // (Re)build the day's sequence and reset the day's sessions if the UTC day
 // has rolled over since the cache was built. The leaderboard itself lives
@@ -265,6 +273,7 @@ function ensureDaily() {
   if (!dailyCache || dailyCache.int !== info.int) {
     dailyCache = { int: info.int, iso: info.iso, prompts: generateDailyPrompts(info.int) };
     dailySessions.clear();
+    dailyByIdentity.clear();
     console.log(`Daily sequence generated for ${info.iso}`);
   }
   return dailyCache;
@@ -273,7 +282,15 @@ function ensureDaily() {
 function sweepDailySessions() {
   const cutoff = Date.now() - DAILY_SESSION_TTL_MS;
   for (const [id, s] of dailySessions) {
-    if (s.lastActivity < cutoff) dailySessions.delete(id);
+    if (s.lastActivity >= cutoff) continue;
+    // Batch 85: a run walked away from still counts as that player's run for
+    // the day (its fuse ran out long ago), so it is closed and saved, not dropped.
+    if (!s.finished && dailyCache && s.date === dailyCache.int && dailyIdentity(s.userId, s.deviceId)) {
+      try { endDaily(s, dailyCache, null, 'timeout'); } catch (err) { console.error('daily sweep close failed:', err.message); }
+    }
+    dailySessions.delete(id);
+    const key = dailyIdentity(s.userId, s.deviceId);
+    if (key && dailyByIdentity.get(key) === id) dailyByIdentity.delete(key);
   }
 }
 
@@ -292,11 +309,11 @@ function dailyDayNumber(iso) {
 // 30 tier-colored squares, and the URL. The colors are self-explanatory, so no
 // legend line.
 function dailyShareText(session, daily, req, round) {
-  const host = String(req.get('host') || 'bombparty.app');
+  const host = String((req && req.get('host')) || 'bombparty.app');
   const squares = session.tiles.map(t => DAILY_TIER_SQUARE[t] || '⚪').join('');
   return [
     `Bombparty Daily #${dailyDayNumber(daily.iso)}  ${session.score} pts`,
-    `Reached round ${round}/${DAILY_TOTAL}  best streak ${session.maxStreak}`,
+    `Reached round ${round}/${DAILY_TOTAL}` + (session.maxStreak != null ? `  best streak ${session.maxStreak}` : ''),
     squares || '(no words)',
     `${host}/daily`,
   ].join('\n');
@@ -338,13 +355,15 @@ function endDaily(session, daily, req, reason) {
   // never overwrite each other; a repeat finish for the same session updates
   // in place (matching the old Map.set overwrite). Fire-and-forget: the run
   // is already over, a storage failure must never surface to the player.
-  storage.saveDailyRun({
+  const saving = storage.saveDailyRun({
     sessionId: session.id, dateInt: session.date, deviceId: session.deviceId || null,
     userId: session.userId ?? null,
     id: session.id, name: session.name, score: session.score, round,
     completed: session.completed, bestWord: session.bestWord,
     words: session.words, tiles: session.tiles,
   }).catch(err => console.error('daily run save failed:', err.message));
+  dailySaves.add(saving); // batch 85: a board read right after the finish waits for this
+  saving.finally(() => dailySaves.delete(saving));
   insightsOnFinish(session); // batch 60: count the run in the live insights now
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
@@ -358,31 +377,97 @@ app.get('/daily', (req, res) => {
   sendPage(req, res, site.dailyMeta(ensureDaily().iso)); // batch 82
 });
 
-app.post('/daily/start', (req, res) => {
+// Batch 85: the finished-run answer for a run that is only in storage now (its
+// live session was swept or the server restarted). Rebuilt from the saved words.
+function dailyStoredResult(run, daily, req) {
+  const words = run.words || [];
+  const tiles = run.tiles || words.map(w => w.tier);
+  const seen = new Set(); let alphabetClears = 0;
+  for (const w of words) {
+    for (const ch of String(w.word || '')) if (ch >= 'a' && ch <= 'z') seen.add(ch);
+    if (seen.size >= 26) { alphabetClears += 1; seen.clear(); }
+  }
+  return {
+    gameOver: true, completed: !!run.completed, finalScore: run.score, round: run.round,
+    total: DAILY_TOTAL, answered: words.length, maxStreak: null, bestWord: run.bestWord || null,
+    tiles, words, alphabetClears, killer: null,
+    shareText: dailyShareText({ tiles, score: run.score, maxStreak: null }, daily, req, run.round),
+  };
+}
+// Batch 85: one scoring run per identity per day. An unfinished run of today's
+// is carried on (same round, same burnt fuse); a finished one is answered with
+// its result; only otherwise does a new run begin. Prompts and scoring are untouched.
+app.post('/daily/start', async (req, res) => {
   const daily = ensureDaily();
   sweepDailySessions();
-  let name = String((req.body && req.body.name) || '').trim().slice(0, 20);
+  const body = req.body || {};
+  let name = String(body.name || '').trim().slice(0, 20);
   if (!name) name = 'Anonymous';
   if (!isAllowedIdentityText(name)) name = 'Player'; // batch 57: slurs never reach the board
   // Device identity for the persistence spine; absent on older tabs is fine.
-  const deviceId = String((req.body && req.body.deviceId) || '').trim().slice(0, 64) || null;
+  const deviceId = String(body.deviceId || '').trim().slice(0, 64) || null;
   // Batch 42: write-time identity. Daily is HTTP, so read the session here once.
   const userId = readSession(req)?.uid ?? null;
-  const id = newSessionId();
-  const now = Date.now();
-  dailySessions.set(id, {
-    id, name, deviceId, userId, date: daily.int,
-    promptIndex: 0, score: 0, streak: 0, maxStreak: 0,
-    tiles: [], words: [], bestWord: null, usedWords: new Set(),
-    alphabet: new Set(), alphabetClears: 0,
-    promptStartedAt: now, lastActivity: now,
-    finished: false, completed: false,
-  });
-  res.json({
-    sessionId: id, date: daily.iso, total: DAILY_TOTAL,
-    promptIndex: 0, prompt: daily.prompts[0],
-    score: 0, streak: 0, timerMs: DAILY_TIMER_MS,
-  });
+  const resumeOnly = body.resumeOnly === true;
+  const key = dailyIdentity(userId, deviceId);
+  // The identity's run of today that is still in memory: carry on, or report it finished.
+  const existing = () => {
+    const s = key ? dailySessions.get(dailyByIdentity.get(key)) : null;
+    if (!s || s.date !== daily.int) return null;
+    const now = Date.now();
+    if (!s.finished && now - s.promptStartedAt > DAILY_TIMER_MS + DAILY_GRACE_MS) endDaily(s, daily, req, 'timeout'); // the fuse ran out while away
+    s.lastActivity = now;
+    if (s.finished) return { finished: true, sessionId: s.id, date: daily.iso, result: dailyResult(s, daily, req) };
+    return {
+      resumed: true, sessionId: s.id, date: daily.iso, total: DAILY_TOTAL,
+      promptIndex: s.promptIndex, prompt: daily.prompts[s.promptIndex],
+      score: s.score, streak: s.streak, timerMs: DAILY_TIMER_MS,
+      elapsedMs: Math.max(0, now - s.promptStartedAt),
+      alphabet: [...s.alphabet], words: s.words,
+    };
+  };
+  try {
+    let found = existing();
+    if (found) return res.json(found);
+    if (key) {
+      // Not in memory: a finished run may still be in storage (a restart, or a
+      // session swept after half an hour). A storage failure never blocks play.
+      try {
+        if (dailySaves.size) await Promise.all([...dailySaves]);
+        const run = await storage.getDailyRunFor(daily.int, { userId, deviceId });
+        if (run) return res.json({ finished: true, sessionId: run.id, date: daily.iso, result: dailyStoredResult(run, daily, req) });
+      } catch (err) { console.error('daily run lookup failed:', err.message); }
+      // Batch 85: a locked account plays under its stored name, whatever the page sent.
+      if (userId != null && !resumeOnly) {
+        try {
+          const acct = await storage.getAccount(userId);
+          if (acct && acct.locked && acct.displayName) name = String(acct.displayName).slice(0, 20);
+        } catch (err) { console.error('daily name lookup failed:', err.message); }
+      }
+      found = existing(); // a second request may have started the run while this one waited
+      if (found) return res.json(found);
+    }
+    if (resumeOnly) return res.json({ none: true });
+    const id = newSessionId();
+    const now = Date.now();
+    dailySessions.set(id, {
+      id, name, deviceId, userId, date: daily.int,
+      promptIndex: 0, score: 0, streak: 0, maxStreak: 0,
+      tiles: [], words: [], bestWord: null, usedWords: new Set(),
+      alphabet: new Set(), alphabetClears: 0,
+      promptStartedAt: now, lastActivity: now,
+      finished: false, completed: false,
+    });
+    if (key) dailyByIdentity.set(key, id);
+    res.json({
+      sessionId: id, date: daily.iso, total: DAILY_TOTAL,
+      promptIndex: 0, prompt: daily.prompts[0],
+      score: 0, streak: 0, timerMs: DAILY_TIMER_MS,
+    });
+  } catch (err) {
+    console.error('daily start failed:', err.message);
+    if (!res.headersSent) res.status(503).json({ error: 'daily_unavailable' });
+  }
 });
 
 app.post('/daily/submit', (req, res) => {
@@ -480,9 +565,16 @@ app.post('/daily/submit', (req, res) => {
 app.get('/daily/leaderboard', async (req, res) => {
   const daily = ensureDaily();
   try {
-    // Sorted score desc then round desc by the backend (SQL or memory).
-    const sorted = await storage.getDailyBoard(daily.int);
-    const players = await storage.getDailyPlayCount(daily.int);
+    // Batch 85: a run that finished a moment ago is still being saved; wait for it
+    // so the player always finds their own row.
+    if (dailySaves.size) await Promise.all([...dailySaves]);
+    // Sorted score desc then round desc by the backend (SQL or memory). One row
+    // per identity: their first finished run of the day.
+    const all = await storage.getDailyBoardRuns(daily.int);
+    const first = new Map();
+    for (const r of all) { const cur = first.get(r.ik); if (!cur || r.seq < cur.seq) first.set(r.ik, r); }
+    const sorted = all.filter(r => first.get(r.ik) === r);
+    const players = sorted.length;
     const entries = sorted
       .slice(0, 10)
       .map((e, i) => ({ rank: i + 1, id: e.id, name: e.name, score: e.score, round: e.round, accountId: e.accountId ?? null, avatarUrl: e.avatarUrl || null, avatarAnimal: e.avatarAnimal || null }));
@@ -491,7 +583,9 @@ app.get('/daily/leaderboard', async (req, res) => {
     let me = null;
     const id = String(req.query.id || '');
     if (id) {
-      const idx = sorted.findIndex(e => e.id === id);
+      // A later run of the same identity (from before the one-run rule) answers with the run that counts.
+      const asked = all.find(e => e.id === id);
+      const idx = asked ? sorted.indexOf(first.get(asked.ik)) : -1;
       if (idx !== -1) { const s = sorted[idx]; me = { rank: idx + 1, id: s.id, name: s.name, score: s.score, round: s.round, accountId: s.accountId ?? null, avatarUrl: s.avatarUrl || null, avatarAnimal: s.avatarAnimal || null }; }
     }
     res.json({ date: daily.iso, players, entries, me });

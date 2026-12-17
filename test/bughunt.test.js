@@ -272,3 +272,63 @@ test('rejoin_state carries the words played so far', async () => {
   assert.equal(state.voted, false);
   A.emit('leave_room'); B2.emit('leave_room');
 });
+
+// ── Daily: one scoring run per identity per day ──
+test('daily: a second start carries on the same run, and a finished run cannot be replayed', async () => {
+  const d = dev();
+  assert.deepEqual((await post('/daily/start', { name: 'Dana', deviceId: d, resumeOnly: true })).body, { none: true }, 'nothing to resume starts nothing');
+  const s = await post('/daily/start', { name: 'Dana', deviceId: d });
+  assert.equal(s.body.promptIndex, 0);
+  assert.ok(!s.body.resumed);
+  const w = wordFor(s.body.prompt);
+  const r1 = await post('/daily/submit', { sessionId: s.body.sessionId, promptIndex: 0, word: w });
+  assert.equal(r1.body.valid, true);
+  // A refresh mid-run: same session, same round, same score, the fuse not reset.
+  await sleep(300);
+  const again = await post('/daily/start', { name: 'Someone else', deviceId: d });
+  assert.equal(again.body.resumed, true);
+  assert.equal(again.body.sessionId, s.body.sessionId);
+  assert.equal(again.body.promptIndex, 1);
+  assert.equal(again.body.prompt, r1.body.prompt);
+  assert.equal(again.body.score, r1.body.score);
+  assert.deepEqual(again.body.words.map(x => x.word), [w]);
+  assert.ok(again.body.elapsedMs >= 250 && again.body.elapsedMs < 5000, 'the burnt fuse is reported: ' + again.body.elapsedMs);
+  assert.equal((await post('/daily/start', { deviceId: d, resumeOnly: true })).body.sessionId, s.body.sessionId);
+  // Another device is another player.
+  const other = await post('/daily/start', { name: 'Eli', deviceId: dev() });
+  assert.notEqual(other.body.sessionId, s.body.sessionId);
+  assert.equal(other.body.promptIndex, 0);
+  assert.equal(other.body.prompt, s.body.prompt, 'same prompts for everyone');
+  // Finish, then read the board at once: the run is already there.
+  const end = await post('/daily/submit', { sessionId: s.body.sessionId, promptIndex: 1, timeout: true });
+  assert.equal(end.body.gameOver, true);
+  const board = await json('/daily/leaderboard?id=' + encodeURIComponent(s.body.sessionId));
+  assert.ok(board.body.me, 'own run is on the board right after finishing');
+  assert.equal(board.body.me.score, end.body.finalScore);
+  assert.equal(board.body.me.name, 'Dana', 'the name of the first start is kept');
+  // A new start is refused with the finished result.
+  const replay = await post('/daily/start', { name: 'Dana', deviceId: d });
+  assert.equal(replay.body.finished, true);
+  assert.equal(replay.body.sessionId, s.body.sessionId);
+  assert.equal(replay.body.result.finalScore, end.body.finalScore);
+  assert.deepEqual(replay.body.result.words.map(x => x.word), [w]);
+  assert.ok(!replay.body.prompt, 'no prompt is handed out again');
+  const rows = (await json('/daily/leaderboard')).body.entries.filter(e => e.id === s.body.sessionId);
+  assert.equal(rows.length, 1, 'one row for this identity');
+  assert.ok(!JSON.stringify(board.body).includes(d), 'device ids are not sent');
+});
+
+test('daily: two starts at the same moment make one run', async () => {
+  const d = dev();
+  const [a, b] = await Promise.all([post('/daily/start', { name: 'Twin', deviceId: d }), post('/daily/start', { name: 'Twin', deviceId: d })]);
+  assert.equal(a.body.sessionId, b.body.sessionId);
+});
+
+test('daily and practice: a session the server no longer has answers session_not_found', async () => {
+  const d = await post('/daily/submit', { sessionId: 'gone', promptIndex: 0, word: 'word' });
+  assert.equal(d.status, 404);
+  assert.equal(d.body.error, 'session_not_found');
+  const p = await post('/practice/answer', { sessionId: 'gone', word: 'word' });
+  assert.equal(p.status, 404);
+  assert.equal(p.body.error, 'session_not_found');
+});
