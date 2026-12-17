@@ -153,6 +153,16 @@ const MIGRATIONS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (game_id, identity_key)
   )`,
+  // Batch 62: who signed-in players have shared a finished game with. The seed
+  // for "recently played with" and, later, friends. One row per ordered pair.
+  `CREATE TABLE IF NOT EXISTS played_with (
+    user_id BIGINT NOT NULL,
+    other_id BIGINT NOT NULL,
+    games INTEGER NOT NULL DEFAULT 1,
+    last_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, other_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_played_with_recent ON played_with (user_id, last_at DESC)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -398,6 +408,28 @@ function createPgBackend(url) {
     async recordAfkGame({ gameId, identityKey }) {
       if (!gameId || !identityKey) return;
       await pool.query(`INSERT INTO afk_games (game_id, identity_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [gameId, identityKey]);
+    },
+    // Batch 62: every ordered pair of distinct signed-in seats in one statement.
+    async recordPlayedWith(userIds) {
+      const ids = [...new Set((userIds || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+      if (ids.length < 2) return;
+      await pool.query(
+        `INSERT INTO played_with (user_id, other_id)
+         SELECT a, b FROM unnest($1::bigint[]) a, unnest($1::bigint[]) b WHERE a <> b
+         ON CONFLICT (user_id, other_id) DO UPDATE SET games = played_with.games + 1, last_at = now()`,
+        [ids]
+      );
+    },
+    async getPlayedWith(userId, limit = 20) {
+      const r = await pool.query(
+        `SELECT p.other_id, p.games, p.last_at, a.display_name, a.avatar_url, a.avatar_animal
+         FROM played_with p JOIN accounts a ON a.id = p.other_id
+         WHERE p.user_id = $1 AND NOT a.locked
+         ORDER BY p.last_at DESC LIMIT $2`,
+        [userId, Math.max(1, Math.min(50, limit | 0))]
+      );
+      return r.rows.map(x => ({ id: Number(x.other_id), name: x.display_name, games: x.games,
+        lastAt: x.last_at, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null }));
     },
     async touchProfile(id) {
       await pool.query(`UPDATE accounts SET profile_updated_at = now() WHERE id = $1`, [id]);
@@ -1112,6 +1144,8 @@ function createMemoryBackend() {
     async saveReport() { return { saved: true }; /* no database: reports are dropped */ },
     async clearSignatureWords() { return 0; },
     async recordAfkGame() {},
+    async recordPlayedWith() {},
+    async getPlayedWith() { return []; },
     async touchProfile() {},
     async isLocked() { return false; },
     async adminOverview() { return null; },
