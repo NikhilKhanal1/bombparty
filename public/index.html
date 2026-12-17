@@ -714,6 +714,8 @@
     .bp-dm-head strong { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bp-dm .bp-dm-x { background: none; border: none; box-shadow: none; font-size: 20px; line-height: 1; color: var(--text-muted); cursor: pointer; padding: 0 4px; height: auto; }
     .bp-dm-list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .bp-dm button.bp-dm-older { align-self: center; flex: none; height: auto; padding: 4px 12px; margin-bottom: 4px; border-radius: 999px; border: 1px solid var(--border); background: transparent; box-shadow: none; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+    .bp-dm button.bp-dm-older:hover:not(:disabled) { color: var(--text); }
     .bp-dm-day { align-self: center; font-size: 11px; color: var(--text-muted); padding: 4px 0; }
     .bp-dm-msg { align-self: flex-start; max-width: 85%; padding: 6px 10px; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
     .bp-dm-msg.me { align-self: flex-end; background: var(--primary); color: var(--on-primary); }
@@ -6947,7 +6949,7 @@
           }
         }
       }
-      boot();
+      BP.authReady = boot();
     })();
 
     // ── Career screen v2 (batch 43) ─────────────────────────────────────────
@@ -7033,6 +7035,9 @@
       }
 
       async function load() {
+        // On a direct load of /player/:id, wait for sign-in to resolve so the
+        // profile header knows whether to show Add friend and Block.
+        if (BP.authReady) await BP.authReady.catch(() => {});
         const url = currentPublicId != null
           ? '/career/player/' + currentPublicId
           : '/career/stats?deviceId=' + encodeURIComponent(deviceId() || '');
@@ -7215,13 +7220,29 @@
             const fr$ = el('button', 'cr-friend-btn', 'Add friend'); fr$.type = 'button'; fr$.disabled = true;
             const LABEL = { none: 'Add friend', friends: 'Friends', outgoing: 'Request sent', incoming: 'Accept request' };
             const setState = (st) => { fr$.textContent = LABEL[st] || 'Add friend'; fr$.disabled = !(st === 'none' || st === 'incoming'); };
-            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => setState(d.status)).catch(() => setState('none'));
+            // Batch 70: block / unblock this player.
+            const bl$ = el('button', 'cr-report-btn', 'Block'); bl$.type = 'button';
+            let blocked = false, blArmed = false, blTouched = false, blTimer = null;
+            const paintBlock = () => { clearTimeout(blTimer); bl$.textContent = blocked ? 'Unblock' : 'Block'; fr$.style.display = blocked ? 'none' : ''; blArmed = false; };
+            bl$.addEventListener('blur', () => { if (blArmed) paintBlock(); });
+            bl$.addEventListener('click', async () => {
+              blTouched = true;
+              if (!blocked && !blArmed) { blArmed = true; bl$.textContent = 'Sure?'; blTimer = setTimeout(() => { if (blArmed) paintBlock(); }, 4000); return; }
+              clearTimeout(blTimer);
+              bl$.disabled = true;
+              const ok = BP.blockPost ? await BP.blockPost(acctId, !blocked) : false;
+              bl$.disabled = false;
+              if (ok) { blocked = !blocked; if (!blocked) setState('none'); if (BP.notice) BP.notice(blocked ? 'Blocked. They cannot send you requests or invites.' : 'Unblocked.'); }
+              paintBlock();
+            });
+            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => { if (blTouched) return; blocked = !!d.blocked; setState(d.status); paintBlock(); }).catch(() => setState('none'));
             fr$.addEventListener('click', async () => {
               fr$.disabled = true;
               const res = BP.addFriend ? await BP.addFriend(acctId) : null;
               setState(res === 'accepted' || res === 'already' ? 'friends' : (res === 'sent' || res === 'pending' ? 'outgoing' : 'none'));
             });
             top.appendChild(fr$);
+            top.appendChild(bl$);
           }
           const rep$ = el('button', 'cr-report-btn', 'Report'); rep$.type = 'button';
           rep$.addEventListener('click', () => openReport(acctId));
@@ -8544,6 +8565,16 @@
         return { status: r.status, body: await r.json().catch(() => ({})) };
       } catch (e) { return { status: 0, body: {} }; }
     }
+    async function blockPost(userId, on) {
+      try {
+        const r = await fetch('/me/blocks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, on }) });
+        const d = await r.json().catch(() => ({}));
+        const ok = r.ok && d.ok === true;
+        if (!ok && BP.notice) BP.notice(r.status === 429 ? 'Slow down a little.' : (d.reason === 'full' ? 'Your block list is full. Unblock someone first.' : 'Could not change that. Try again.'));
+        return ok;
+      } catch (e) { if (BP.notice) BP.notice('Could not change that. Try again.'); return false; }
+    }
+    BP.blockPost = blockPost;
     const FRIEND_RESULT = { sent: 'Request sent', accepted: 'You are now friends', already: 'Already friends', pending: 'Request already sent', unavailable: 'Could not add this player', limit: 'Friend limit reached' };
     async function addFriend(userId) {
       const r = await friendPost('request', userId);
@@ -8561,12 +8592,14 @@
         chipAt = now;
         chipCache = fetch('/me/friends').then(r => r.ok ? r.json() : null).then(f => f ? {
           friends: new Set(f.friends.map(p => p.id)), out: new Set(f.outgoing.map(p => p.id)), inc: new Set(f.incoming.map(p => p.id)),
+          blocked: new Set((f.me && f.me.blocked) || []),
         } : null).catch(() => null);
       }
       return chipCache;
     }
     const liveChips = []; // { chip, id } currently on screen, re-synced when friend state changes
     function paintChip(chip, id, sets) {
+      chip.style.display = sets.blocked && sets.blocked.has(id) ? 'none' : '';
       if (sets.friends.has(id)) { chip.textContent = 'Friends'; chip.disabled = true; return; }
       chip.textContent = sets.out.has(id) ? 'Requested' : (sets.inc.has(id) ? 'Accept' : '+ Friend');
       chip.disabled = sets.out.has(id);
@@ -8584,7 +8617,7 @@
       const sets = await friendIdSets();
       if (!sets || !host.isConnected) return;
       const id = Number(accountId);
-      if (sets.friends.has(id)) return; // already friends: nothing to offer
+      if (sets.friends.has(id) || sets.blocked.has(id)) return; // already friends, or someone you blocked
       const chip = mk('button', 'fr-chip'); chip.type = 'button';
       chip.setAttribute('aria-label', 'Friend request: ' + (host.firstChild && host.firstChild.textContent || 'player'));
       paintChip(chip, id, sets);
@@ -8659,18 +8692,60 @@
       box.append(head, list, note, form);
       document.body.appendChild(box);
       let lastDay = '', lastId = 0, loading = true; const held = [];
-      function add(m) {
-        if (loading && m.live) { held.push(m); return; }   // shown after the history lands
-        if (m.id && m.id <= lastId) return;                 // already shown
-        if (m.id) lastId = m.id;
-        const empty = list.querySelector('.bp-dm-empty'); if (empty) empty.remove();
+      const shown = []; // every message on screen, oldest first (batch 71)
+      let older = null; // the "Load earlier messages" button, while there may be more
+      function drawMsg(m) {
         const day = new Date(m.at).toDateString();
         if (day !== lastDay) { lastDay = day; list.appendChild(mk('div', 'bp-dm-day', new Date(m.at).toLocaleDateString([], { month: 'short', day: 'numeric' }))); }
         const row = mk('div', 'bp-dm-msg' + (m.fromId === myId ? ' me' : ''));
         row.appendChild(mk('span', 'bp-dm-text', m.text));
         row.appendChild(mk('span', 'bp-dm-at', dmTime(m.at)));
         list.appendChild(row);
-        list.scrollTop = list.scrollHeight;
+      }
+      function add(m) {
+        if (loading && m.live) { held.push(m); return; }   // shown after the history lands
+        if (m.id && m.id <= lastId) return;                 // already shown
+        if (m.id) lastId = m.id;
+        const empty = list.querySelector('.bp-dm-empty'); if (empty) empty.remove();
+        // Stay put while the reader is scrolled up in history; follow only at the bottom or for my own message.
+        const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+        shown.push(m);
+        drawMsg(m);
+        if (atBottom || m.fromId === myId || !m.live) list.scrollTop = list.scrollHeight;
+      }
+      // Batch 71: earlier history, 50 at a time, keeping your place in the scroll.
+      function offerOlder() {
+        if (older) return;
+        older = mk('button', 'bp-dm-older', 'Load earlier messages'); older.type = 'button';
+        older.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
+        older.addEventListener('click', loadOlder);
+        list.insertBefore(older, list.firstChild);
+      }
+      async function loadOlder() {
+        if (!shown.length || !older || older.disabled) return;
+        older.disabled = true; older.textContent = 'Loading...';
+        let msgs = null, status = 0;
+        try {
+          const r = await fetch('/me/dm/thread?id=' + encodeURIComponent(friend.id) + '&before=' + encodeURIComponent(shown[0].id));
+          status = r.status;
+          if (r.ok) msgs = (await r.json()).messages || [];
+        } catch (e) { /* handled below */ }
+        if (!older || !older.isConnected) return; // the panel was rebuilt or closed meanwhile
+        const hadFocus = document.activeElement === older;
+        if (status === 403) { // no longer friends: there is nothing to retry
+          const gone = mk('div', 'bp-dm-day', 'You can only message friends.');
+          older.replaceWith(gone); older = null; if (hadFocus) input.focus(); return;
+        }
+        if (!msgs) { older.disabled = false; older.textContent = 'Retry loading earlier messages'; return; }
+        const fromBottom = list.scrollHeight - list.scrollTop;
+        const have = new Set(shown.map(m => m.id));
+        shown.unshift(...msgs.filter(m => !have.has(m.id)));
+        list.textContent = ''; lastDay = ''; older = null;
+        shown.forEach(drawMsg);
+        if (msgs.length >= 50) offerOlder();
+        else list.insertBefore(mk('div', 'bp-dm-day', 'Start of your messages'), list.firstChild);
+        list.scrollTop = list.scrollHeight - fromBottom;
+        if (hadFocus) (older || input).focus({ preventScroll: true });
       }
       const close = () => { box.remove(); document.body.classList.remove('dm-open'); if (dmPanel && dmPanel.id === friend.id) dmPanel = null; };
       x.addEventListener('click', close);
@@ -8703,6 +8778,7 @@
           if (!msgs.length && !held.length) list.appendChild(mk('div', 'bp-dm-day bp-dm-empty', 'No messages yet. Say hi.'));
           msgs.forEach(add);
           held.sort((a, b) => a.id - b.id).forEach(m => add({ ...m, live: false }));
+          if (msgs.length >= 50) offerOlder();
         } else list.appendChild(mk('div', 'bp-dm-day', r.status === 403 ? 'You can only message friends.' : 'Could not load messages.'));
       } catch (e) { list.textContent = ''; loading = false; list.appendChild(mk('div', 'bp-dm-day', 'Could not load messages.')); }
       // Take focus only if the player is not in the middle of their word.
@@ -8827,11 +8903,16 @@
           head('Sent requests');
           for (const p of f.outgoing) list.appendChild(friendRow(p, 'Waiting for a reply', [fbtn('Cancel', false, async () => { await friendPost('remove', p.id); render(); })]));
         }
-        const known = new Set([...f.friends, ...f.incoming, ...f.outgoing].map(p => p.id));
+        const blockedList = f.blocked || [];
+        const known = new Set([...f.friends, ...f.incoming, ...f.outgoing, ...blockedList].map(p => p.id));
         const sugg = recent.filter(p => !known.has(p.id)).slice(0, 8);
         if (sugg.length) {
           head('Recently played with');
           for (const p of sugg) list.appendChild(friendRow({ ...p, online: false }, p.games + (p.games === 1 ? ' game' : ' games') + ' · ' + ago(p.lastAt), [fbtn('Add friend', true, async () => { await addFriend(p.id); render(); })]));
+        }
+        if (blockedList.length) { // batch 70
+          head('Blocked');
+          for (const p of blockedList) list.appendChild(friendRow({ ...p, online: false }, 'Blocked', [fbtn('Unblock', false, async () => { await blockPost(p.id, false); render(); })]));
         }
       }
       friendsModal = { render };
