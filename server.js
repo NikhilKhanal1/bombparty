@@ -3216,7 +3216,14 @@ io.on('connection', (socket) => {
   // Batch 63 review: signing out in a tab drops that socket's identity at once,
   // so it stops showing online and stops receiving or sending invites.
   socket.on('signed_out', () => {
-    presenceRemove(socket.data.uid, socket.id);
+    const uid = socket.data.uid;
+    if (uid == null) return;
+    // Signing out ends the session for every tab, so drop them all.
+    for (const sid of [...(onlineUsers.get(uid) || [])]) {
+      const s = io.sockets.sockets.get(sid);
+      if (s) s.data.uid = null;
+      presenceRemove(uid, sid);
+    }
     socket.data.uid = null;
   });
 

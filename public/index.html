@@ -711,7 +711,7 @@
       animation: screenIn 0.15s ease-out; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
     .bp-invite-title { font-size: 14px; color: var(--text); margin-bottom: 10px; line-height: 1.4; overflow-wrap: anywhere; }
     .bp-invite-title strong { font-weight: 600; }
-    .bp-invite .bp-modal-row > button { height: 34px; }
+    .bp-invite .bp-modal-row > button { min-height: 34px; height: auto; }
     .bp-invite-mute { display: block; margin: 10px auto 0; background: none; border: none; color: var(--text-muted); font-size: 12px; cursor: pointer; text-decoration: underline; }
     @media (max-width: 360px) {
       .bp-invite { left: 16px; right: 16px; width: auto; }
@@ -8325,7 +8325,7 @@
       inviteBtn.style.display = (u && currentRoomCode && currentRoomMode !== 'sabotage') ? '' : 'none';
     }
     BP.syncInviteBtn = syncInviteBtn;
-    const INVITE_REASONS = { unavailable: 'Unavailable', busy: 'In a match', offline: 'Offline', repeat: 'Sent', rate: 'Slow down', already_here: 'Here', not_allowed: 'Unavailable', sign_in: 'Sign in', no_room: 'No room', invalid: 'Unavailable', error: 'Try again' };
+    const INVITE_REASONS = { unavailable: 'Unavailable', busy: 'In a match', offline: 'Offline', repeat: 'Wait', rate: 'Slow down', already_here: 'Here', not_allowed: 'Unavailable', sign_in: 'Sign in', no_room: 'No room', invalid: 'Unavailable', error: 'Try again' };
     const inviteButtons = new Map(); // userId -> button, while the modal is open
     socket.on('invite_result', ({ toUserId, ok, reason }) => {
       const b = inviteButtons.get(Number(toUserId));
@@ -8407,7 +8407,7 @@
       let armed = false;
       yes.addEventListener('click', () => {
         // Mid-game, joining gives up your seat: ask once, on the button itself.
-        if (gameInProgress && currentRoomCode && !armed) { armed = true; yes.textContent = 'Leave game and join'; return; }
+        if (gameInProgress && currentRoomCode && !armed) { armed = true; yes.textContent = 'Leave & join'; return; }
         dismiss(); window.location.href = '/' + encodeURIComponent(code);
       });
       row.append(no, yes); c.appendChild(row);
