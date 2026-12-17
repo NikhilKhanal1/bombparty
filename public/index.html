@@ -693,6 +693,42 @@
       color: var(--text); font-size: 13px; cursor: pointer;
     }
     .bp-modal-row > .bp-btn-primary, .bp-modal-row > .bp-btn-secondary { flex: 1; }
+    /* Batch 83: first-game tutorial. Minimal on purpose (art overhaul pending):
+       the card sits in the upper half so a phone keyboard never covers the input. */
+    .tut-backdrop { align-items: flex-start; padding-top: calc(11vh / 0.9); box-sizing: border-box; }
+    .tut-card { width: 420px; max-width: calc(100vw / 0.9 - 24px); text-align: center; }
+    .tut-top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .tut-top .tut-title { margin: 0; }
+    .tut-dots { display: flex; gap: 5px; flex: 1; }
+    .tut-dot { width: 18px; height: 4px; border-radius: 2px; background: var(--border); }
+    .tut-dot.on { background: var(--primary); }
+    .tut-skip { height: 30px; padding: 0 12px; flex: none; }
+    .tut-coach { font-size: 15px; color: var(--text); line-height: 1.4; min-height: 21px; }
+    .tut-prompt { font-family: var(--font-pixel); font-size: 2.2rem; letter-spacing: 8px; text-indent: 8px; text-shadow: 0 0 18px var(--glow); color: var(--text); margin: 16px 0 12px; }
+    .tut-fuse { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: 0 0 8px; }
+    .tut-fuse-fill { height: 100%; width: 100%; background: var(--primary); }
+    .tut-fuse.low .tut-fuse-fill { background: var(--danger); }
+    .tut-lives { font-size: 14px; color: var(--danger); margin-bottom: 10px; }
+    .tut-heart { margin: 0 2px; }
+    .tut-heart.lost { opacity: 0.25; }
+    .tut-lives-label { margin-left: 8px; font-size: 12px; color: var(--text-muted); }
+    .tut-row { display: flex; gap: 8px; }
+    .tut-input { flex: 1; min-width: 0; height: 44px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg, var(--surface)); color: var(--text); font-size: 18px; text-transform: uppercase; }
+    .tut-input::placeholder { text-transform: none; }
+    .tut-input:focus { outline: none; border-color: var(--primary); }
+    .tut-go { height: 44px; padding: 0 16px; flex: none; }
+    .tut-note { font-size: 13px; color: var(--text-muted); line-height: 1.4; min-height: 18px; margin-top: 10px; }
+    .tut-note.bad { color: var(--danger); }
+    .tut-note.good { color: var(--success); }
+    .tut-note.tut-ready { margin-top: 4px; }
+    .tut-note:empty { display: none; }
+    .tut-results { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 0; }
+    .tut-result { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 14px; color: var(--text); }
+    .tut-result-word { font-weight: 700; letter-spacing: 1px; }
+    .tut-result-pts { color: var(--text-muted); font-size: 13px; }
+    .tut-play { width: 100%; height: 44px; margin-top: 14px; font-size: 15px; }
+    .tut-skip:focus-visible, .tut-go:focus-visible, .tut-play:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    .bp-notice.tut-hint { width: max-content; max-width: calc(100vw / 0.9 - 32px); box-sizing: border-box; text-align: center; line-height: 1.4; }
     /* Batch 63: invite recent co-players, and the incoming invite card. */
     .inv-card { width: 380px; max-width: calc(100vw / 0.9 - 32px); }
     .inv-list { max-height: 340px; overflow-y: auto; margin: 10px -4px 14px; }
@@ -6507,6 +6543,7 @@
         tck.innerHTML = dynamicBg ? ICONS.check : '';
       });
       schemePopover.appendChild(tog);
+      if (BP.tutMenuRow) BP.tutMenuRow(schemePopover); // batch 83: How to play
     }
 
     // ── Shared popovers: one audio panel and one scheme panel, opened from
@@ -8512,6 +8549,270 @@
       }
     }
     inviteBtn.addEventListener('click', openInviteModal);
+
+    // ── Batch 83: first-game tutorial ────────────────────────────────────────
+    // A 20 to 30 second guided mini-round for brand new players, offered the
+    // first time they press Quick play / Create / Join / a public room / Daily /
+    // Find match, then they continue into what they pressed. The script is DATA
+    // (TUT_STEPS): restyle or rewrite the beats there. Words are checked by
+    // POST /tutorial/check (real dictionary, fixed prompts); nothing is saved
+    // to careers. State lives in localStorage 'bp-tut':
+    //   pending  new device, tutorial not seen yet (the only state that triggers it)
+    //   done / skipped / hinted / legacy  never trigger again (Settings > How to play replays)
+    const TUT_STEPS = [
+      { kind: 'word', prompt: 'AT', coach: 'Type any word with AT in it, then press Enter.',
+        hint: 'CAT, WATER and GREAT all work.', good: 'Yes. Any real word that contains the letters works.' },
+      { kind: 'word', prompt: 'ING', timerMs: 12000, retryMs: 20000, lives: 3,
+        coach: 'Now beat the fuse. Any word with ING.',
+        hint: 'Answer before the fuse runs out.', good: 'Made it.',
+        timeout: 'Boom. In a real game that costs a life. Try again.' },
+      { kind: 'done', coach: 'Rarer and longer words score more.',
+        ready: 'Lose all your lives and you are out. You are ready.', button: 'Play', replayButton: 'Done' },
+    ];
+    const TUT_KEY = 'bp-tut';
+    const TUT_GATED = '#quickplay-btn, #create-btn, #join-room-btn, #daily-btn, #sabotage-casual-btn, .mp-rooms-col .room-row';
+    function tutState() { try { return localStorage.getItem(TUT_KEY); } catch (e) { return 'off'; } }
+    function tutSetState(v) { try { localStorage.setItem(TUT_KEY, v); } catch (e) { /* storage off: nothing to remember */ } }
+    // First load on this device: anyone with a trace of earlier play is never shown it.
+    if (tutState() == null) {
+      const played = ['bp-name', 'bp-daily-name', 'dailyState', 'bp-daily-history', 'bp-trophies-seen'].some(k => localStorage.getItem(k) != null);
+      tutSetState(played ? 'legacy' : 'pending');
+    }
+    // Account or device history on the server also rules it out (signed in on a fresh browser).
+    const tutHistoryChecked = tutState() !== 'pending' ? Promise.resolve() : fetch('/career/summary?deviceId=' + encodeURIComponent(deviceId() || ''))
+      .then(r => r.json()).then(d => { if (d && d.words > 0 && tutState() === 'pending') tutSetState('legacy'); }).catch(() => {});
+    // Arriving through a room link never gets interrupted: one hint line once seated instead.
+    let tutInviteArrival = tutState() === 'pending' && !!codeFromPath();
+    let tutOpen = null;   // { close } while the tutorial is on screen
+    let tutBypass = false;
+    function tutEvent(event, source, step) {
+      try {
+        fetch('/tutorial/event', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+          body: JSON.stringify({ event, source, step, deviceId: deviceId() }) }).catch(() => {});
+      } catch (e) { /* counting is best effort */ }
+    }
+    BP.tutTyping = () => !!tutOpen;
+    // source: 'first' (auto offer) or 'replay' (Settings). onDone runs after finish or skip.
+    function openTutorial(source, onDone) {
+      if (tutOpen) return;
+      const backdrop = mk('div', 'bp-modal-backdrop tut-backdrop');
+      const card = mk('div', 'bp-modal-card tut-card');
+      card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', 'How to play');
+      backdrop.appendChild(card);
+      const top = mk('div', 'tut-top');
+      const dots = mk('div', 'tut-dots'); dots.setAttribute('aria-hidden', 'true');
+      TUT_STEPS.forEach(() => dots.appendChild(mk('span', 'tut-dot')));
+      const skip = mk('button', 'bp-btn-secondary tut-skip', 'Skip'); skip.type = 'button'; skip.title = 'Skip (Esc)';
+      top.append(mk('div', 'bp-modal-title tut-title', 'How to play'), dots, skip);
+      const coach = mk('div', 'tut-coach'); coach.setAttribute('aria-live', 'polite');
+      const promptEl = mk('div', 'tut-prompt');
+      const fuse = mk('div', 'tut-fuse'); const fuseFill = mk('div', 'tut-fuse-fill'); fuse.appendChild(fuseFill);
+      const lives = mk('div', 'tut-lives');
+      const row = mk('div', 'tut-row');
+      const input = mk('input', 'tut-input'); input.type = 'text'; input.maxLength = 45; input.placeholder = 'Type a word';
+      input.autocomplete = 'off'; input.spellcheck = false; input.setAttribute('autocapitalize', 'off'); input.setAttribute('autocorrect', 'off');
+      input.setAttribute('enterkeyhint', 'go'); input.setAttribute('aria-label', 'Your word');
+      const go = mk('button', 'bp-btn-primary tut-go', 'Enter'); go.type = 'button';
+      row.append(input, go);
+      const note = mk('div', 'tut-note'); note.setAttribute('aria-live', 'polite');
+      const results = mk('div', 'tut-results');
+      const play = mk('button', 'bp-btn-primary tut-play', ''); play.type = 'button';
+      card.append(top, coach, promptEl, fuse, lives, row, note, results, play);
+
+      let stepIdx = -1, busy = false, closed = false;
+      let deadline = 0, remaining = 0, fuseTotal = 0, raf = null, pending = null;
+      const played = []; // { word, tier, points }
+      const step = () => TUT_STEPS[stepIdx];
+      const later = (fn, ms) => { clearTimeout(pending); pending = setTimeout(() => { pending = null; if (!closed) fn(); }, ms); };
+
+      function stopFuse() { if (raf) { cancelAnimationFrame(raf); raf = null; } }
+      function runFuse(ms) {
+        stopFuse();
+        remaining = ms; deadline = performance.now() + ms;
+        const tick = () => {
+          remaining = Math.max(0, deadline - performance.now());
+          fuseFill.style.width = (100 * remaining / fuseTotal) + '%';
+          fuse.classList.toggle('low', remaining < 4000);
+          if (remaining <= 0) { raf = null; onTimeout(); return; }
+          raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+      }
+      function startFuse(ms) {
+        fuseTotal = ms; fuseFill.style.width = '100%'; fuse.classList.remove('low');
+        runFuse(ms);
+      }
+      function renderLives(n, lost) {
+        lives.textContent = '';
+        for (let i = 0; i < n; i++) lives.appendChild(mk('span', 'tut-heart' + (lost && i === n - 1 ? ' lost' : ''), '\u2665'));
+        lives.appendChild(mk('span', 'tut-lives-label', n + ' lives'));
+      }
+      // A miss here is free: show what it would have cost, then a longer fuse.
+      function onTimeout() {
+        const s = step();
+        busy = true; input.disabled = true; go.disabled = true;
+        note.className = 'tut-note bad'; note.textContent = s.timeout;
+        renderLives(s.lives, true);
+        if (typeof Sound !== 'undefined' && Sound.explosion) { try { Sound.explosion(); } catch (e) {} }
+        later(() => {
+          busy = false; input.disabled = false; go.disabled = false; input.value = '';
+          note.className = 'tut-note'; note.textContent = s.hint || '';
+          renderLives(s.lives, false);
+          input.focus();
+          startFuse(s.retryMs || s.timerMs);
+        }, 2400);
+      }
+      function showStep(i) {
+        stepIdx = i;
+        const s = step();
+        [...dots.children].forEach((d, k) => d.classList.toggle('on', k <= i));
+        coach.textContent = s.coach;
+        stopFuse();
+        const word = s.kind === 'word';
+        promptEl.style.display = word ? '' : 'none';
+        row.style.display = word ? '' : 'none';
+        fuse.style.display = word && s.timerMs ? '' : 'none';
+        lives.style.display = word && s.lives ? '' : 'none';
+        results.style.display = word ? 'none' : '';
+        play.style.display = word ? 'none' : '';
+        if (word) {
+          promptEl.textContent = s.prompt;
+          note.className = 'tut-note'; note.textContent = s.hint || '';
+          input.value = ''; input.disabled = false; go.disabled = false; busy = false;
+          input.focus();
+          if (s.lives) renderLives(s.lives, false);
+          if (s.timerMs) { fuseTotal = s.timerMs; fuseFill.style.width = '100%'; fuse.classList.remove('low'); later(() => startFuse(s.timerMs), 1200); }
+        } else {
+          note.className = 'tut-note'; note.textContent = '';
+          results.textContent = '';
+          played.forEach(p => {
+            const r = mk('div', 'tut-result');
+            r.appendChild(mk('span', 'tut-result-word', p.word.toUpperCase()));
+            if (p.tier) r.appendChild(mk('span', 'daily-tier-badge tier-' + String(p.tier).toLowerCase(), p.tier));
+            if (p.points != null) r.appendChild(mk('span', 'tut-result-pts', '+' + p.points + (p.points === 1 ? ' point' : ' points')));
+            results.appendChild(r);
+          });
+          results.appendChild(mk('div', 'tut-note tut-ready', s.ready));
+          play.textContent = source === 'replay' ? (s.replayButton || s.button) : s.button;
+          play.focus();
+        }
+      }
+      async function submit() {
+        const s = step();
+        if (busy || !s || s.kind !== 'word') return;
+        const word = input.value.trim().toLowerCase();
+        if (!word) return;
+        busy = true;
+        const timed = !!raf; stopFuse(); // the fuse waits while the word is checked
+        let resp = null;
+        try {
+          const r = await fetch('/tutorial/check', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ step: stepIdx, word, deviceId: deviceId() }) });
+          if (r.ok) resp = await r.json();
+        } catch (e) { /* offline: fall through */ }
+        if (closed || step() !== s) return;
+        // Could not reach the checker: do not strand a new player, accept anything that fits the prompt.
+        if (!resp) resp = (/^[a-z]{3,45}$/.test(word) && word.includes(s.prompt.toLowerCase())) ? { valid: true, word } : { valid: false, reason: 'Word must contain "' + s.prompt.toLowerCase() + '".' };
+        if (!resp.valid) {
+          busy = false;
+          note.className = 'tut-note bad'; note.textContent = (resp.reason || 'Not a word.') + ' Try another.';
+          if (typeof Sound !== 'undefined' && Sound.invalid) { try { Sound.invalid(); } catch (e) {} }
+          input.select();
+          if (timed) runFuse(remaining);
+          return;
+        }
+        played.push({ word: resp.word || word, tier: resp.tier || null, points: resp.points != null ? resp.points : null });
+        clearTimeout(pending); pending = null;
+        input.disabled = true; go.disabled = true;
+        note.className = 'tut-note good'; note.textContent = s.good || '';
+        if (typeof Sound !== 'undefined' && Sound.valid) { try { Sound.valid(word.length); } catch (e) {} }
+        later(() => showStep(stepIdx + 1), 1000);
+      }
+      function close() {
+        if (closed) return;
+        closed = true; tutOpen = null;
+        stopFuse(); clearTimeout(pending);
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('focusin', onFocus, true);
+        backdrop.remove();
+      }
+      function finish(kind) {
+        const at = stepIdx;
+        close();
+        tutSetState(kind === 'completed' ? 'done' : (tutState() === 'done' ? 'done' : 'skipped'));
+        tutEvent(kind, source, at);
+        if (onDone) onDone();
+      }
+      // Keys stay inside the tutorial: Escape skips, Tab cycles its own controls,
+      // and nothing reaches the game's word box or page shortcuts underneath.
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish('skipped'); return; }
+        if (e.key === 'Tab') {
+          const f = [...card.querySelectorAll('input, button')].filter(x => !x.disabled && x.offsetParent !== null);
+          if (!f.length) return;
+          const at = f.indexOf(document.activeElement);
+          e.preventDefault();
+          f[(at + (e.shiftKey ? f.length - 1 : 1) + f.length) % f.length].focus();
+          return;
+        }
+        e.stopPropagation();
+        if (e.key === 'Enter' && document.activeElement === input) { e.preventDefault(); submit(); }
+      };
+      const onFocus = (e) => {
+        if (card.contains(e.target)) return;
+        const s = step();
+        (s && s.kind === 'word' && !input.disabled ? input : (s && s.kind !== 'word' ? play : skip)).focus();
+      };
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('focusin', onFocus, true);
+      skip.addEventListener('click', () => finish('skipped'));
+      go.addEventListener('click', () => { submit(); input.focus(); });
+      play.addEventListener('click', () => finish('completed'));
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      document.body.appendChild(backdrop);
+      tutOpen = { close };
+      tutEvent('started', source, 0);
+      showStep(0);
+    }
+    BP.tutReplay = () => openTutorial('replay', null);
+    // Settings popover entry (called at the end of buildSchemePopover).
+    BP.tutMenuRow = (pop) => {
+      if (document.body.classList.contains('in-game') || document.body.classList.contains('daily-live') || document.body.classList.contains('practice-live')) return;
+      pop.appendChild(mk('div', 'scheme-div'));
+      const b = mk('button', 'scheme-row tut-menu-row'); b.type = 'button';
+      b.appendChild(mk('span', 'scheme-name', 'How to play'));
+      b.addEventListener('click', () => { pop.hidden = true; BP.tutReplay(); });
+      pop.appendChild(b);
+    };
+    // The offer: runs before the buttons' own handlers and re-presses the same
+    // button afterwards, so every flow continues exactly as if pressed fresh.
+    document.addEventListener('click', (e) => {
+      if (tutBypass || tutOpen || tutState() !== 'pending') return;
+      const t = e.target && e.target.closest ? e.target.closest(TUT_GATED) : null;
+      if (!t) return;
+      // With no name typed these two only ask for a name: let them.
+      if ((t.id === 'quickplay-btn' || t.id === 'create-btn') && !nameInput.value.trim()) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const proceed = () => { tutBypass = true; try { t.click(); } finally { tutBypass = false; } };
+      tutOpen = { close() {} }; // hold further presses while the history check lands
+      Promise.race([tutHistoryChecked, new Promise(r => setTimeout(r, 700))]).then(() => {
+        tutOpen = null;
+        if (currentRoomCode) return; // seated in a room meanwhile: nothing to continue
+        if (tutState() !== 'pending') { proceed(); return; }
+        openTutorial('first', proceed);
+      });
+    }, true);
+    // Pulled into a room while it is open (an invite, a match): the game wins.
+    socket.on('room_joined', () => {
+      if (tutOpen) { tutOpen.close(); if (tutState() === 'pending') tutSetState('hinted'); }
+      if (tutInviteArrival && tutState() === 'pending') {
+        tutSetState('hinted');
+        const n = mk('div', 'bp-notice tut-hint', 'New here? Type a word that contains the letters before the fuse runs out. How to play is in Settings.');
+        document.body.appendChild(n);
+        setTimeout(() => n.remove(), 9000);
+      }
+      tutInviteArrival = false;
+    });
 
     // ── Batch 72: feedback (suggest a word, flag a word, feature idea, bug, anything else) ──
     let fbOpen = null; // { card, hint } while the feedback window is open
