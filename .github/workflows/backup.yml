@@ -1,0 +1,79 @@
+name: Nightly database backup
+
+# Dumps the production database, encrypts it and keeps it as a workflow artifact for 90 days.
+# Needs two repository secrets: BACKUP_DATABASE_URL (the public Postgres connection string)
+# and BACKUP_PASSPHRASE. The repository is public, so the dump is never stored unencrypted.
+# Restore: see docs/backups.md.
+
+on:
+  schedule:
+    - cron: '17 10 * * *' # 10:17 UTC, about 2:17 am Pacific
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - name: Check secrets
+        run: |
+          if [ -z "$BACKUP_DATABASE_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::Add the repository secrets BACKUP_DATABASE_URL and BACKUP_PASSPHRASE (Settings, Secrets and variables, Actions)."
+            exit 1
+          fi
+          if [ "${#BACKUP_PASSPHRASE}" -lt 16 ]; then
+            echo "::error::BACKUP_PASSPHRASE must be at least 16 characters."
+            exit 1
+          fi
+
+      - name: Dump
+        run: |
+          set -euo pipefail
+          umask 077
+          # Use a pg_dump of the server's own major version.
+          MAJOR=$(docker run --rm -e U="$BACKUP_DATABASE_URL" postgres:16-alpine sh -c 'psql "$U" -Atc "SHOW server_version_num"' 2>/dev/null | cut -c1-2)
+          case "$MAJOR" in ''|*[!0-9]*) echo "::error::Could not reach the database or read its version."; exit 1;; esac
+          echo "Server major version: $MAJOR"
+          docker run --rm -e U="$BACKUP_DATABASE_URL" "postgres:${MAJOR}-alpine" \
+            sh -c 'pg_dump "$U" --format=custom --no-owner --no-privileges' > dump.pgc 2> dump.err || { echo "::error::pg_dump failed"; sed -E 's#postgres(ql)?://[^ ]+#[connection string]#g' dump.err | tail -5; exit 1; }
+          SIZE=$(stat -c %s dump.pgc)
+          echo "Dump size: $SIZE bytes"
+          if [ "$SIZE" -lt 100000 ]; then echo "::error::Dump is suspiciously small."; exit 1; fi
+          # The dump must be readable and contain the core tables.
+          docker run --rm -v "$PWD:/w:ro" "postgres:${MAJOR}-alpine" pg_restore --list /w/dump.pgc > toc.txt
+          for t in accounts word_events; do
+            grep -q "TABLE DATA public $t " toc.txt || { echo "::error::Dump is missing table $t."; exit 1; }
+          done
+          echo "Tables in dump: $(grep -c 'TABLE DATA' toc.txt)"
+
+      - name: Encrypt
+        run: |
+          set -euo pipefail
+          umask 077
+          STAMP=$(date -u +%Y-%m-%d)
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --s2k-count 65011712 \
+            --output "bombparty-$STAMP.pgc.gpg" dump.pgc
+          # Prove the file decrypts to the same bytes before trusting it.
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 --decrypt "bombparty-$STAMP.pgc.gpg" | cmp - dump.pgc
+          rm -f dump.pgc dump.err toc.txt
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+
+      - name: Store
+        uses: actions/upload-artifact@v4
+        with:
+          name: bombparty-db-${{ env.STAMP }}-${{ github.run_id }}
+          path: bombparty-${{ env.STAMP }}.pgc.gpg
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
