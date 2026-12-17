@@ -1131,6 +1131,7 @@ app.post('/me/blocks', async (req, res) => {
     // ONLY when a friendship or my own request to them ended (the same thing an
     // unfriend or a cancel does), and nothing otherwise, so a block is not a signal.
     friendsNudge(uid);
+    reloadBlocksFor(uid); // batch 84: room chat follows the block list at once
     if (r === 'ended') friendsNudge(other);
     if (r === 'full') return res.json({ ok: false, reason: 'full' });
     res.json({ ok: req.body.on ? !!r : true });
@@ -1184,7 +1185,7 @@ app.post('/me/friends/:action', async (req, res) => {
       const ok = await storage.friendRemove(uid, other);
       if (ok) {
         // Old unread messages should not come back as a badge if they re-friend.
-        storage.dmMarkRead(uid, other).catch(() => {}); storage.dmMarkRead(other, uid).catch(() => {});
+        storage.dmMarkRead(uid, other, true).catch(() => {}); storage.dmMarkRead(other, uid, true).catch(() => {});
         friendsNudge(uid); friendsNudge(other);
       }
       return res.json({ ok });
@@ -1202,6 +1203,63 @@ const dmRate = new Map(); // uid -> [at]
 function dmReadNudge(uid, other) {
   for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_read', { userId: other }); }
 }
+// Batch 84: mark the thread read, sync my own tabs, and tell the sender their
+// messages were seen. The sender hears nothing when the reader appears offline
+// (storage never stamps seen_at then) or when the two are no longer friends.
+async function dmMarkReadAndTell(uid, other, knownFriends) {
+  // Not friends (any more): the unread count still clears, but nothing is stamped as seen.
+  const friends = knownFriends || await storage.areFriends(uid, other);
+  const upTo = await storage.dmMarkRead(uid, other, !friends);
+  dmReadNudge(uid, other);
+  if (upTo == null || !friends || !onlineUsers.has(other)) return;
+  for (const sid of onlineUsers.get(other) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_seen', { userId: uid, upTo }); }
+}
+// Batch 84: typing hints. At most one relayed per account every DM_TYPING_MIN_MS.
+const DM_TYPING_MIN_MS = 2000;
+const dmTypingAt = new Map(); // uid -> last relayed at
+// Batch 84: room chat keeps its last few messages in memory (on the room, so
+// they die with it) and replays the recent ones to whoever joins or reconnects.
+const CHAT_HISTORY_MAX = 50, CHAT_HISTORY_MS = 30 * 60 * 1000;
+// A signed-in socket carries the ids its account has blocked, so room chat from
+// those players is never sent to it.
+async function loadSocketBlocks(socket) {
+  const uid = socket.data.uid;
+  if (uid == null) { socket.data.blocked = null; return; }
+  try { const ids = await storage.getBlockIds(uid); if (socket.data.uid === uid) socket.data.blocked = new Set(ids); }
+  catch (err) { /* chat still works; the client filters too */ }
+}
+function reloadBlocksFor(uid) {
+  for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) loadSocketBlocks(s); }
+}
+const chatHidden = (socket, msg) => !!(msg.uid != null && socket.data.blocked && socket.data.blocked.has(msg.uid));
+// Who a joiner is for the purposes of "when did you first enter this room":
+// the account when signed in, else the device. Server side only, never sent.
+const chatJoinKeys = (uid, devId) => [uid != null ? 'u:' + uid : null, devId ? 'd:' + devId : null].filter(Boolean);
+function noteFirstJoin(room, uid, devId) {
+  if (!room.firstJoin) room.firstJoin = new Map();
+  const now = Date.now();
+  for (const k of chatJoinKeys(uid, devId)) if (!room.firstJoin.has(k) && room.firstJoin.size < 1000) room.firstJoin.set(k, now);
+}
+// Public rooms replay the recent lines to anyone. A private room only replays
+// what was said since this player first entered it, so a refresh keeps the
+// conversation but someone arriving later (or guessing the code) never sees the past.
+function sendChatHistory(socket, room, devId) {
+  let cutoff = Date.now() - CHAT_HISTORY_MS;
+  if (!room.isPublic) {
+    let first = Infinity;
+    for (const k of chatJoinKeys(socket.data.uid, devId)) { const t = room.firstJoin && room.firstJoin.get(k); if (t != null && t < first) first = t; }
+    cutoff = Math.max(cutoff, first);
+  }
+  const here = new Set(room.players.map(p => p.userId).filter(id => id != null));
+  const messages = (room.chatLog || []).filter(m => m.at >= cutoff && !chatHidden(socket, m))
+    .map(m => (m.uid != null && !here.has(m.uid)) ? { ...m, uid: null } : m); // no account id for someone who has left
+  socket.emit('chat_history', { messages });
+}
+// Batch 84: wrong room codes are limited per socket to slow code guessing.
+const JOIN_FAIL_MAX = 10, JOIN_FAIL_WINDOW_MS = 60 * 1000;
+// Batch 84: the inbox list is limited per account.
+const DM_LIST_MAX = 30, DM_LIST_WINDOW_MS = 60 * 1000;
+const dmListLog = new Map(); // uid -> [at]
 // Messages older than this are deleted (checked at boot and daily).
 const DM_RETENTION_DAYS = 180;
 function dmPrune() { storage.dmPrune(DM_RETENTION_DAYS).catch(err => console.error('dm prune failed:', err.message)); }
@@ -1230,7 +1288,7 @@ app.get('/me/dm/thread', async (req, res) => {
     if (!(await storage.areFriends(uid, other))) return res.status(403).json({ error: 'not_friends' });
     const messages = await storage.dmThread(uid, other, before, 50);
     // Only opening the thread marks it read; paging back through history never does.
-    if (before == null) { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); }
+    if (before == null) await dmMarkReadAndTell(uid, other, true);
     res.json({ messages });
   } catch (err) { console.error('GET /me/dm/thread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
@@ -1238,8 +1296,21 @@ app.post('/me/dm/read', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   const other = cleanId(req.body && req.body.userId);
   if (other == null) return res.status(400).json({ error: 'invalid' });
-  try { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); res.json({ ok: true }); }
+  try { await dmMarkReadAndTell(uid, other, false); res.json({ ok: true }); }
   catch (err) { console.error('POST /me/dm/read failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+// Batch 84: the inbox. Every accepted friend, newest conversation first, with a
+// short preview of the last message, my unread count and the usual presence.
+app.get('/me/dm/conversations', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const now = Date.now();
+  const log = (dmListLog.get(uid) || []).filter(t => now - t < DM_LIST_WINDOW_MS);
+  if (log.length >= DM_LIST_MAX) { dmListLog.set(uid, log); return res.status(429).json({ error: 'rate' }); }
+  log.push(now); dmListLog.set(uid, log);
+  try {
+    const list = await storage.dmConversations(uid);
+    res.json({ conversations: list.map(c => friendView(c)) });
+  } catch (err) { console.error('GET /me/dm/conversations failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 
 // Batch 62: the signed-in player's recent co-players (groundwork for friends).
@@ -1939,6 +2010,8 @@ setInterval(() => { // drop stale invite bookkeeping so the maps never grow with
   const now = Date.now();
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
   for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
+  for (const [k, at] of dmTypingAt) if (now - at > 60000) dmTypingAt.delete(k); // batch 84
+  for (const [k, v] of dmListLog) { const f = v.filter(t => now - t < DM_LIST_WINDOW_MS); if (f.length) dmListLog.set(k, f); else dmListLog.delete(k); }
   for (const [k, t] of friendNudgeAt) if (now - t > FRIEND_NUDGE_COOLDOWN_MS) friendNudgeAt.delete(k);
   for (const [k, v] of offlineToggleLog) { const f = v.filter(t => now - t < 60000); if (f.length) offlineToggleLog.set(k, f); else offlineToggleLog.delete(k); }
   for (const [k, v] of blockLog) { const f = v.filter(t => now - t < 60000); if (f.length) blockLog.set(k, f); else blockLog.delete(k); }
@@ -2333,9 +2406,12 @@ function rebindSeat(code, seat, socket) {
   socket.data.roomCode = code;
   socket.data.name = seat.name;
   socket.emit('room_joined', { code, socketId: newId, mode: room.settings.mode });
+  for (const m of room.chatLog || []) if (m.playerId === oldId) m.playerId = newId; // batch 84: my old lines stay mine
   io.to(code).emit('seat_rebound', { oldId, newId, name: seat.name });
   socket.emit('rejoin_state', buildRejoinState(game, seat));
   broadcastRoom(code);
+  noteFirstJoin(room, socket.data.uid, seat.deviceId);
+  sendChatHistory(socket, room, seat.deviceId); // batch 84: after the roster, so the client knows its own name
   if (game.mode === 'sabotage') broadcastSabotageOnline();
   console.log(`${seat.name} reconnected to room ${code} (rebind)`);
 }
@@ -3242,6 +3318,7 @@ io.on('connection', (socket) => {
   socket.data.uid = readSessionFromCookieHeader(socket.handshake.headers.cookie || '')?.uid ?? null;
   if (socket.data.uid != null) socket.data.uid = Number(socket.data.uid);
   presenceAdd(socket.data.uid, socket.id); // batch 63
+  loadSocketBlocks(socket); // batch 84
   socket.emit('sabotage_online', { count: sabotageOnlineCount() }); // correct landing card at once
 
   // Clients on the landing page subscribe to the public lobby feed.
@@ -3297,6 +3374,21 @@ io.on('connection', (socket) => {
     if (!isAllowedIdentityText(n)) { socket.emit('join_error', 'Pick a different name.'); return null; }
     return n;
   }
+  // Batch 84: a socket that enters a room while still seated in another one
+  // leaves the old room first (the same thing 'leave_room' does), so it never
+  // counts as a player in two rooms.
+  function leaveCurrentRoom() {
+    const code = socket.data.roomCode;
+    if (code && rooms[code] && rooms[code].players.some(p => p.id === socket.id)) {
+      // Walking out of a duel's ready window cancels the match for the other player (same as a disconnect).
+      if (rooms[code].pendingMatch) { socket.leave(code); sabotageAbortMatch(code, 'opponent_left', socket.id); socket.data.roomCode = null; return; }
+      socket.leave(code);
+      const stillExists = removePlayerFromRoom(code, socket.id);
+      if (stillExists) { broadcastRoom(code); qpSync(code); }
+      broadcastLobby();
+    }
+    socket.data.roomCode = null;
+  }
   // Batch 59: the body of create_room, reused by Quick Play.
   function enterNewRoom(name, devId, gameMode, isPublic, quickplay) {
     if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // queuing and entering a room are mutually exclusive
@@ -3315,6 +3407,7 @@ io.on('connection', (socket) => {
     socket.data.name = name;
     rooms[code].players.push({ id: socket.id, name, inGame: false, deviceId: devId, userId: socket.data.uid ?? null });
     socket.emit('room_joined', { code, socketId: socket.id, mode: gameMode, quickplay: !!quickplay });
+    noteFirstJoin(rooms[code], socket.data.uid, devId); // batch 84
     broadcastRoom(code);
     broadcastLobby();
     console.log(`Room ${code} created by ${name} (${rooms[code].isPublic ? 'public' : 'private'}${quickplay ? ', quick play' : ''})`);
@@ -3352,6 +3445,8 @@ io.on('connection', (socket) => {
     socket.emit('room_joined', { code: upper, socketId: socket.id, mode: room.settings.mode, quickplay: !!room.quickplay });
     touch(upper);
     broadcastRoom(upper);
+    noteFirstJoin(room, socket.data.uid, devId);
+    sendChatHistory(socket, room, devId); // batch 84: after the roster, so the client knows its own name
     broadcastLobby();
     console.log(`${name} joined room ${upper}`);
   }
@@ -3361,6 +3456,7 @@ io.on('connection', (socket) => {
     if (!name) return;
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
     const gameMode = ROOM_MODES.includes(mode) ? mode : 'classic'; // rooms are classic/scramble only; sabotage is matchmade
+    leaveCurrentRoom(); // batch 84
     enterNewRoom(name, devId, gameMode, isPublic, false);
   });
 
@@ -3369,11 +3465,32 @@ io.on('connection', (socket) => {
     name = cleanRoomName(name);
     if (!name) return;
     const upper = String(code).trim().toUpperCase();
+    // Batch 84: after too many wrong codes, this socket waits a minute.
+    const now = Date.now();
+    if (socket.data.joinBlockedUntil && now < socket.data.joinBlockedUntil) {
+      socket.emit('join_error', 'Too many wrong codes. Wait a minute and try again.');
+      return;
+    }
     if (!rooms[upper]) {
+      const fails = (socket.data.joinFails || []).filter(t => now - t < JOIN_FAIL_WINDOW_MS);
+      fails.push(now); socket.data.joinFails = fails;
+      if (fails.length >= JOIN_FAIL_MAX) { socket.data.joinBlockedUntil = now + JOIN_FAIL_WINDOW_MS; socket.data.joinFails = []; }
       socket.emit('join_error', 'Room not found. Check the code and try again.');
       return;
     }
+    // Batch 84: already seated in this very room (a repeated join): nothing to do.
+    if (socket.data.roomCode === upper && rooms[upper].players.some(p => p.id === socket.id)) return;
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
+    // A join that would be refused as full must not cost the player the seat they
+    // already have somewhere else (a held seat of theirs in the target still rebinds).
+    if (socket.data.roomCode && socket.data.roomCode !== upper) {
+      const target = rooms[upper];
+      const held = target.game && target.game.started && target.game.players.some(p => p.disconnectedAt &&
+        ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
+      if (!held && target.quickplay && target.players.length >= QP_MAX_PLAYERS) { socket.emit('join_error', 'This room is full.'); return; }
+      if (!held && target.settings.mode === 'sabotage' && target.players.length >= 2) { socket.emit('join_error', 'This match is full.'); return; }
+    }
+    leaveCurrentRoom(); // batch 84
     enterExistingRoom(upper, name, devId);
   });
 
@@ -3381,7 +3498,10 @@ io.on('connection', (socket) => {
   socket.on('quick_play', ({ name, deviceId, mode } = {}) => {
     name = cleanRoomName(name);
     if (!name) return;
-    if (socket.data.roomCode && rooms[socket.data.roomCode]) return; // already in a room
+    // Already in a Quick Play room (a double click): stay. In any other room: leave it first (batch 84).
+    if (socket.data.roomCode && rooms[socket.data.roomCode] && rooms[socket.data.roomCode].quickplay
+      && rooms[socket.data.roomCode].players.some(p => p.id === socket.id)) return;
+    leaveCurrentRoom();
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
     const gameMode = ROOM_MODES.includes(mode) ? mode : 'classic';
     const target = qpPick(gameMode);
@@ -3700,7 +3820,7 @@ io.on('connection', (socket) => {
     // Signing out ends the session for every tab, so drop them all.
     for (const sid of [...(onlineUsers.get(uid) || [])]) {
       const s = io.sockets.sockets.get(sid);
-      if (s) s.data.uid = null;
+      if (s) { s.data.uid = null; s.data.blocked = null; }
       presenceRemove(uid, sid);
     }
     socket.data.uid = null;
@@ -3744,20 +3864,56 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('chat_message', (payload) => {
+  // Batch 84: a friend is typing a direct message. Nothing is stored; the hint
+  // is dropped unless the two are friends and the typist is not appearing offline.
+  socket.on('dm_typing', async (payload) => {
+    try {
+      const from = socket.data.uid;
+      const to = cleanId(payload && payload.toUserId);
+      if (from == null || to == null || to === from) return;
+      const now = Date.now();
+      if (now - (dmTypingAt.get(from) || 0) < DM_TYPING_MIN_MS) return;
+      dmTypingAt.set(from, now); // reserved before any await
+      if (!onlineUsers.has(to)) return;
+      if (!(await storage.dmTypingAllowed(from, to))) return;
+      if (socket.data.uid !== from) return; // signed out during the await
+      for (const sid of onlineUsers.get(to) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_typing', { fromId: from }); }
+    } catch (err) { /* a typing hint is a nicety */ }
+  });
+
+  // Batch 84: the optional ack tells the sender when a message was refused, so
+  // the client can say so and give the text back instead of losing it.
+  socket.on('chat_message', (payload, ack) => {
+    const done = (r) => { if (typeof ack === 'function') ack(r); };
     const code = socket.data.roomCode;
     const name = socket.data.name;
     const raw = payload && payload.text;
-    if (!code || !name || typeof raw !== 'string') return;
-    const text = raw.trim().slice(0, CHAT_MAX_CHARS);
-    if (!text) return;
+    const room = code && rooms[code];
+    if (!room || !name) return done({ ok: false, reason: 'no_room' });
+    if (typeof raw !== 'string') return done({ ok: false, reason: 'invalid' });
+    let text = raw.replace(/\u0000/g, '').trim().slice(0, CHAT_MAX_CHARS);
+    if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1); // never split an emoji
+    if (!text) return done({ ok: false, reason: 'invalid' });
     const now = Date.now();
     const recent = (socket.data.chatTimes || []).filter(t => now - t < CHAT_RATE_WINDOW_MS);
-    if (recent.length >= CHAT_RATE_MAX) { socket.data.chatTimes = recent; return; }
+    if (recent.length >= CHAT_RATE_MAX) {
+      socket.data.chatTimes = recent;
+      return done({ ok: false, reason: 'rate', retryMs: Math.max(500, CHAT_RATE_WINDOW_MS - (now - recent[0])) });
+    }
     recent.push(now);
     socket.data.chatTimes = recent;
     touch(code);
-    io.to(code).emit('chat_message', { name, text, playerId: socket.id });
+    if (!room.chatLog) room.chatLog = [];
+    room.chatSeq = (room.chatSeq || 0) + 1;
+    const msg = { id: room.chatSeq, name, text, playerId: socket.id, uid: socket.data.uid ?? null, at: now };
+    room.chatLog.push(msg);
+    if (room.chatLog.length > CHAT_HISTORY_MAX) room.chatLog.shift();
+    // Sent socket by socket so a player you blocked never reaches your chat.
+    for (const sid of io.sockets.adapter.rooms.get(code) || []) {
+      const s = io.sockets.sockets.get(sid);
+      if (s && !chatHidden(s, msg)) s.emit('chat_message', msg);
+    }
+    done({ ok: true });
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,
@@ -3782,7 +3938,10 @@ io.on('connection', (socket) => {
   // keep the socket connected (it returns to the landing page and the lobby feed).
   socket.on('leave_room', () => {
     const code = socket.data.roomCode;
-    if (code && rooms[code]) {
+    if (code && rooms[code] && rooms[code].pendingMatch && rooms[code].players.some(p => p.id === socket.id)) {
+      // Leaving during a duel's ready window cancels the match, so the other player cannot start alone.
+      socket.leave(code); sabotageAbortMatch(code, 'opponent_left', socket.id);
+    } else if (code && rooms[code]) {
       socket.leave(code);
       const stillExists = removePlayerFromRoom(code, socket.id);
       if (stillExists) { broadcastRoom(code); qpSync(code); }
@@ -3842,8 +4001,11 @@ setInterval(() => {
       // (a) drop real zombies: seats whose socket is no longer connected. A
       // seat inside its reconnect-grace window (disconnectedAt set) is NOT a
       // zombie - it is the feature - and its own graceTimer handles expiry.
+      // Batch 84: that protection only lasts while the game is running. Once it
+      // is over, a held seat with no socket is a ghost like any other.
+      const live = !!(rooms[code].game && rooms[code].game.started);
       const zombieIds = rooms[code].players
-        .filter(p => !io.sockets.sockets.has(p.id) && !p.disconnectedAt)
+        .filter(p => !io.sockets.sockets.has(p.id) && (!p.disconnectedAt || !live))
         .map(p => p.id);
       for (const id of zombieIds) {
         if (!rooms[code]) break; // a removal may have deleted the room
