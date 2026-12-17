@@ -3828,8 +3828,12 @@ io.on('connection', (socket) => {
         if (!full) return; // not full: it joined as a watcher and the disconnect handler hands it the seat
         const r = rooms[upper];
         const stillThere = r && r.game === game && game.players.includes(liveSeat);
-        if (dead && stillThere && liveSeat.disconnectedAt && socket.connected && !socket.data.roomCode) rebindSeat(upper, liveSeat, socket);
-        else if (socket.connected && !socket.data.roomCode) socket.emit('join_error', room.settings.mode === 'sabotage' ? 'This match is full.' : 'This room is full.');
+        if (dead && stillThere && liveSeat.disconnectedAt && socket.connected && !socket.data.roomCode) {
+          if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // it may have queued for a duel while waiting
+          rebindSeat(upper, liveSeat, socket);
+        } else if (socket.connected && !socket.data.roomCode) {
+          socket.emit('join_error', !stillThere ? 'That game has ended.' : room.settings.mode === 'sabotage' ? 'This match is full.' : 'This room is full.');
+        }
       });
       if (probing && full) return; // answered when the check comes back
     }
