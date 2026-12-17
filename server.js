@@ -19,7 +19,7 @@ app.use(express.json({ limit: '8kb' }));
 // Batch 57: words removed from the dictionary (data/removals.txt) stop validating,
 // but past plays still sit in word_events. Every read route that shows words from
 // history is scrubbed here, at the boundary, so no single query can forget it.
-const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard'];
+const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard', '/daily/insights'];
 app.use((req, res, next) => {
   const lp = req.path.toLowerCase(); // Express routes ignore case, so this must too
   if (req.method !== 'GET' || !SCRUBBED_PREFIXES.some(p => lp === p || lp.startsWith(p + '/'))) return next();
@@ -246,6 +246,7 @@ function endDaily(session, daily, req, reason) {
     completed: session.completed, bestWord: session.bestWord,
     words: session.words, tiles: session.tiles,
   }).catch(err => console.error('daily run save failed:', err.message));
+  insightsOnFinish(session); // batch 60: count the run in the live insights now
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
   for (const t of session.tiles) tc[t] = (tc[t] || 0) + 1;
@@ -395,6 +396,114 @@ app.get('/daily/leaderboard', async (req, res) => {
   } catch (err) {
     console.error('daily leaderboard read failed:', err.message);
     res.status(503).json({ error: 'leaderboard_unavailable' });
+  }
+});
+
+// ── Daily insights (batch 60) ────────────────────────────────────────────────
+// What everyone did today: every score (for the curve and "better than N%"),
+// and per prompt, how many runs answered it and what they typed. Built from
+// today's runs, cached for 60s; `mine` (with ?id=<sessionId>) adds, for each of
+// that run's words, how many runs played the same word on the same prompt.
+const INSIGHTS_TTL_MS = 60 * 1000;
+const INSIGHTS_BINS = 24;
+let insightsCache = null;    // { dateInt, at, scores (asc), counts[i]: Map word->{count,tier}, answered[], ids:Set }
+let insightsBuilding = null; // one shared rebuild at a time
+// A run's words are in prompt order: words[j] answered prompts[j] (the push and
+// promptIndex++ happen together), so the position is the round index.
+function insightsAddRun(cache, daily, run) {
+  if (!run || cache.ids.has(run.id)) return;
+  cache.ids.add(run.id);
+  if (Number.isFinite(run.score)) {
+    const sc = cache.scores; let lo = 0, hi = sc.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (sc[m] < run.score) lo = m + 1; else hi = m; }
+    sc.splice(lo, 0, run.score);
+  }
+  (run.words || []).forEach((w, j) => {
+    if (!w || !w.word || j >= daily.prompts.length) return;
+    if (w.prompt && String(w.prompt).toLowerCase() !== String(daily.prompts[j]).toLowerCase()) return;
+    const word = String(w.word).toLowerCase();
+    if (removedWords.has(word)) return;
+    const e = cache.counts[j].get(word) || { count: 0, tier: w.tier };
+    e.count += 1;
+    cache.counts[j].set(word, e);
+    cache.answered[j] += 1;
+  });
+}
+async function dailyInsightsData(daily) {
+  const c = insightsCache;
+  if (c && c.dateInt === daily.int && Date.now() - c.at < INSIGHTS_TTL_MS) return c;
+  if (!insightsBuilding || insightsBuilding.dateInt !== daily.int) {
+    const p = (async () => {
+      const runs = await storage.getDailyBoard(daily.int);
+      const fresh = { dateInt: daily.int, at: Date.now(), scores: [],
+        counts: daily.prompts.map(() => new Map()), answered: daily.prompts.map(() => 0), ids: new Set() };
+      for (const run of runs) insightsAddRun(fresh, daily, run);
+      // Runs that finished while this rebuild was reading must not drop out.
+      const prev = insightsCache;
+      if (prev && prev.dateInt === daily.int) {
+        for (const s of dailySessions.values()) {
+          if (s.finished && s.date === daily.int && prev.ids.has(s.id)) insightsAddRun(fresh, daily, s);
+        }
+      }
+      if (!insightsCache || insightsCache.dateInt <= daily.int) insightsCache = fresh;
+      return fresh;
+    })().finally(() => { if (insightsBuilding === p) insightsBuilding = null; });
+    p.dateInt = daily.int; // a rebuild for yesterday is never handed to today
+    insightsBuilding = p;
+  }
+  return insightsBuilding;
+}
+// Called when a daily run ends: patch it into a live cache instead of clearing it.
+function insightsOnFinish(session) {
+  const daily = ensureDaily();
+  if (insightsCache && insightsCache.dateInt === daily.int && session.date === daily.int) insightsAddRun(insightsCache, daily, session);
+}
+function insightsRound(cache, daily, i) {
+  const all = [...cache.counts[i].entries()].map(([word, e]) => ({ word, tier: e.tier, count: e.count }));
+  all.sort((a, b) => b.count - a.count || a.word.localeCompare(b.word));
+  return { i, prompt: daily.prompts[i], answered: cache.answered[i], distinct: all.length,
+    unique: all.filter(x => x.count === 1).length, top: all.slice(0, 6) };
+}
+// Insights are a results screen: they need a finished run of today's, and only
+// cover the rounds that run reached, so they never preview prompts ahead.
+app.get('/daily/insights', async (req, res) => {
+  const daily = ensureDaily();
+  try {
+    const id = String(req.query.id || '');
+    // Session ids are public (leaderboard rows carry them), so the run must also
+    // come from the same device that played it.
+    const dev = String(req.query.dev || '').slice(0, 64);
+    let run = null;
+    const live = id ? dailySessions.get(id) : null;
+    if (live) {
+      if (live.finished && live.date === daily.int && dev && live.deviceId === dev) {
+        run = { id: live.id, score: live.score, words: live.words,
+          round: live.completed ? DAILY_TOTAL : Math.min(DAILY_TOTAL, live.promptIndex + 1) };
+      }
+    } else if (id) {
+      const stored = await storage.getDailyRun(id);
+      if (stored && stored.dateInt === daily.int && dev && stored.deviceId === dev) run = { id, score: stored.score, words: stored.words || [], round: stored.round };
+    }
+    const data = await dailyInsightsData(daily);
+    if (!run) return res.json({ date: daily.iso, players: data.scores.length, rounds: null, mine: null, curve: null });
+    insightsAddRun(data, daily, run); // no-op if already counted
+    const scores = data.scores;
+    const max = Math.max(scores[scores.length - 1] || 0, run.score, 1);
+    const bins = new Array(INSIGHTS_BINS).fill(0);
+    let below = 0;
+    for (const sc of scores) { bins[Math.min(INSIGHTS_BINS - 1, Math.floor((sc / max) * INSIGHTS_BINS))]++; if (sc < run.score) below++; }
+    const reached = Math.max(0, Math.min(daily.prompts.length, run.round || run.words.length));
+    const rounds = [];
+    for (let i = 0; i < reached; i++) rounds.push(insightsRound(data, daily, i));
+    const mine = run.words.map((w, j) => {
+      const e = j < daily.prompts.length ? data.counts[j].get(String(w.word).toLowerCase()) : null;
+      return { i: j, word: w.word, tier: w.tier, count: e ? e.count : null };
+    });
+    res.json({ date: daily.iso, players: scores.length, rounds, mine,
+      curve: { bins, max, score: run.score, below, others: scores.length - 1 } });
+  } catch (err) {
+    console.error('daily insights failed:', err.message);
+    res.status(503).json({ error: 'insights_unavailable' });
   }
 });
 
@@ -1488,9 +1597,10 @@ function publicLobbyList() {
 // room when none exists. Quick Play rooms seat everyone automatically, start
 // themselves once 2+ are seated, and rematch on their own after each game.
 const QP_MAX_PLAYERS = 8;
-const QP_COUNTDOWN_MS = 10000;   // seated >= 2 and idle -> start in 10s
-const QP_JOIN_EXTEND_MS = 5000;  // someone sits down late -> at least 5s left
-const QP_REMATCH_MS = 12000;     // after game over: results, then reseat everyone
+// Env overrides exist only so the automated tests can run these flows in seconds.
+const QP_COUNTDOWN_MS = Math.max(0, Number(process.env.BP_QP_COUNTDOWN_MS) || 0) || 10000;   // seated >= 2 and idle -> start in 10s
+const QP_JOIN_EXTEND_MS = Math.max(0, Number(process.env.BP_QP_EXTEND_MS) || 0) || 5000;     // someone sits down late -> at least 5s left
+const QP_REMATCH_MS = Math.max(0, Number(process.env.BP_QP_REMATCH_MS) || 0) || 12000;       // after game over: results, then reseat everyone
 function qpPick(mode) {
   let best = null;
   for (const [code, room] of Object.entries(rooms)) {
