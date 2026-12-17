@@ -13,6 +13,7 @@ const ROOT = path.join(__dirname, '..');
 const PORT = 4300 + Math.floor(Math.random() * 500);
 const URL = `http://localhost:${PORT}`;
 let server;
+let serverDied = null; // set if the server process dies, so later failures say why
 const clients = [];
 
 before(async () => {
@@ -25,7 +26,7 @@ before(async () => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + server.log)), 20000);
     const on = d => { server.log += d; if (server.log.includes('Server running')) { clearTimeout(t); resolve(); } };
     server.stdout.on('data', on); server.stderr.on('data', on);
-    server.on('exit', c => reject(new Error('server exited ' + c + '\n' + server.log)));
+    server.on('exit', c => { serverDied = 'server exited ' + c + '\n' + server.log.slice(-2000); reject(new Error(serverDied)); });
   });
 });
 after(() => { for (const c of clients) c.close(); if (server) server.kill(); });
@@ -38,7 +39,7 @@ function client() {
 // Resolve with the first payload of `event` matching `pred`, or fail after `ms`.
 function once(c, event, pred = () => true, ms = 4000) {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => { c.off(event, h); reject(new Error(`timeout waiting for ${event}`)); }, ms);
+    const t = setTimeout(() => { c.off(event, h); reject(new Error(serverDied || `timeout waiting for ${event}`)); }, ms);
     const h = (...args) => { if (pred(...args)) { clearTimeout(t); c.off(event, h); resolve(args[0]); } };
     c.on(event, h);
   });
@@ -47,7 +48,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const words = [...validWords];
 function wordFor(prompt, avoid = new Set()) {
   const p = String(prompt).toLowerCase();
-  return words.find(w => w.includes(p) && !avoid.has(w));
+  return words.find(w => w.length >= 3 && w.includes(p) && !avoid.has(w)); // words under 3 letters are never valid
 }
 async function json(u, opts) { const r = await fetch(URL + u, opts); return { status: r.status, body: await r.json().catch(() => null) }; }
 const post = (u, b) => json(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });

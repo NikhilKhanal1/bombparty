@@ -1474,9 +1474,9 @@ function publicLobbyList() {
 // themselves once 2+ are seated, and rematch on their own after each game.
 const QP_MAX_PLAYERS = 8;
 // Env overrides exist only so the automated tests can run these flows in seconds.
-const QP_COUNTDOWN_MS = Number(process.env.BP_QP_COUNTDOWN_MS) || 10000;   // seated >= 2 and idle -> start in 10s
-const QP_JOIN_EXTEND_MS = Number(process.env.BP_QP_EXTEND_MS) || 5000;     // someone sits down late -> at least 5s left
-const QP_REMATCH_MS = Number(process.env.BP_QP_REMATCH_MS) || 12000;       // after game over: results, then reseat everyone
+const QP_COUNTDOWN_MS = Math.max(0, Number(process.env.BP_QP_COUNTDOWN_MS) || 0) || 10000;   // seated >= 2 and idle -> start in 10s
+const QP_JOIN_EXTEND_MS = Math.max(0, Number(process.env.BP_QP_EXTEND_MS) || 0) || 5000;     // someone sits down late -> at least 5s left
+const QP_REMATCH_MS = Math.max(0, Number(process.env.BP_QP_REMATCH_MS) || 0) || 12000;       // after game over: results, then reseat everyone
 function qpPick(mode) {
   let best = null;
   for (const [code, room] of Object.entries(rooms)) {
