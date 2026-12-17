@@ -1286,7 +1286,19 @@ const adminRead = (fn) => async (req, res) => {
   if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
   try { res.json(await fn(req)); } catch (err) { console.error('admin read failed:', err.message); res.status(500).json({ error: 'server error' }); }
 };
-app.get('/admin/api/overview', adminRead(() => storage.adminOverview()));
+app.get('/admin/api/overview', adminRead(async () => {
+  const d = await storage.adminOverview();
+  // Batch 73: what is happening right now (in memory, this server only).
+  const list = Object.values(rooms);
+  d.live = {
+    connections: io.engine.clientsCount,
+    signedIn: onlineUsers.size,
+    rooms: list.length,
+    inGame: list.filter(r => r && r.game).length,
+    seated: list.reduce((n, r) => n + ((r && r.players && (Array.isArray(r.players) ? r.players.length : Object.keys(r.players).length)) || 0), 0),
+  };
+  return d;
+}));
 app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
 app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));

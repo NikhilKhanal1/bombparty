@@ -659,9 +659,11 @@ function createPgBackend(url) {
     },
     async adminOverview() {
       const q = async (sql, args) => (await pool.query(sql, args)).rows;
-      const [daily, accountsWeekly, totals, topWeek, dailyRuns] = await Promise.all([
+      const [daily, accountsWeekly, totals, topWeek, dailyRuns, newDaily, modes, hours, active, social, topWords] = await Promise.all([
         q(`SELECT (played_at AT TIME ZONE 'UTC')::date AS day,
                   COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players,
+                  COUNT(DISTINCT user_id)::int AS signed_in,
+                  COUNT(DISTINCT game_id)::int AS games,
                   COUNT(*)::int AS words
            FROM word_events WHERE played_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`),
         q(`SELECT date_trunc('week', created_at)::date AS week, COUNT(*)::int AS accounts
@@ -676,13 +678,40 @@ function createPgBackend(url) {
                   COUNT(*)::int AS words, SUM(w.points)::int AS points
            FROM word_events w LEFT JOIN accounts a ON a.id = w.user_id
            WHERE w.played_at > now() - interval '7 days' GROUP BY 1 ORDER BY points DESC LIMIT 10`),
-        q(`SELECT date_int, COUNT(*)::int AS runs, MAX(score)::int AS best FROM daily_runs
+        q(`SELECT date_int, COUNT(*)::int AS runs, MAX(score)::int AS best, ROUND(AVG(score))::int AS avg_score,
+                  ROUND(AVG(round_reached), 1)::float AS avg_round FROM daily_runs
            GROUP BY 1 ORDER BY 1 DESC LIMIT 30`),
+        // Batch 73: richer overview. First-ever day per player, per-mode split, hour of day, active players, social totals, top words.
+        q(`SELECT day, COUNT(*)::int AS n FROM (
+             SELECT MIN((played_at AT TIME ZONE 'UTC')::date) AS day FROM word_events GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)
+           ) t WHERE day > (now() - interval '30 days')::date GROUP BY 1 ORDER BY 1`),
+        q(`SELECT mode, COUNT(*)::int AS words, COUNT(DISTINCT game_id)::int AS games,
+                  COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players
+           FROM word_events WHERE played_at > now() - interval '30 days' GROUP BY 1 ORDER BY words DESC`),
+        q(`SELECT EXTRACT(HOUR FROM played_at AT TIME ZONE 'UTC')::int AS hour, COUNT(*)::int AS words,
+                  COUNT(DISTINCT COALESCE('u:' || user_id::text, 'd:' || device_id))::int AS players
+           FROM word_events WHERE played_at > now() - interval '14 days' GROUP BY 1 ORDER BY 1`),
+        q(`WITH e AS (SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) AS ik, played_at FROM word_events WHERE played_at > now() - interval '60 days')
+           SELECT (SELECT COUNT(DISTINCT ik) FROM e WHERE played_at > now() - interval '7 days')::int AS d7,
+                  (SELECT COUNT(DISTINCT ik) FROM e WHERE played_at <= now() - interval '7 days' AND played_at > now() - interval '14 days')::int AS prev7,
+                  (SELECT COUNT(DISTINCT ik) FROM e WHERE played_at > now() - interval '30 days')::int AS d30,
+                  (SELECT COUNT(DISTINCT ik) FROM e WHERE played_at <= now() - interval '30 days')::int AS prev30,
+                  (SELECT COUNT(*) FROM (SELECT ik FROM e WHERE played_at > now() - interval '7 days'
+                     INTERSECT SELECT ik FROM e WHERE played_at <= now() - interval '7 days' AND played_at > now() - interval '14 days') r)::int AS returned`),
+        q(`SELECT (SELECT COUNT(*) FROM friends WHERE status = 'accepted')::int AS friendships,
+                  (SELECT COUNT(*) FROM friends WHERE status = 'pending')::int AS pending,
+                  (SELECT COUNT(*) FROM direct_messages WHERE created_at > now() - interval '7 days')::int AS messages7,
+                  (SELECT COUNT(*) FROM blocks)::int AS blocks,
+                  (SELECT COUNT(*) FROM accounts WHERE locked)::int AS locked`),
+        q(`SELECT word, COUNT(*)::int AS n FROM word_events WHERE played_at > now() - interval '7 days'
+           GROUP BY 1 ORDER BY n DESC, word LIMIT 15`),
       ]);
+      const newBy = new Map(newDaily.map(r => [(r.day instanceof Date ? r.day.toISOString().slice(0, 10) : String(r.day)), r.n]));
       const day = d => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d));
       return {
         totals: totals[0],
-        daily: daily.map(r => ({ day: day(r.day), players: r.players, words: r.words })),
+        daily: daily.map(r => ({ day: day(r.day), players: r.players, signedIn: r.signed_in, games: r.games, words: r.words, fresh: newBy.get(day(r.day)) || 0 })),
+        modes, hours, active: active[0], social: social[0], topWords,
         accountsWeekly: accountsWeekly.map(r => ({ week: day(r.week), accounts: r.accounts })),
         topWeek: topWeek.map(r => ({ name: r.name || (r.ik.startsWith('d:') ? 'Guest' : r.ik), words: r.words, points: r.points })),
         dailyRuns: dailyRuns.reverse(),
