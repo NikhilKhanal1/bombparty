@@ -6939,7 +6939,7 @@
           }
         }
       }
-      boot();
+      BP.authReady = boot();
     })();
 
     // ── Career screen v2 (batch 43) ─────────────────────────────────────────
@@ -7025,6 +7025,9 @@
       }
 
       async function load() {
+        // On a direct load of /player/:id, wait for sign-in to resolve so the
+        // profile header knows whether to show Add friend and Block.
+        if (BP.authReady) await BP.authReady.catch(() => {});
         const url = currentPublicId != null
           ? '/career/player/' + currentPublicId
           : '/career/stats?deviceId=' + encodeURIComponent(deviceId() || '');
@@ -7207,13 +7210,29 @@
             const fr$ = el('button', 'cr-friend-btn', 'Add friend'); fr$.type = 'button'; fr$.disabled = true;
             const LABEL = { none: 'Add friend', friends: 'Friends', outgoing: 'Request sent', incoming: 'Accept request' };
             const setState = (st) => { fr$.textContent = LABEL[st] || 'Add friend'; fr$.disabled = !(st === 'none' || st === 'incoming'); };
-            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => setState(d.status)).catch(() => setState('none'));
+            // Batch 70: block / unblock this player.
+            const bl$ = el('button', 'cr-report-btn', 'Block'); bl$.type = 'button';
+            let blocked = false, blArmed = false, blTouched = false, blTimer = null;
+            const paintBlock = () => { clearTimeout(blTimer); bl$.textContent = blocked ? 'Unblock' : 'Block'; fr$.style.display = blocked ? 'none' : ''; blArmed = false; };
+            bl$.addEventListener('blur', () => { if (blArmed) paintBlock(); });
+            bl$.addEventListener('click', async () => {
+              blTouched = true;
+              if (!blocked && !blArmed) { blArmed = true; bl$.textContent = 'Sure?'; blTimer = setTimeout(() => { if (blArmed) paintBlock(); }, 4000); return; }
+              clearTimeout(blTimer);
+              bl$.disabled = true;
+              const ok = BP.blockPost ? await BP.blockPost(acctId, !blocked) : false;
+              bl$.disabled = false;
+              if (ok) { blocked = !blocked; if (!blocked) setState('none'); if (BP.notice) BP.notice(blocked ? 'Blocked. They cannot send you requests or invites.' : 'Unblocked.'); }
+              paintBlock();
+            });
+            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => { if (blTouched) return; blocked = !!d.blocked; setState(d.status); paintBlock(); }).catch(() => setState('none'));
             fr$.addEventListener('click', async () => {
               fr$.disabled = true;
               const res = BP.addFriend ? await BP.addFriend(acctId) : null;
               setState(res === 'accepted' || res === 'already' ? 'friends' : (res === 'sent' || res === 'pending' ? 'outgoing' : 'none'));
             });
             top.appendChild(fr$);
+            top.appendChild(bl$);
           }
           const rep$ = el('button', 'cr-report-btn', 'Report'); rep$.type = 'button';
           rep$.addEventListener('click', () => openReport(acctId));
@@ -8485,6 +8504,16 @@
         return { status: r.status, body: await r.json().catch(() => ({})) };
       } catch (e) { return { status: 0, body: {} }; }
     }
+    async function blockPost(userId, on) {
+      try {
+        const r = await fetch('/me/blocks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, on }) });
+        const d = await r.json().catch(() => ({}));
+        const ok = r.ok && d.ok === true;
+        if (!ok && BP.notice) BP.notice(r.status === 429 ? 'Slow down a little.' : (d.reason === 'full' ? 'Your block list is full. Unblock someone first.' : 'Could not change that. Try again.'));
+        return ok;
+      } catch (e) { if (BP.notice) BP.notice('Could not change that. Try again.'); return false; }
+    }
+    BP.blockPost = blockPost;
     const FRIEND_RESULT = { sent: 'Request sent', accepted: 'You are now friends', already: 'Already friends', pending: 'Request already sent', unavailable: 'Could not add this player', limit: 'Friend limit reached' };
     async function addFriend(userId) {
       const r = await friendPost('request', userId);
@@ -8502,12 +8531,14 @@
         chipAt = now;
         chipCache = fetch('/me/friends').then(r => r.ok ? r.json() : null).then(f => f ? {
           friends: new Set(f.friends.map(p => p.id)), out: new Set(f.outgoing.map(p => p.id)), inc: new Set(f.incoming.map(p => p.id)),
+          blocked: new Set((f.me && f.me.blocked) || []),
         } : null).catch(() => null);
       }
       return chipCache;
     }
     const liveChips = []; // { chip, id } currently on screen, re-synced when friend state changes
     function paintChip(chip, id, sets) {
+      chip.style.display = sets.blocked && sets.blocked.has(id) ? 'none' : '';
       if (sets.friends.has(id)) { chip.textContent = 'Friends'; chip.disabled = true; return; }
       chip.textContent = sets.out.has(id) ? 'Requested' : (sets.inc.has(id) ? 'Accept' : '+ Friend');
       chip.disabled = sets.out.has(id);
@@ -8525,7 +8556,7 @@
       const sets = await friendIdSets();
       if (!sets || !host.isConnected) return;
       const id = Number(accountId);
-      if (sets.friends.has(id)) return; // already friends: nothing to offer
+      if (sets.friends.has(id) || sets.blocked.has(id)) return; // already friends, or someone you blocked
       const chip = mk('button', 'fr-chip'); chip.type = 'button';
       chip.setAttribute('aria-label', 'Friend request: ' + (host.firstChild && host.firstChild.textContent || 'player'));
       paintChip(chip, id, sets);
@@ -8768,11 +8799,16 @@
           head('Sent requests');
           for (const p of f.outgoing) list.appendChild(friendRow(p, 'Waiting for a reply', [fbtn('Cancel', false, async () => { await friendPost('remove', p.id); render(); })]));
         }
-        const known = new Set([...f.friends, ...f.incoming, ...f.outgoing].map(p => p.id));
+        const blockedList = f.blocked || [];
+        const known = new Set([...f.friends, ...f.incoming, ...f.outgoing, ...blockedList].map(p => p.id));
         const sugg = recent.filter(p => !known.has(p.id)).slice(0, 8);
         if (sugg.length) {
           head('Recently played with');
           for (const p of sugg) list.appendChild(friendRow({ ...p, online: false }, p.games + (p.games === 1 ? ' game' : ' games') + ' · ' + ago(p.lastAt), [fbtn('Add friend', true, async () => { await addFriend(p.id); render(); })]));
+        }
+        if (blockedList.length) { // batch 70
+          head('Blocked');
+          for (const p of blockedList) list.appendChild(friendRow({ ...p, online: false }, 'Blocked', [fbtn('Unblock', false, async () => { await blockPost(p.id, false); render(); })]));
         }
       }
       friendsModal = { render };
