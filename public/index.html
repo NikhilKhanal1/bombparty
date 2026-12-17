@@ -11300,7 +11300,10 @@
     // Precise pointer only (no parallax on touch); recheck live is unnecessary.
     const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
     let pxTargetX = 0, pxTargetY = 0, pxCurX = 0, pxCurY = 0;
-    let fuseDanger = false; // final-seconds red pulse active this turn
+    // `var`, not `let`: a direct load of /daily reaches setFuseDanger (through the
+    // on-load router far above) before this line runs, and `let` made that throw,
+    // leaving the page stuck on the splash screen.
+    var fuseDanger = false; // final-seconds red pulse active this turn
 
     window.addEventListener('mousemove', (e) => {
       if (!finePointer || reducedMotion.matches || bgCalm()) return;
