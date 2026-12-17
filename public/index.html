@@ -734,7 +734,7 @@
     .fr-offline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 4px 0 12px; cursor: pointer; }
     .fr-offline input { width: 16px; height: 16px; margin: 0; flex: none; }
     .fr-offline-hint { flex-basis: 100%; font-size: 12px; color: var(--text-muted); margin-left: 24px; }
-    button.fr-chip { display: inline-block; vertical-align: middle; height: auto; padding: 1px 8px; margin-left: 4px; border-radius: 999px; border: 1px solid var(--border); background: transparent; box-shadow: none; color: var(--text-muted); font: inherit; font-size: 11px; font-weight: 600; line-height: 16px; cursor: pointer; text-decoration: none; }
+    button.fr-chip { display: inline-block; vertical-align: middle; height: auto; padding: 0 8px; margin: -2px 0 -2px 4px; border-radius: 999px; border: 1px solid var(--border); background: transparent; box-shadow: none; color: var(--text-muted); font: inherit; font-size: 11px; font-weight: 600; line-height: 16px; cursor: pointer; text-decoration: none; }
     button.fr-chip:hover:not(:disabled) { color: var(--text); border-color: var(--text-muted); }
     button.fr-chip:disabled { cursor: default; opacity: 0.7; }
     .fr-head { font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--text-muted); padding: 12px 4px 4px; }
@@ -8506,6 +8506,19 @@
       }
       return chipCache;
     }
+    const liveChips = []; // { chip, id } currently on screen, re-synced when friend state changes
+    function paintChip(chip, id, sets) {
+      if (sets.friends.has(id)) { chip.textContent = 'Friends'; chip.disabled = true; return; }
+      chip.textContent = sets.out.has(id) ? 'Requested' : (sets.inc.has(id) ? 'Accept' : '+ Friend');
+      chip.disabled = sets.out.has(id);
+    }
+    async function resyncChips() {
+      chipCache = null;
+      for (let i = liveChips.length - 1; i >= 0; i--) if (!liveChips[i].chip.isConnected) liveChips.splice(i, 1);
+      if (!liveChips.length) return;
+      const sets = await friendIdSets();
+      if (sets) for (const c of liveChips) paintChip(c.chip, c.id, sets);
+    }
     BP.friendChip = async (host, accountId) => {
       const me = BP.getUser ? BP.getUser() : null;
       if (!me || accountId == null || Number(accountId) === me.id) return;
@@ -8513,17 +8526,23 @@
       if (!sets || !host.isConnected) return;
       const id = Number(accountId);
       if (sets.friends.has(id)) return; // already friends: nothing to offer
-      const chip = mk('button', 'fr-chip', sets.out.has(id) ? 'Requested' : (sets.inc.has(id) ? 'Accept' : '+ Friend')); chip.type = 'button';
-      chip.disabled = sets.out.has(id);
+      const chip = mk('button', 'fr-chip'); chip.type = 'button';
+      chip.setAttribute('aria-label', 'Friend request: ' + (host.firstChild && host.firstChild.textContent || 'player'));
+      paintChip(chip, id, sets);
       chip.addEventListener('click', async (e) => {
-        e.stopPropagation(); chip.disabled = true;
+        e.stopPropagation();
+        const before = chip.textContent;
+        chip.disabled = true;
         const res = await addFriend(id);
         chipCache = null;
-        chip.textContent = (res === 'accepted' || res === 'already') ? 'Friends' : ((res === 'sent' || res === 'pending') ? 'Requested' : '+ Friend');
-        chip.disabled = res != null && res !== 'unavailable' && res !== 'limit';
+        if (res === 'accepted' || res === 'already') chip.textContent = 'Friends';
+        else if (res === 'sent' || res === 'pending') chip.textContent = 'Requested';
+        else if (res === 'unavailable') chip.textContent = 'Unavailable';
+        else { chip.textContent = before; chip.disabled = false; } // failed or at a limit: let them retry
       });
       host.appendChild(document.createTextNode(' '));
       host.appendChild(chip);
+      liveChips.push({ chip, id });
     };
     let friendsModal = null; // { render } while open
     let friendsIncoming = 0;
@@ -8764,6 +8783,7 @@
       if (p && p.kind === 'request' && BP.notice && !mutedInviters().has(Number(p.fromId))) BP.notice(`${String(p.fromName || 'Someone')} sent you a friend request`);
       if (p && p.kind === 'accepted' && p.fromName && BP.notice) BP.notice(`${String(p.fromName)} is now your friend`);
       if (friendsModal) friendsModal.render(); else refreshFriendBadge();
+      resyncChips(); // batch 69: post-game chips follow accepts, requests and removals made elsewhere
     });
     // Incoming invite: one card at a time, newest wins, gone after 30 s.
     // Mute is per sender and kept on this device.
