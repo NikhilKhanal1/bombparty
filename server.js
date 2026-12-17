@@ -964,6 +964,37 @@ app.post('/me/friends/:action', async (req, res) => {
   } catch (err) { console.error('POST /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 
+// ── Batch 66: direct messages between friends ──
+// Same policy as room chat: anti-spam limits, no content filter. Friends only,
+// so removing a friend ends the conversation.
+const DM_MAX_CHARS = 500, DM_RATE_MAX = 10, DM_RATE_WINDOW_MS = 10000;
+const dmRate = new Map(); // uid -> [at]
+app.get('/me/dm/unread', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  try { res.json({ unread: await storage.dmUnread(uid) }); }
+  catch (err) { console.error('GET /me/dm/unread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.get('/me/dm/thread', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const other = Number(req.query.id);
+  const before = req.query.before ? Number(req.query.before) : null;
+  if (!Number.isInteger(other) || other <= 0 || other === uid) return res.status(400).json({ error: 'invalid' });
+  if (before != null && (!Number.isInteger(before) || before <= 0)) return res.status(400).json({ error: 'invalid' });
+  try {
+    if (!(await storage.areFriends(uid, other))) return res.status(403).json({ error: 'not_friends' });
+    const messages = await storage.dmThread(uid, other, before, 50);
+    await storage.dmMarkRead(uid, other);
+    res.json({ messages });
+  } catch (err) { console.error('GET /me/dm/thread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.post('/me/dm/read', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const other = Number(req.body && req.body.userId);
+  if (!Number.isInteger(other) || other <= 0) return res.status(400).json({ error: 'invalid' });
+  try { await storage.dmMarkRead(uid, other); res.json({ ok: true }); }
+  catch (err) { res.status(503).json({ error: 'unavailable' }); }
+});
+
 // Batch 62: the signed-in player's recent co-players (groundwork for friends).
 app.get('/me/played-with', async (req, res) => {
   if (!authEnabled()) return res.json({ players: [] });
@@ -1557,6 +1588,7 @@ const inviteInbox = new Map();        // target uid -> [at]
 setInterval(() => { // drop stale invite bookkeeping so the maps never grow without bound
   const now = Date.now();
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
+  for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
   for (const [k, v] of friendReqLog) { const f = v.filter(t => now - t < FRIEND_REQ_WINDOW_MS); if (f.length) friendReqLog.set(k, f); else friendReqLog.delete(k); }
   for (const [k, v] of inviteInbox) { const f = v.filter(t => now - t < INVITE_RATE_WINDOW_MS); if (f.length) inviteInbox.set(k, f); else inviteInbox.delete(k); }
 }, 60000).unref();
@@ -3299,6 +3331,41 @@ io.on('connection', (socket) => {
   // Batch 57: chat gets anti-spam limits only, no content filter. A 300-char cap
   // and at most CHAT_RATE_MAX messages per CHAT_RATE_WINDOW_MS per socket; excess
   // is dropped silently. playerId lets clients mute a player locally.
+  // Batch 66: send a direct message to a friend. The ack carries the stored
+  // message (or the reason it was refused) back to the sender's tab.
+  socket.on('dm_send', async (payload, ack) => {
+    const done = (r) => { if (typeof ack === 'function') ack(r); };
+    try {
+      const from = socket.data.uid;
+      const to = Number(payload && payload.toUserId);
+      const raw = payload && payload.text;
+      if (from == null) return done({ ok: false, reason: 'sign_in' });
+      if (!Number.isInteger(to) || to <= 0 || to === from || typeof raw !== 'string') return done({ ok: false, reason: 'invalid' });
+      const text = raw.trim().slice(0, DM_MAX_CHARS);
+      if (!text) return done({ ok: false, reason: 'invalid' });
+      const now = Date.now();
+      const recent = (dmRate.get(from) || []).filter(t => now - t < DM_RATE_WINDOW_MS);
+      if (recent.length >= DM_RATE_MAX) { dmRate.set(from, recent); return done({ ok: false, reason: 'rate' }); }
+      recent.push(now); dmRate.set(from, recent); // reserved before any await
+      if (await storage.isLocked(from)) return done({ ok: false, reason: 'not_allowed' });
+      if (!(await storage.areFriends(from, to))) return done({ ok: false, reason: 'not_friends' });
+      if (socket.data.uid !== from) return done({ ok: false, reason: 'sign_in' }); // signed out during the awaits
+      const saved = await storage.dmSend(from, to, text);
+      const msg = { id: saved.id, fromId: from, toId: to, text, at: saved.at };
+      for (const uid of [to, from]) {
+        for (const sid of onlineUsers.get(uid) || []) {
+          if (sid === socket.id) continue;
+          const s = io.sockets.sockets.get(sid);
+          if (s) s.emit('dm', msg);
+        }
+      }
+      done({ ok: true, message: msg });
+    } catch (err) {
+      console.error('dm_send failed:', err.message);
+      done({ ok: false, reason: 'error' });
+    }
+  });
+
   socket.on('chat_message', (payload) => {
     const code = socket.data.roomCode;
     const name = socket.data.name;
