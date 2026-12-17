@@ -795,7 +795,8 @@ app.get('/me/played-with', async (req, res) => {
   if (!sess) return res.status(401).json({ error: 'auth_required' });
   try {
     const players = await storage.getPlayedWith(sess.uid, 20);
-    res.json({ players: players.filter(p => isAllowedIdentityText(p.name)) });
+    // Blocked names show as "Player" (as the seeding code does) so the list never comes back short.
+    res.json({ players: players.map(p => isAllowedIdentityText(p.name) ? p : { ...p, name: 'Player' }) });
   } catch (err) {
     console.error('GET /me/played-with failed:', err.message);
     res.status(503).json({ error: 'unavailable' });
