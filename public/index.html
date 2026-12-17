@@ -7156,10 +7156,10 @@
         return false;
       }
       // Batch 57: a small transient notice, bottom center. Text only, never HTML.
-      function bpNotice(text) {
+      function bpNotice(text, ms) { // batch 85: optional time on screen
         const n = el('div', 'bp-notice', text);
         document.body.appendChild(n);
-        setTimeout(() => n.remove(), 2600);
+        setTimeout(() => n.remove(), ms > 0 ? ms : 2600);
       }
       // Batch 57: report another player's public profile.
       function openReport(targetId) {
@@ -9652,6 +9652,7 @@
           sessionId: dailySessionId, timeout: true, promptIndex: dailyPromptIndex,
         });
         if (resp && resp.gameOver) finishDaily(resp); // saves state + posts score
+        else if (resp && resp.error) clearDailyPartial(); // batch 85: the run is gone, do not try to resume it
       } catch (e) { /* connection lost: nothing to save, the day stays open */ }
       history.pushState({}, '', '/');
       exitDailyToLanding();
@@ -9791,6 +9792,9 @@
         showDailyResults(st, true); // already played today: straight to results
       } else {
         showDailyStartScreen();
+        // Batch 85: an unfinished run of today's (a refresh mid-run) carries on.
+        const part = loadDailyState();
+        if (part && part.date === clientUtcIso() && part.sessionId && !part.finished) startDailyRun(true);
       }
       requestAnimationFrame(() => {
         dailyScreen.style.display = 'block';
@@ -9935,10 +9939,10 @@
 
     // The daily bomb counts down the 15s timer just like multiplayer: the fuse
     // burns, the body reddens, it shakes in the last 3s, and detonates at zero.
-    function startDailyTimer() {
+    function startDailyTimer(elapsedMs) {
       stopDailyTimer();
       dailyTimeoutQueued = false; // fresh prompt → fresh timer
-      dailyTimerStart = performance.now();
+      dailyTimerStart = performance.now() - (elapsedMs > 0 ? elapsedMs : 0); // batch 85: a resumed run keeps its burnt fuse
       const totalSec = dailyTimerMs / 1000;
       dailyBomb.dataset.urgency = '';
       dailyBomb.classList.remove('danger', 'boom');
@@ -9986,13 +9990,49 @@
       setFuseDanger(false); // never leave the pulse on when the timer stops
     }
 
-    async function startDailyRun() {
+    // Batch 85: the run no longer exists on the server (restart, or the UTC day
+    // rolled over). End it here, say why, and leave the day open to play.
+    function clearDailyPartial() {
+      const prev = loadDailyState() || {};
+      if (prev.finished || prev.completed) return;
+      saveDailyState({ streak: prev.streak || 0, lastCompletedDate: prev.lastCompletedDate || null });
+    }
+    function dailyRunLost(newDay) {
+      stopDailyTimer();
+      dailyFinished = true;
+      dailyTimeoutQueued = false;
+      clearDailyPartial();
+      showDailyStartScreen();
+      dailyDateEl.textContent = prettyDate(clientUtcIso());
+      dailyStartError.textContent = newDay
+        ? 'A new day started, so that run ended. You can play the new Daily.'
+        : 'This run was lost when the server restarted. You can start again.';
+      updateDailyButton();
+    }
+    function dailyLostError(resp) {
+      if (!resp || (resp.error !== 'session_not_found' && resp.error !== 'stale_day')) return false;
+      const st = loadDailyState() || {};
+      dailyRunLost(resp.error === 'stale_day' || (!!st.date && st.date !== clientUtcIso()));
+      return true;
+    }
+
+    // resumeOnly (batch 85): a page load that finds an unfinished run asks the
+    // server to carry on with it, and never starts a new one by itself.
+    async function startDailyRun(resumeOnly) {
+      resumeOnly = resumeOnly === true;
       const name = dailyNameInput.value.trim();
-      localStorage.setItem('bp-daily-name', name);
+      if (!resumeOnly) localStorage.setItem('bp-daily-name', name);
       dailyPlayBtn.disabled = true;
       dailyStartError.textContent = '';
       try {
-        const resp = await postDaily('/daily/start', { name, deviceId: deviceId() });
+        const resp = await postDaily('/daily/start', { name, deviceId: deviceId(), resumeOnly });
+        if (resp && resp.none) { clearDailyPartial(); return; } // nothing to resume: stay on the start screen
+        if (resp && resp.finished && resp.result) { // today's run is already done (this or another tab or device)
+          dailySessionId = resp.sessionId;
+          finishDaily(resp.result);
+          return;
+        }
+        if (!resp || !resp.sessionId) throw new Error('bad start');
         dailySessionId = resp.sessionId;
         // Remember the live run's id so the self-rank lookup and the self-row
         // highlight survive a mid-run reload (finishDaily saves it again).
@@ -10012,11 +10052,15 @@
         dailyMaxWordScore = 0; // fresh grail bar each run
         lastDailyWord = '';
         resetDailyAlphabet();
-        updateDailyHud(0, 0, dailyPromptIndex);
+        updateDailyHud(resp.score || 0, resp.streak || 0, dailyPromptIndex);
         dailyFeedback.textContent = '';
         dailyLastWord.innerHTML = '';
         dailyLastWord.className = 'flair-word';
         soloLog.innerHTML = ''; // fresh word log for this run
+        if (resp.resumed) { // batch 85: carry on where the run stood
+          (resp.words || []).forEach(w => { addDailyLogRow(w.word, w.tier, w.points, w.prompt); dailyMaxWordScore = Math.max(dailyMaxWordScore, w.points || 0); });
+          (resp.alphabet || []).forEach(ch => { if (dailyAlphaTiles[ch]) dailyAlphaTiles[ch].classList.add('lit'); });
+        }
         dailyStart.style.display = 'none';
         dailyResults.style.display = 'none';
         dailyGame.style.display = 'flex';
@@ -10026,9 +10070,9 @@
         renderDailyPrompt(dailyCurrentPrompt);
         dailyInput.value = '';
         dailyInput.focus();
-        startDailyTimer();
+        startDailyTimer(resp.resumed ? resp.elapsedMs : 0);
       } catch (e) {
-        dailyStartError.textContent = 'Could not start the daily. Check your connection and try again.';
+        if (!resumeOnly) dailyStartError.textContent = 'Could not start the daily. Check your connection and try again.';
       } finally {
         dailyPlayBtn.disabled = false;
       }
@@ -10067,6 +10111,7 @@
     }
 
     function handleDailyResponse(resp) {
+      if (dailyLostError(resp)) return; // batch 85
       if (!resp || resp.error) { dailyFeedback.textContent = 'Something went wrong.'; return; }
       if (resp.ignored) return;                 // raced/duplicate submit, server kept its state
       if (resp.gameOver) { finishDaily(resp); return; }
@@ -10493,7 +10538,7 @@
     dailyResultsLink.addEventListener('click', () => { history.pushState({}, '', '/daily'); enterDaily(); });
     dailyBackBtn.addEventListener('click', () => { history.pushState({}, '', '/'); exitDailyToLanding(); });
     dailyHomeBtn.addEventListener('click', () => { history.pushState({}, '', '/'); exitDailyToLanding(); });
-    dailyPlayBtn.addEventListener('click', startDailyRun);
+    dailyPlayBtn.addEventListener('click', () => startDailyRun(false));
     // Enter commits an in-progress name edit; otherwise it starts the run.
     dailyNameInput.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
@@ -10808,7 +10853,17 @@
       prRevealTimer = setTimeout(() => { prFeedback.innerHTML = ''; }, 5000);
     }
 
+    // Batch 85: the practice session is gone on the server (a restart). End the
+    // run here and say why, instead of sitting on an error forever.
+    function practiceRunLost() {
+      stopPrTimer();
+      prFinished = true;
+      prTimeoutQueued = false;
+      showPracticePregame();
+      prError.textContent = 'This run was lost when the server restarted. You can start again.';
+    }
     function handlePrResponse(resp) {
+      if (resp && resp.error === 'session_not_found') { practiceRunLost(); return; }
       if (!resp || resp.error) { prFeedback.textContent = 'Something went wrong.'; return; }
       if (resp.finished) { showPracticeResults(resp); return; }
       if (resp.timeout) {
@@ -10900,6 +10955,7 @@
       prFinished = true;
       try {
         const summary = await postPractice('/practice/finish', { sessionId: prSessionId });
+        if (summary && summary.error) { practiceRunLost(); return; } // batch 85
         showPracticeResults(summary);
       } catch (e) {
         exitPracticeToLanding();
@@ -11317,6 +11373,7 @@
       currentRoomMode = mode || 'classic';
       if (BP.syncInviteBtn) BP.syncInviteBtn(); // batch 63
       autoJoinPending = false;
+      rejoinPending = false;
       setSabotageSearching(false); // matched: leave the searching state
       unsubscribeLobby(); // no public feed while inside a room
       lobbyScreen.style.display = 'none';
@@ -11537,10 +11594,12 @@
     // (not the first connect) while we hold a room code, re-emit join_room so the
     // server rebinds our held seat; the URL already carries the code too.
     let sawFirstConnect = false;
+    let rejoinPending = false;
     socket.on('connect', () => {
       if (!sawFirstConnect) { sawFirstConnect = true; return; }
       hideReconnectBanner();
       if (currentRoomCode) {
+        rejoinPending = true; // batch 85: a refused re-join means the room is gone
         socket.emit('join_room', { code: currentRoomCode, name: resolveName(), deviceId: deviceId() });
       }
     });
@@ -13638,18 +13697,33 @@
 
     backToLobbyBtn.addEventListener('click', dismissStatsToLobby);
 
+    // Batch 85: a notice that waits for the opening splash to clear, so it is not hidden behind it.
+    function noticeAfterSplash(text, ms) {
+      const sp = document.getElementById('splash');
+      if (sp && !sp.classList.contains('done')) { setTimeout(() => noticeAfterSplash(text, ms), 200); return; }
+      if (BP.notice) BP.notice(text, ms);
+    }
     socket.on('join_error', (message) => {
-      // A failed auto-join from a shared link: show the error on the landing
-      // page, then clean the URL back to "/" after 3 seconds.
+      // Batch 85: the re-join after a reconnect was refused while we sit on a room
+      // screen. The room is gone (usually a server restart): back to the landing.
+      if (rejoinPending) {
+        rejoinPending = false;
+        if (currentRoomCode && roomScreen.style.display === 'block') {
+          const gone = /not found/i.test(String(message || ''));
+          if (codeFromPath()) history.replaceState({}, '', '/');
+          leaveRoomToLobby(true);
+          noticeAfterSplash(gone ? 'That room closed. The server restarted.' : String(message || 'Could not rejoin the room.'), 6000);
+          return;
+        }
+      }
+      // A failed auto-join from a shared link: back to the landing page with the
+      // server's own reason, and clean the URL back to "/".
       if (autoJoinPending) {
         autoJoinPending = false;
         lobbyScreen.style.display = 'block';
         roomScreen.style.display = 'none';
-        joinError.textContent = 'Room not found. Returning to the lobby...';
-        setTimeout(() => {
-          if (codeFromPath()) history.replaceState({}, '', '/');
-          joinError.textContent = '';
-        }, 3000);
+        if (codeFromPath()) history.replaceState({}, '', '/');
+        noticeAfterSplash(String(message || 'Room not found.'), 6000);
         return;
       }
       // Manual joins report inline on whichever screen asked: the Join Room
