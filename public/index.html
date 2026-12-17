@@ -8608,6 +8608,7 @@
             body: JSON.stringify({ kind, word: isWord() ? wordIn.value.trim() : undefined, text: text.value.trim(), deviceId: deviceId() }) });
           const d = await r.json().catch(() => ({}));
           if (r.ok && d.note === 'already_valid') { hint.textContent = 'That word is already accepted. If it was rejected in a game, it may have been used already or not matched the prompt.'; ready(); return; }
+          if (r.ok && d.note === 'too_short') { hint.textContent = 'Words need at least 3 letters to count in the game.'; ready(); return; }
           if (r.ok && d.note === 'not_a_word') { hint.textContent = 'That word is not in the dictionary, so the game already rejects it.'; ready(); return; }
           if (r.ok) { close(); if (BP.notice) BP.notice('Thanks! Your feedback was sent.'); return; }
           hint.textContent = r.status === 429 ? 'You have sent a lot of feedback this hour. Try again later.' : 'Could not send. Check the details and try again.';
@@ -11523,7 +11524,10 @@
     // Precise pointer only (no parallax on touch); recheck live is unnecessary.
     const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
     let pxTargetX = 0, pxTargetY = 0, pxCurX = 0, pxCurY = 0;
-    let fuseDanger = false; // final-seconds red pulse active this turn
+    // `var`, not `let`: a direct load of /daily reaches setFuseDanger (through the
+    // on-load router far above) before this line runs, and `let` made that throw,
+    // leaving the page stuck on the splash screen.
+    var fuseDanger = false; // final-seconds red pulse active this turn
 
     window.addEventListener('mousemove', (e) => {
       if (!finePointer || reducedMotion.matches || bgCalm()) return;

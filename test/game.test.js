@@ -175,3 +175,15 @@ test('landing pulse responds', async () => {
   const r = await json('/landing/pulse');
   assert.equal(r.status, 200);
 });
+
+test('room state never exposes device ids, and guests keep an avatar', async () => {
+  const a = client(), b = client();
+  const first = once(a, 'room_joined');
+  a.emit('create_room', { name: 'Ann', isPublic: false, deviceId: 'secret-device-a', mode: 'classic' });
+  const { code } = await first;
+  const seen = once(b, 'room_updated', s => s.players.length === 2);
+  b.emit('join_room', { code, name: 'Ben', deviceId: 'secret-device-b' });
+  const state = await seen;
+  assert.equal(JSON.stringify(state).includes('secret-device'), false);
+  for (const p of state.players) { assert.equal('deviceId' in p, false); assert.ok(p.avatarAnimal, 'guest has an animal'); }
+});
