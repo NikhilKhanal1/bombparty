@@ -6,7 +6,7 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
-const { removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
+const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -1331,8 +1331,35 @@ app.get('/admin/api/overview', adminRead(async (req) => {
 }));
 app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
-app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));
+app.get('/admin/api/feedback', adminRead(async () => {
+  const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides()]);
+  // Tell the admin what the game does with each suggested word right now.
+  for (const f of feedback) if (f.word) f.valid_now = validWords.has(f.word);
+  return { feedback, overrides };
+}));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
+// Batch 76: change one word by hand, or undo an earlier decision (change: 'add' | 'remove' | 'clear').
+app.post('/admin/api/word', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+  const b = req.body || {};
+  const word = typeof b.word === 'string' ? b.word.trim().toLowerCase() : '';
+  if (!/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'One word, letters only.' });
+  if (!['add', 'remove', 'clear'].includes(b.change)) return res.status(400).json({ error: 'bad change' });
+  if (b.change === 'add' && removedWords.has(word)) return res.status(400).json({ error: 'That word is on the blocked list (data/removals.txt).' });
+  if (b.change === 'add' && word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
+  try {
+    await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    applyWordOverride(word, b.change);
+    if (b.change !== 'clear') await storage.adminHandleWordFeedback(word);
+    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: { word } });
+    res.json({ ok: true, valid: validWords.has(word) });
+  } catch (err) {
+    console.error('admin word change failed:', err.message);
+    res.status(500).json({ error: 'failed' });
+  }
+});
 const ADMIN_FIELDS = ['displayName', 'bio', 'signatureWord', 'flairTitle', 'avatarAnimal'];
 app.post('/admin/api/action', async (req, res) => {
   const adminId = requireAdmin(req, res);
@@ -1346,6 +1373,18 @@ app.post('/admin/api/action', async (req, res) => {
     if (b.action === 'handle_report' || b.action === 'handle_feedback') {
       ok = await storage.adminHandle(b.action === 'handle_report' ? 'report' : 'feedback', id);
       detail = { id };
+    } else if (b.action === 'word_decision') {
+      // Batch 76: approve or reject a word suggestion. Approve changes the live dictionary at once.
+      const row = await storage.getFeedbackRow(id);
+      if (!row || !row.word || (row.kind !== 'word_add' && row.kind !== 'word_remove')) return res.status(400).json({ error: 'not a word suggestion' });
+      if (removedWords.has(row.word) && row.kind === 'word_add' && b.approve) return res.status(400).json({ error: 'blocked word' });
+      if (b.approve) {
+        const change = row.kind === 'word_add' ? 'add' : 'remove';
+        await storage.setWordOverride(row.word, change, adminId);
+        applyWordOverride(row.word, change);
+      }
+      await storage.adminHandleWordFeedback(row.word);
+      ok = true; detail = { word: row.word, kind: row.kind, approved: !!b.approve };
     } else if (b.action === 'reset_field') {
       if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
       ok = await storage.adminResetField(id, b.field);
@@ -1673,6 +1712,10 @@ storage.init().then(async () => {
     // Batch 57: idempotent cleanup of signature words that are no longer playable.
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
+    // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
+    const overrides = await storage.getWordOverrides();
+    for (const o of overrides) if (!(o.action === 'add' && removedWords.has(o.word))) applyWordOverride(o.word, o.action);
+    console.log(`word decisions applied: ${overrides.length}`);
     startRankScheduler();
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');

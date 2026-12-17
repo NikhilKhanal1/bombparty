@@ -31,6 +31,8 @@
   .chart svg:focus-visible, .tile:focus-visible, .live span:focus-visible, .words .tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .chart svg:focus:not(:focus-visible) { outline: none; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .wordform { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .wordform input { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; width: 200px; }
   .scroll { overflow-x: auto; border-radius: 10px; }
   .chart .bar { fill: var(--accent); transition: opacity 0.1s; }
   .chart svg.hovering .bar { opacity: 0.45; }
@@ -61,6 +63,8 @@
   .actions button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 12px; cursor: pointer; }
   .actions button:hover { border-color: var(--muted); }
   .actions button.warn { color: var(--bad); }
+  .actions button.ok, .wordform button.ok { color: var(--good); }
+  .wordform button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
   .empty, .gate { padding: 40px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 10px; }
   a { color: var(--accent); }
   .wrap { white-space: pre-wrap; word-break: break-word; }
@@ -96,7 +100,7 @@
     const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
     if (r.status === 401) throw Object.assign(new Error('signin'), { gate: 'signin' });
     if (r.status === 403) throw Object.assign(new Error('forbidden'), { gate: 'forbidden' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) { const d = await r.json().catch(() => null); throw new Error((d && typeof d.error === 'string' && d.error.length < 120 && /[ .]/.test(d.error)) ? d.error : 'HTTP ' + r.status); }
     return r.json();
   }
 
@@ -437,7 +441,39 @@
           tr.appendChild(td((r.word ? r.word.toUpperCase() + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
           tr.appendChild(td(r.from_name || (r.user_id ? 'Account #' + r.user_id : 'Guest'), 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
-          const a = el('div', 'actions'); a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
+          const a = el('div', 'actions');
+          if (r.word && (r.kind === 'word_add' || r.kind === 'word_remove')) {
+            // One decision answers every unread suggestion about this word.
+            a.appendChild(btn(r.kind === 'word_add' ? 'Add to dictionary' : 'Remove from dictionary', () => act({ action: 'word_decision', id: r.id, approve: true }), 'ok'));
+            a.appendChild(btn('Reject', () => act({ action: 'word_decision', id: r.id, approve: false })));
+          } else a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
+          tr.appendChild(td(a));
+          return tr;
+        }));
+        // Change a word by hand, and review or undo earlier decisions.
+        main.appendChild(el('h2', '', 'Dictionary changes'));
+        const form = el('div', 'wordform');
+        const wi = el('input'); wi.type = 'text'; wi.maxLength = 45; wi.placeholder = 'A word'; wi.setAttribute('aria-label', 'A word');
+        const note = el('span', 'muted');
+        const change = (kind) => async () => {
+          const w = wi.value.trim().toLowerCase();
+          if (!/^[a-z]{2,45}$/.test(w)) { note.textContent = 'One word, letters only.'; throw new Error('bad word'); }
+          await api('/admin/api/word', { word: w, change: kind });
+        };
+        const manual = (label, kind, cls) => {
+          const b = el('button', cls || '', label); b.type = 'button';
+          b.addEventListener('click', async () => { b.disabled = true; note.textContent = ''; try { await change(kind)(); await load(); } catch (e) { b.disabled = false; if (!note.textContent) note.textContent = e.message || 'Failed'; } });
+          return b;
+        };
+        form.appendChild(wi); form.appendChild(manual('Add', 'add', 'ok')); form.appendChild(manual('Remove', 'remove')); form.appendChild(note);
+        main.appendChild(form);
+        main.appendChild(el('p', 'muted', 'Changes apply to live games immediately. Added words score as Uncommon. Undo returns a word to what the dictionary files say.'));
+        main.appendChild(table(['Word', 'Decision', 'When', ''], d.overrides || [], r => {
+          const tr = el('tr');
+          tr.appendChild(td(r.word.toUpperCase()));
+          tr.appendChild(td(r.action === 'add' ? 'Added' : 'Removed', 'muted'));
+          tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+          const a = el('div', 'actions'); a.appendChild(btn('Undo', () => api('/admin/api/word', { word: r.word, change: 'clear' })));
           tr.appendChild(td(a));
           return tr;
         }));

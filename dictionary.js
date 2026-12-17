@@ -199,7 +199,7 @@ function generatePracticePrompt(length, difficulty, usedPrompts) {
 function killerAnswersFor(prompt, usedWords) {
   const candidates = [];
   for (const w of wordsByMinLen[2]) {
-    if (w.length < 3 || !w.includes(prompt)) continue;
+    if (w.length < 3 || !w.includes(prompt) || !validWords.has(w)) continue;
     if (usedWords && usedWords.has(w)) continue;
     candidates.push(w);
   }
@@ -407,11 +407,11 @@ function exampleWordFor(prompt, usedWords) {
   const pool = wordsByMinLen[2]; // effectively the whole dictionary, as an array
   for (let i = 0; i < 1500; i++) {
     const w = pool[(Math.random() * pool.length) | 0];
-    if (w.length >= 3 && w.includes(prompt) && !(usedWords && usedWords.has(w))) return w;
+    if (w.length >= 3 && w.includes(prompt) && validWords.has(w) && !(usedWords && usedWords.has(w))) return w;
   }
   const matches = [];
   for (const w of pool) {
-    if (w.length < 3 || !w.includes(prompt)) continue;
+    if (w.length < 3 || !w.includes(prompt) || !validWords.has(w)) continue;
     if (usedWords && usedWords.has(w)) continue;
     matches.push(w);
     if (matches.length >= 400) break;
@@ -442,7 +442,33 @@ function isValidWord(word, prompt, usedWords) {
   return { valid: true };
 }
 
+// ── Admin word decisions (batch 76) ─────────────────────────────────────────
+// The files above are the base dictionary. An admin can add or remove single
+// words at runtime; those decisions live in the database and are re-applied on
+// boot. Only membership changes: prompt pools and Daily prompts are built from
+// the base files and never shift because of an override.
+const overrideBase = new Map(); // word -> was it valid in the base dictionary
+const ADDED_TIER = 'UNCOMMON', ADDED_RARITY = 0.4; // a neutral grade for words with no frequency data
+function applyWordOverride(word, action) {
+  const w = String(word || '').trim().toLowerCase();
+  if (!/^[a-z]{2,45}$/.test(w)) return false;
+  if (!overrideBase.has(w)) overrideBase.set(w, validWords.has(w));
+  const base = overrideBase.get(w);
+  const want = action === 'add' ? true : action === 'remove' ? false : base; // anything else = back to the base files
+  if (want && !validWords.has(w)) {
+    validWords.add(w);
+    if (!base) {
+      if (!tierV2.has(w)) { tierV2.set(w, ADDED_TIER); rarityV2.set(w, ADDED_RARITY); }
+      for (const len of [2, 3, 4]) if (w.length >= len && !wordsByMinLen[len].includes(w)) wordsByMinLen[len].push(w);
+    }
+  } else if (!want && validWords.has(w)) {
+    validWords.delete(w); // arrays keep it; every reader below checks validWords
+  }
+  return true;
+}
+
 module.exports = {
+  applyWordOverride,
   removedWords,
   validWords,
   wordsByMinLen,
