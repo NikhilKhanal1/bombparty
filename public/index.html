@@ -9009,7 +9009,7 @@
       const myId = (state && state.sessionId) || dailySessionId || '';
       if (!myId) return;
       try {
-        const res = await fetch('/daily/insights?id=' + encodeURIComponent(myId));
+        const res = await fetch('/daily/insights?id=' + encodeURIComponent(myId) + '&dev=' + encodeURIComponent(deviceId()));
         if (!res.ok) return;
         const data = await res.json();
         if (seq !== dailyInsightsSeq) return;
@@ -9073,7 +9073,7 @@
         wrap.appendChild(svg);
         // The YOU label is HTML so it stays readable at any width.
         const you = document.createElement('div'); you.className = 'dins-you'; you.textContent = 'YOU';
-        you.style.left = (x / W * 100).toFixed(1) + '%';
+        you.style.left = `clamp(14px, ${(x / W * 100).toFixed(1)}%, calc(100% - 14px))`;
         wrap.appendChild(you);
         dailyCurveEl.appendChild(wrap);
       }

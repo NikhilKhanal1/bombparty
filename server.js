@@ -432,8 +432,8 @@ function insightsAddRun(cache, daily, run) {
 async function dailyInsightsData(daily) {
   const c = insightsCache;
   if (c && c.dateInt === daily.int && Date.now() - c.at < INSIGHTS_TTL_MS) return c;
-  if (!insightsBuilding) {
-    insightsBuilding = (async () => {
+  if (!insightsBuilding || insightsBuilding.dateInt !== daily.int) {
+    const p = (async () => {
       const runs = await storage.getDailyBoard(daily.int);
       const fresh = { dateInt: daily.int, at: Date.now(), scores: [],
         counts: daily.prompts.map(() => new Map()), answered: daily.prompts.map(() => 0), ids: new Set() };
@@ -445,9 +445,11 @@ async function dailyInsightsData(daily) {
           if (s.finished && s.date === daily.int && prev.ids.has(s.id)) insightsAddRun(fresh, daily, s);
         }
       }
-      insightsCache = fresh;
+      if (!insightsCache || insightsCache.dateInt <= daily.int) insightsCache = fresh;
       return fresh;
-    })().finally(() => { insightsBuilding = null; });
+    })().finally(() => { if (insightsBuilding === p) insightsBuilding = null; });
+    p.dateInt = daily.int; // a rebuild for yesterday is never handed to today
+    insightsBuilding = p;
   }
   return insightsBuilding;
 }
@@ -468,16 +470,19 @@ app.get('/daily/insights', async (req, res) => {
   const daily = ensureDaily();
   try {
     const id = String(req.query.id || '');
+    // Session ids are public (leaderboard rows carry them), so the run must also
+    // come from the same device that played it.
+    const dev = String(req.query.dev || '').slice(0, 64);
     let run = null;
     const live = id ? dailySessions.get(id) : null;
     if (live) {
-      if (live.finished && live.date === daily.int) {
+      if (live.finished && live.date === daily.int && dev && live.deviceId === dev) {
         run = { id: live.id, score: live.score, words: live.words,
           round: live.completed ? DAILY_TOTAL : Math.min(DAILY_TOTAL, live.promptIndex + 1) };
       }
     } else if (id) {
       const stored = await storage.getDailyRun(id);
-      if (stored && stored.dateInt === daily.int) run = { id, score: stored.score, words: stored.words || [], round: stored.round };
+      if (stored && stored.dateInt === daily.int && dev && stored.deviceId === dev) run = { id, score: stored.score, words: stored.words || [], round: stored.round };
     }
     const data = await dailyInsightsData(daily);
     if (!run) return res.json({ date: daily.iso, players: data.scores.length, rounds: null, mine: null, curve: null });
