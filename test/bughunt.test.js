@@ -232,6 +232,77 @@ test('a newer connection from the same device inherits the game seat when the ol
   for (const c of [A2, B, S]) c.emit('leave_room');
 });
 
+test('a connection that stops answering loses its seat to the same device within seconds; a live tab keeps it', async () => {
+  const A = client(), B = client();
+  const d = dev();
+  A.emit('bp_hello', { alive: 1 });
+  let answer = true;
+  A.on('bp_alive', (cb) => { if (answer) cb(); });
+  A.emit('create_room', { name: 'Ann', deviceId: d });
+  const { code } = await once(A, 'room_joined');
+  B.emit('join_room', { code, name: 'Bea', deviceId: dev() });
+  await once(B, 'room_joined');
+  A.emit('join_game'); B.emit('join_game');
+  await once(B, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  const started = once(B, 'turn_start');
+  A.emit('start_game');
+  await started;
+  // A live first tab answers: the second tab only watches.
+  const T = client();
+  let moved = false;
+  B.on('seat_rebound', () => { moved = true; });
+  T.emit('join_room', { code, name: 'Ann', deviceId: d });
+  await once(T, 'room_joined');
+  await sleep(3500);
+  assert.equal(moved, false, 'a tab that answers keeps its seat');
+  T.emit('leave_room');
+  await sleep(100);
+  // Now the first connection goes silent (a dead link the server has not noticed).
+  answer = false;
+  const oldId = A.id;
+  const A2 = client();
+  const rebound = once(B, 'seat_rebound', () => true, 6000);
+  const state = once(A2, 'rejoin_state', () => true, 6000);
+  A2.emit('join_room', { code, name: 'Ann', deviceId: d });
+  const rb = await rebound;
+  assert.equal(rb.oldId, oldId);
+  assert.equal(rb.newId, A2.id);
+  await state;
+  for (const c of [A2, B]) c.emit('leave_room');
+});
+
+test('a full room still lets a dead connection\'s device back into its seat, and refuses a live duplicate', async () => {
+  const d = dev();
+  const A = client();
+  A.emit('bp_hello', { alive: 1 });
+  let answer = true;
+  A.on('bp_alive', (cb) => { if (answer) cb(); });
+  A.emit('create_room', { name: 'Ann', deviceId: d });
+  const { code } = await once(A, 'room_joined');
+  const rest = [];
+  for (let i = 1; i < 16; i++) { const c = client(); rest.push(c); c.emit('join_room', { code, name: 'P' + i, deviceId: dev() }); await once(c, 'room_joined'); }
+  A.emit('join_game'); rest[0].emit('join_game');
+  await once(A, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  const started = once(rest[0], 'turn_start');
+  A.emit('start_game');
+  await started;
+  const T = client();
+  T.emit('join_room', { code, name: 'Ann', deviceId: d });
+  assert.equal(await once(T, 'join_error', () => true, 6000), 'This room is full.');
+  answer = false;
+  const A2 = client();
+  const rebound = once(rest[0], 'seat_rebound', () => true, 6000);
+  let last = null;
+  rest[0].on('room_updated', x => { last = x; });
+  A2.emit('join_room', { code, name: 'Ann', deviceId: d });
+  assert.equal((await rebound).newId, A2.id);
+  await sleep(200);
+  const r = last;
+  assert.ok(r.players.some(p => p.id === A2.id && p.inGame));
+  assert.equal(r.players.length, 16);
+  for (const c of [A2, ...rest]) c.emit('leave_room');
+});
+
 test('quick play rooms ignore update_settings; the room says how many games it has played', async () => {
   const A = client(), B = client();
   for (const c of [A, B]) c.on('room_joined', ({ quickplay }) => { if (quickplay) c.emit('join_game'); });

@@ -8265,6 +8265,9 @@
     function unsubscribeLobby() { wantLobby = false; socket.emit('lobby:unsubscribe'); stopLandingPulse(); }
     // Re-subscribe automatically after a (re)connect if we still want the feed.
     socket.on('connect', () => { if (wantLobby) socket.emit('lobby:subscribe'); });
+    // Batch 87: lets the server tell a live tab from a dead connection when the same device joins again.
+    socket.on('connect', () => socket.emit('bp_hello', { alive: 1 }));
+    socket.on('bp_alive', (cb) => { if (typeof cb === 'function') cb(); });
 
     // One click joins a public room: use the typed name or a generated guest one.
     function joinPublicRoom(code) {
