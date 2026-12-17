@@ -6939,7 +6939,7 @@
           }
         }
       }
-      boot();
+      BP.authReady = boot();
     })();
 
     // ── Career screen v2 (batch 43) ─────────────────────────────────────────
@@ -7025,6 +7025,9 @@
       }
 
       async function load() {
+        // On a direct load of /player/:id, wait for sign-in to resolve so the
+        // profile header knows whether to show Add friend and Block.
+        if (BP.authReady) await BP.authReady.catch(() => {});
         const url = currentPublicId != null
           ? '/career/player/' + currentPublicId
           : '/career/stats?deviceId=' + encodeURIComponent(deviceId() || '');
@@ -7209,17 +7212,20 @@
             const setState = (st) => { fr$.textContent = LABEL[st] || 'Add friend'; fr$.disabled = !(st === 'none' || st === 'incoming'); };
             // Batch 70: block / unblock this player.
             const bl$ = el('button', 'cr-report-btn', 'Block'); bl$.type = 'button';
-            let blocked = false, blArmed = false;
-            const paintBlock = () => { bl$.textContent = blocked ? 'Unblock' : 'Block'; fr$.style.display = blocked ? 'none' : ''; blArmed = false; };
+            let blocked = false, blArmed = false, blTouched = false, blTimer = null;
+            const paintBlock = () => { clearTimeout(blTimer); bl$.textContent = blocked ? 'Unblock' : 'Block'; fr$.style.display = blocked ? 'none' : ''; blArmed = false; };
+            bl$.addEventListener('blur', () => { if (blArmed) paintBlock(); });
             bl$.addEventListener('click', async () => {
-              if (!blocked && !blArmed) { blArmed = true; bl$.textContent = 'Block this player?'; return; }
+              blTouched = true;
+              if (!blocked && !blArmed) { blArmed = true; bl$.textContent = 'Sure?'; blTimer = setTimeout(() => { if (blArmed) paintBlock(); }, 4000); return; }
+              clearTimeout(blTimer);
               bl$.disabled = true;
               const ok = BP.blockPost ? await BP.blockPost(acctId, !blocked) : false;
               bl$.disabled = false;
               if (ok) { blocked = !blocked; if (!blocked) setState('none'); if (BP.notice) BP.notice(blocked ? 'Blocked. They cannot send you requests or invites.' : 'Unblocked.'); }
               paintBlock();
             });
-            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => { blocked = !!d.blocked; setState(d.status); paintBlock(); }).catch(() => setState('none'));
+            fetch('/me/friends/status?id=' + encodeURIComponent(acctId)).then(r => r.ok ? r.json() : { status: 'none' }).then(d => { if (blTouched) return; blocked = !!d.blocked; setState(d.status); paintBlock(); }).catch(() => setState('none'));
             fr$.addEventListener('click', async () => {
               fr$.disabled = true;
               const res = BP.addFriend ? await BP.addFriend(acctId) : null;
@@ -8501,8 +8507,10 @@
     async function blockPost(userId, on) {
       try {
         const r = await fetch('/me/blocks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, on }) });
-        if (!r.ok && BP.notice) BP.notice(r.status === 429 ? 'Slow down a little.' : 'Could not change that. Try again.');
-        return r.ok;
+        const d = await r.json().catch(() => ({}));
+        const ok = r.ok && d.ok === true;
+        if (!ok && BP.notice) BP.notice(r.status === 429 ? 'Slow down a little.' : (d.reason === 'full' ? 'Your block list is full. Unblock someone first.' : 'Could not change that. Try again.'));
+        return ok;
       } catch (e) { if (BP.notice) BP.notice('Could not change that. Try again.'); return false; }
     }
     BP.blockPost = blockPost;
@@ -8530,6 +8538,7 @@
     }
     const liveChips = []; // { chip, id } currently on screen, re-synced when friend state changes
     function paintChip(chip, id, sets) {
+      chip.style.display = sets.blocked && sets.blocked.has(id) ? 'none' : '';
       if (sets.friends.has(id)) { chip.textContent = 'Friends'; chip.disabled = true; return; }
       chip.textContent = sets.out.has(id) ? 'Requested' : (sets.inc.has(id) ? 'Accept' : '+ Friend');
       chip.disabled = sets.out.has(id);

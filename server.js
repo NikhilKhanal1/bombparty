@@ -989,12 +989,14 @@ app.post('/me/blocks', async (req, res) => {
   if (log.length >= 20) { blockLog.set(uid, log); return res.status(429).json({ error: 'rate' }); }
   log.push(now); blockLog.set(uid, log);
   try {
-    const ok = req.body.on ? await storage.blockUser(uid, other) : await storage.unblockUser(uid, other);
+    const r = req.body.on ? await storage.blockUser(uid, other) : await storage.unblockUser(uid, other);
     // Only the caller's tabs refresh. The other side gets a plain list refresh
-    // when a friendship ended (same as an unfriend), and nothing on unblock.
+    // ONLY when a friendship or my own request to them ended (the same thing an
+    // unfriend or a cancel does), and nothing otherwise, so a block is not a signal.
     friendsNudge(uid);
-    if (ok && req.body.on) friendsNudge(other);
-    res.json({ ok });
+    if (r === 'ended') friendsNudge(other);
+    if (r === 'full') return res.json({ ok: false, reason: 'full' });
+    res.json({ ok: req.body.on ? !!r : true });
   } catch (err) { console.error('POST /me/blocks failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 app.get('/me/friends/status', async (req, res) => {
@@ -1003,7 +1005,7 @@ app.get('/me/friends/status', async (req, res) => {
   if (other == null || other === uid) return res.json({ status: 'none' });
   try {
     // `blocked` is only ever true for the caller's OWN block; being blocked is never revealed.
-    const mine = (await storage.getBlocks(uid)).some(p => p.id === other);
+    const mine = await storage.hasBlocked(uid, other);
     res.json({ status: mine ? 'none' : await storage.friendStatus(uid, other), blocked: mine });
   } catch (err) { res.status(503).json({ error: 'unavailable' }); }
 });
