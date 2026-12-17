@@ -6,7 +6,8 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
-const { removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
+const { removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive } = require('./dictionary');
+const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -326,8 +327,10 @@ app.post('/daily/submit', (req, res) => {
 
   // Valid answer: score it with the unified per-word score plus a speed bonus.
   session.usedWords.add(word);
-  const tier = getWordTier(word);
-  let points = getWordScore(word);
+  // Batch 81: graded with the table of the Daily's own UTC day, so every run of
+  // the same Daily uses the same grades.
+  const tier = getWordTier(word, session.date);
+  let points = getWordScore(word, session.date);
   if (elapsed < DAILY_FAST_MS) points += 5;
   session.score += points;
   session.streak += 1;
@@ -367,6 +370,7 @@ app.post('/daily/submit', (req, res) => {
   session.promptStartedAt = Date.now();
   res.json({
     valid: true, word, tier, points, score: session.score, streak: session.streak,
+    live: getWordLive(word, session.date), // batch 81: { base, tier, delta, trend } or null
     promptIndex: session.promptIndex, prompt: daily.prompts[session.promptIndex],
     total: DAILY_TOTAL,
     alphabet: [...session.alphabet],
@@ -773,6 +777,7 @@ app.post('/practice/answer', (req, res) => {
   practiceNextPrompt(s);
   res.json({
     valid: true, word, tier, points, score: s.score, streak: s.streak,
+    live: getWordLive(word), // batch 81
     lives: s.lives, round: s.round, prompt: s.prompt, timerMs: s.effTimerMs,
     alphabet: [...s.alphabet], alphabetCleared, bonusLetter,
   });
@@ -1333,6 +1338,7 @@ app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.ad
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
 app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
+app.get('/admin/api/live-rarity', adminRead(async () => liveRarity.adminView(storage))); // batch 81
 const ADMIN_FIELDS = ['displayName', 'bio', 'signatureWord', 'flairTitle', 'avatarAnimal'];
 app.post('/admin/api/action', async (req, res) => {
   const adminId = requireAdmin(req, res);
@@ -1674,6 +1680,7 @@ storage.init().then(async () => {
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
     startRankScheduler();
+    liveRarity.start(storage).catch(err => console.error('living rarity: start failed:', err.message)); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
   }
@@ -2772,6 +2779,7 @@ function handleScrambleSubmit(code, socket, word) {
     playerName: player.name,
     word: normalized,
     tier,
+    live: getWordLive(normalized), // batch 81
     score: points,
     prompt: game.prompt,
     firstTimeThisGame,
@@ -3348,6 +3356,7 @@ io.on('connection', (socket) => {
       playerName: current.name,
       word: normalized,
       tier,
+      live: getWordLive(normalized), // batch 81
       score: getWordScore(normalized), // lets clients spot a new game-high word
       prompt: game.prompt,             // so lists can highlight the substring
       firstTimeThisGame,

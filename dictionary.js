@@ -119,20 +119,60 @@ const tierV2 = new Map();
     tierV2.set(w, t);
   }
 }
-function rarityScore(word) {
-  const r = rarityV2.get(String(word).trim().toLowerCase());
-  return r == null ? 1 : r; // non-dictionary input grades as alien
-}
-function getWordTier(word) {
+// ── Living rarity hook (batch 81) ────────────────────────────────────────────
+// live-rarity.js may register a provider that returns a bounded tier shift for
+// a word on a given UTC day (dateInt YYYYMMDD, default today). With no provider
+// (BP_LIVE_RARITY off, or no database) every function below behaves exactly as
+// it did before: the base grade from tiers-v2.txt. The shift is clamped here as
+// well as where it is computed: at most 2 tiers down, at most 1 up, never below
+// COMMON, and never up into LEGENDARY.
+let liveDeltaProvider = null;
+function setLiveRarityProvider(fn) { liveDeltaProvider = typeof fn === 'function' ? fn : null; }
+const TIER_INDEX = { COMMON: 0, UNCOMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
+function baseWordTier(word) {
   return tierV2.get(String(word).trim().toLowerCase()) || 'LEGENDARY'; // non-dict input grades alien
+}
+function shiftTier(base, delta) {
+  const bi = TIER_INDEX[base];
+  let d = Math.max(-2, Math.min(1, delta | 0));
+  if (d > 0 && bi >= 3) d = 0; // fresh words never enter LEGENDARY
+  return TIER_NAMES[Math.max(0, bi + d)];
+}
+function liveDeltaOf(w, dateInt) {
+  if (!liveDeltaProvider || !tierV2.has(w)) return 0;
+  return liveDeltaProvider(w, dateInt) | 0;
+}
+// { base, tier, delta, trend } when today's living rarity moved this word, else null.
+function getWordLive(word, dateInt) {
+  const w = String(word).trim().toLowerCase();
+  const d = liveDeltaOf(w, dateInt);
+  if (!d) return null;
+  const base = baseWordTier(w), tier = shiftTier(base, d);
+  if (tier === base) return null;
+  return { base, tier, delta: TIER_INDEX[tier] - TIER_INDEX[base], trend: d < 0 ? 'down' : 'fresh' };
+}
+function rarityScore(word, dateInt) {
+  const w = String(word).trim().toLowerCase();
+  const r = rarityV2.get(w);
+  if (r == null) return 1; // non-dictionary input grades as alien
+  if (!liveDeltaProvider) return r;
+  // Living rarity on: order by live tier first, base rarity within the tier.
+  // (Tiers are cuts of the base rarity, so with no shift the order is unchanged.)
+  return TIER_INDEX[getWordTier(w, dateInt)] + r;
+}
+function getWordTier(word, dateInt) {
+  const w = String(word).trim().toLowerCase();
+  const base = tierV2.get(w) || 'LEGENDARY'; // non-dict input grades alien
+  const d = liveDeltaOf(w, dateInt);
+  return d ? shiftTier(base, d) : base;
 }
 // Transparent per-word score: tier base + length reward + letter hardness
 // (speed bonus added by the caller). Hard letters pay here, not in the tier,
 // so zyzzyva out-points same-tier easy-lettered words.
 const TIER_BASE = { COMMON: 1.0, UNCOMMON: 1.6, RARE: 2.6, EPIC: 4.0, LEGENDARY: 6.0 };
-function getWordScore(word) {
+function getWordScore(word, dateInt) {
   const w = String(word).trim().toLowerCase();
-  const tier = getWordTier(w);
+  const tier = getWordTier(w, dateInt);
   const lengthPts = 2 * Math.max(0, w.length - 3);
   return Math.round(10 * TIER_BASE[tier] + lengthPts + 6 * hardness(w));
 }
@@ -459,6 +499,10 @@ module.exports = {
   getWordTier,
   getWordScore,
   rarityScore,
+  baseWordTier,
+  getWordLive,
+  shiftTier,
+  setLiveRarityProvider,
   TIER_NAMES,
   generateDailyPrompts,
   letterBaseline,
