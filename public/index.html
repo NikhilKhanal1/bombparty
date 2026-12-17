@@ -5156,7 +5156,6 @@
       }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
       new MutationObserver(() => { clear(); refresh(); announce(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-scheme'] });
 
-      console.log('[ambient] engine ready, budget ' + CAP);
       return { register, announce, _cap: CAP, get liveCount() { return totalLive(); } };
     })();
 
@@ -13675,6 +13674,8 @@
         el._t = setTimeout(() => { el.textContent = ''; }, 1400);
       }
       document.addEventListener('keydown', (e) => {
+        // Batch 79: off for players. Turn on in the console with localStorage.setItem('bp-fx-debug', '1').
+        try { if (localStorage.getItem('bp-fx-debug') !== '1') return; } catch (err) { return; }
         if (e.key !== '`' || e.target.tagName === 'INPUT') return;
         const cx = window.innerWidth / 2;
         const cy = window.innerHeight / 2;
