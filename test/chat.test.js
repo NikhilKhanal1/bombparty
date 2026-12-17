@@ -56,9 +56,9 @@ const connected = c => (c.connected ? Promise.resolve() : once(c, 'connect'));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const dm = (c, toUserId, text) => new Promise(res => c.emit('dm_send', { toUserId, text }, res));
 const say = (c, text) => new Promise(res => c.emit('chat_message', { text }, res));
-async function makeRoom(c, name) {
+async function makeRoom(c, name, isPublic = true) {
   const joined = once(c, 'room_joined');
-  c.emit('create_room', { name, isPublic: false, deviceId: 'dev-' + name + RUN, mode: 'classic' });
+  c.emit('create_room', { name, isPublic, deviceId: 'dev-' + name + RUN, mode: 'classic' });
   return (await joined).code;
 }
 async function joinRoom(c, code, name) {
@@ -93,7 +93,7 @@ const befriend = async (a, b) => {
 };
 
 before(async () => {
-  await boot(MEM_PORT, {}, 'Server running');
+  await boot(MEM_PORT, { BP_ZOMBIE_SWEEP_MS: '300', BP_GRACE_MS: '6000' }, 'Server running');
   if (skip) return;
   await boot(PG_PORT, { DATABASE_URL: DB }, 'persistence: postgres');
   const { Client } = require('pg');
@@ -163,6 +163,119 @@ test('room chat: late joiners get the recent messages; refusals are acknowledged
   await err;
 });
 
+test('room chat: every line reaches each of three sockets exactly once', async () => {
+  const A = client(MEM), B = client(MEM), C = client(MEM);
+  await Promise.all([A, B, C].map(connected));
+  const code = await makeRoom(A, 'Uno');
+  await joinRoom(B, code, 'Dos'); await joinRoom(C, code, 'Tres');
+  const got = { A: [], B: [], C: [] };
+  A.on('chat_message', m => got.A.push(m.text)); B.on('chat_message', m => got.B.push(m.text)); C.on('chat_message', m => got.C.push(m.text));
+  await say(A, 'a1'); await say(B, 'b1'); await say(C, 'c1'); await say(A, 'a2');
+  // A repeated join of the same room must not seat the socket twice or double its lines.
+  B.emit('join_room', { code, name: 'Dos', deviceId: 'dev-Dos' + RUN });
+  await sleep(200);
+  await say(C, 'c2');
+  await sleep(300);
+  for (const k of ['A', 'B', 'C']) assert.deepEqual(got[k], ['a1', 'b1', 'c1', 'a2', 'c2'], k + ' saw each line once, in order');
+  const state = once(A, 'room_updated');
+  C.emit('leave_room');
+  assert.equal((await state).players.length, 2, 'no duplicate seat after the repeated join');
+});
+
+test('private rooms: a joiner only gets lines from after their own first join', async () => {
+  const A = client(MEM), B = client(MEM);
+  await Promise.all([A, B].map(connected));
+  const code = await makeRoom(A, 'Pri', false);
+  await say(A, 'before ben');
+  assert.deepEqual(await joinRoom(B, code, 'Ben'), [], 'the past is not shown to a new arrival');
+  await say(A, 'after ben');
+  // Ben refreshes (new socket, same device): he keeps what was said since he first came in.
+  B.close(); await sleep(200);
+  const B2 = client(MEM); await connected(B2);
+  assert.deepEqual((await joinRoom(B2, code, 'Ben')).map(m => m.text), ['after ben']);
+  // A different device arriving now sees nothing earlier, and no device id is ever sent.
+  const C = client(MEM); await connected(C);
+  const hist = once(C, 'chat_history'), roster = once(C, 'room_updated');
+  C.emit('join_room', { code, name: 'Cy', deviceId: 'dev-other' + RUN });
+  assert.deepEqual((await hist).messages, []);
+  assert.ok(!JSON.stringify(await roster).includes('dev-'), 'device ids stay on the server');
+});
+
+test('join_room: wrong codes are limited per socket', async () => {
+  const A = client(MEM), G = client(MEM);
+  await Promise.all([A, G].map(connected));
+  const code = await makeRoom(A, 'Host');
+  for (let i = 0; i < 10; i++) {
+    const e = once(G, 'join_error');
+    G.emit('join_room', { code: 'ZZ' + i, name: 'Guess', deviceId: 'dev-g' + RUN });
+    assert.match(await e, /not found/i);
+  }
+  const e = once(G, 'join_error');
+  G.emit('join_room', { code, name: 'Guess', deviceId: 'dev-g' + RUN });
+  assert.match(await e, /Too many wrong codes/, 'even a real code is refused during the wait');
+  // An ordinary player with a couple of typos is not affected.
+  const P = client(MEM); await connected(P);
+  for (const bad of ['QQ1', 'QQ2']) { const x = once(P, 'join_error'); P.emit('join_room', { code: bad, name: 'Typo', deviceId: 'dev-p' + RUN }); await x; }
+  await joinRoom(P, code, 'Typo');
+});
+
+test('rooms: entering a second room leaves the first', async () => {
+  const A = client(MEM), B = client(MEM), W = client(MEM);
+  await Promise.all([A, B, W].map(connected));
+  const one = await makeRoom(A, 'First');
+  await joinRoom(B, one, 'Mover');
+  const two = await makeRoom(W, 'Second');
+  const left = once(A, 'room_updated', s => s.players.length === 1);
+  await joinRoom(B, two, 'Mover');
+  await left;
+  const none = never(B, 'chat_message');
+  await say(A, 'only for room one');
+  await none;
+  // create_room from inside a room leaves it too; the emptied room closes.
+  const gone = once(W, 'room_updated', s => s.players.length === 1);
+  const three = await makeRoom(B, 'Mover');
+  await gone;
+  assert.notEqual(three, two);
+  // quick_play from a normal room leaves that room as well.
+  const qp = once(B, 'room_joined');
+  B.emit('quick_play', { name: 'Mover', deviceId: 'dev-Mover' + RUN, mode: 'classic' });
+  assert.equal((await qp).quickplay, true);
+  await sleep(200);
+  const err = once(A, 'join_error');
+  A.emit('join_room', { code: three, name: 'First', deviceId: 'dev-First' + RUN });
+  await err; // room three closed when its only player moved on
+});
+
+test('ghost rooms: a held seat is kept during a game and swept once the game is over', async () => {
+  const A = client(MEM), B = client(MEM), L = client(MEM);
+  await Promise.all([A, B, L].map(connected));
+  const code = await makeRoom(A, 'Hank');
+  B.emit('join_room', { code, name: 'Ivy', deviceId: 'dev-ivy' + RUN });
+  await once(B, 'room_joined');
+  A.emit('join_game'); B.emit('join_game');
+  await sleep(200);
+  const started = once(A, 'game_start');
+  A.emit('start_game');
+  await started;
+  B.close();
+  await sleep(900); // several sweeps pass: the grace seat must survive a running game
+  const B2 = client(MEM); await connected(B2);
+  const back = once(B2, 'rejoin_state');
+  B2.emit('join_room', { code, name: 'Ivy', deviceId: 'dev-ivy' + RUN });
+  await back;
+  // Now Ivy drops again and Hank leaves: the game is over, only a ghost seat remains.
+  B2.close();
+  await sleep(150);
+  A.emit('leave_room');
+  await sleep(900);
+  const list = once(L, 'lobby_update');
+  L.emit('lobby:subscribe');
+  assert.ok(!(await list).some(r => r.code === code), 'the empty room is gone well before the idle timeout');
+  const err = once(A, 'join_error');
+  A.emit('join_room', { code, name: 'Hank', deviceId: 'dev-Hank' + RUN });
+  await err;
+});
+
 test('inbox: one row per friend, newest first, with preview and unread count', { skip }, async () => {
   await wipe();
   const { ana, ben, cy, dee } = ids;
@@ -177,6 +290,9 @@ test('inbox: one row per friend, newest first, with preview and unread count', {
   let list = (await call(ana, '/me/dm/conversations')).body.conversations;
   assert.deepEqual(list.map(c => c.id), [ben, cy], 'the friend with messages comes first');
   assert.equal(list[0].unread, 2);
+  // The list is limited per account (30 a minute).
+  const burst = await Promise.all(Array.from({ length: 35 }, () => call(dee, '/me/dm/conversations')));
+  assert.ok(burst.some(r => r.status === 429) && burst.some(r => r.status === 200));
   assert.equal(list[0].online, true);
   assert.equal(list[0].last.mine, false);
   assert.equal(list[0].last.text, 'b'.repeat(80), 'the preview is cut to 80 characters');
@@ -239,6 +355,24 @@ test('seen: the sender is told once the friend reads, never while they appear of
   const stranger = never(A, 'dm_seen');
   await call(cy, '/me/dm/read', { userId: ana });
   await stranger;
+  // A locked reader clears their own count, but nothing is stamped and nobody is told.
+  const m4 = (await dm(A, ben, 'four')).message;
+  await db.query(`UPDATE accounts SET locked = true WHERE id = $1`, [ben]);
+  const lockedQuiet = never(A, 'dm_seen');
+  await call(ben, '/me/dm/thread?id=' + ana);
+  await call(ben, '/me/dm/read', { userId: ana });
+  await lockedQuiet;
+  assert.equal((await db.query(`SELECT seen_at, read_at FROM direct_messages WHERE id = $1`, [m4.id])).rows[0].seen_at, null);
+  await db.query(`UPDATE accounts SET locked = false WHERE id = $1`, [ben]);
+  // No longer friends: /me/dm/read still clears the count but never stamps seen_at.
+  const m5 = (await dm(A, ben, 'five')).message;
+  await db.query(`DELETE FROM friends WHERE a = LEAST($1::bigint, $2::bigint) AND b = GREATEST($1::bigint, $2::bigint)`, [ana, ben]);
+  const exQuiet = never(A, 'dm_seen');
+  assert.equal((await call(ben, '/me/dm/read', { userId: ana })).body.ok, true);
+  await exQuiet;
+  const row = (await db.query(`SELECT seen_at, read_at FROM direct_messages WHERE id = $1`, [m5.id])).rows[0];
+  assert.equal(row.seen_at, null);
+  assert.ok(row.read_at);
 });
 
 test('typing: friends only, rate limited, silent when appearing offline', { skip }, async () => {
@@ -302,6 +436,13 @@ test('room chat: a blocked player never reaches the blocker, live or in the repl
   // The replay after a reconnect is filtered the same way.
   const A2 = client(PG, ana); await connected(A2); await sleep(300);
   assert.deepEqual((await joinRoom(A2, code, 'Ana2')).map(m => m.text), ['from cy']);
+  // Someone who has left the room keeps their lines in the replay, without their account id.
+  B.emit('leave_room'); await sleep(200);
+  const A3 = client(PG, cy); await connected(A3); await sleep(300);
+  const replay = await joinRoom(A3, code, 'Cy3');
+  assert.equal(replay.find(m => m.text === 'from ben').uid, null);
+  assert.equal(replay.find(m => m.text === 'from cy').uid, cy);
+  await joinRoom(B, code, 'Ben');
   // Blocking mid-room takes effect at once; unblocking restores it.
   const C2 = client(PG, cy); await connected(C2); await sleep(200);
   await call(cy, '/me/blocks', { userId: ben, on: true });

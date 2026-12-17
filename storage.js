@@ -512,6 +512,10 @@ function createPgBackend(url) {
       const r = await pool.query(`SELECT 1 FROM blocks WHERE (user_id = $1 AND blocked_id = $2) OR (user_id = $2 AND blocked_id = $1)`, [a, b]);
       return r.rows.length > 0;
     },
+    async getBlockIds(uid) { // batch 84: ids only, for the per-socket room chat filter
+      const r = await pool.query(`SELECT blocked_id FROM blocks WHERE user_id = $1`, [uid]);
+      return r.rows.map(x => Number(x.blocked_id));
+    },
     async getBlocks(uid) {
       const r = await pool.query(
         `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal FROM blocks b JOIN accounts x ON x.id = b.blocked_id
@@ -621,12 +625,12 @@ function createPgBackend(url) {
       await pool.query(`DELETE FROM direct_messages WHERE created_at < now() - ($1 || ' days')::interval`, [String(days | 0)]);
     },
     // Batch 84: returns the newest message id that became visibly seen, or null.
-    // A reader who appears offline (or a `quiet` call) clears their own unread
+    // A reader who appears offline or is locked (or a `quiet` call) clears their own unread
     // count without ever stamping seen_at, so the sender learns nothing.
     async dmMarkRead(uid, other, quiet) {
       const r = await pool.query(
         `UPDATE direct_messages SET read_at = now(),
-           seen_at = CASE WHEN $3::boolean OR (SELECT appear_offline FROM accounts WHERE id = $1) THEN seen_at ELSE now() END
+           seen_at = CASE WHEN $3::boolean OR (SELECT appear_offline OR locked FROM accounts WHERE id = $1) THEN seen_at ELSE now() END
          WHERE to_id = $1 AND from_id = $2 AND read_at IS NULL RETURNING id, seen_at`, [uid, other, !!quiet]);
       let top = null;
       for (const x of r.rows) if (x.seen_at && (top == null || Number(x.id) > top)) top = Number(x.id);
@@ -643,8 +647,8 @@ function createPgBackend(url) {
          JOIN accounts x ON x.id = CASE WHEN f.a = $1 THEN f.b ELSE f.a END
          LEFT JOIN LATERAL (SELECT m.id, m.from_id, m.body, m.created_at FROM direct_messages m
            WHERE LEAST(m.from_id, m.to_id) = f.a AND GREATEST(m.from_id, m.to_id) = f.b ORDER BY m.id DESC LIMIT 1) lm ON true
-         LEFT JOIN LATERAL (SELECT COUNT(*)::int AS n FROM direct_messages m
-           WHERE m.to_id = $1 AND m.from_id = x.id AND m.read_at IS NULL) u ON true
+         LEFT JOIN (SELECT from_id, COUNT(*)::int AS n FROM direct_messages
+           WHERE to_id = $1 AND read_at IS NULL GROUP BY from_id) u ON u.from_id = x.id
          WHERE (f.a = $1 OR f.b = $1) AND f.status = 'accepted' AND NOT x.locked
            AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.user_id = f.a AND k.blocked_id = f.b) OR (k.user_id = f.b AND k.blocked_id = f.a))
          ORDER BY lm.id DESC NULLS LAST, lower(x.display_name), x.id`, [uid]);
@@ -1501,6 +1505,7 @@ function createMemoryBackend() {
     async isBlockedEither() { return false; },
     async hasBlocked() { return false; },
     async getBlocks() { return []; },
+    async getBlockIds() { return []; },
     async friendRespond() { return false; },
     async friendRemove() { return false; },
     async areFriends() { return false; },

@@ -739,7 +739,7 @@
     #hc-messages-btn .dm-badge { position: absolute; top: -6px; right: -6px; margin: 0; pointer-events: none; }
     /* On the narrowest phones a fifth header button would run into the logo: Messages
        stays in the avatar menu there and the avatar dot counts unread messages too. */
-    @media (max-width: 350px) { #header-controls:not(.docked) #hc-messages-btn { display: none; } }
+    @media (max-width: 364px) { #header-controls:not(.docked) #hc-messages-btn { display: none; } }
     .bp-dm-seen { align-self: flex-end; font-size: 10px; color: var(--text-muted); margin-top: -3px; }
     .bp-dm-typing { padding: 0 12px; font-size: 11px; font-style: italic; color: var(--text-muted); }
     .bp-dm-typing:not(:empty) { padding-bottom: 4px; }
@@ -748,7 +748,7 @@
     .inbox-row { cursor: pointer; }
     .inbox-row:hover { background: var(--surface-2); }
     button.bp-notice { pointer-events: auto; cursor: pointer; font-family: inherit; height: auto; box-shadow: 0 4px 16px var(--shadow); }
-    body.in-game button.bp-notice { bottom: auto; top: 64px; } /* clickable, so it must never sit on the word box or Submit */
+    button.bp-notice { bottom: auto; top: 64px; } /* clickable, so it sits at the top on every screen and never covers the word box, Submit or a lobby button */
     #chat-log p.chat-mention { font-weight: 600; }
     .fr-offline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 4px 0 12px; cursor: pointer; }
     .fr-offline input { width: 16px; height: 16px; margin: 0; flex: none; }
@@ -8937,14 +8937,29 @@
     });
     // Batch 84: the notice never shows the message itself (screen shares,
     // streams). Clicking it opens the conversation.
+    // Several arriving close together share ONE notice ("3 new messages").
+    let dmNote = null; // { el, count, from: Set, timer } while a notice is up
     function dmNotice(other) {
-      const name = friendNames.get(other);
-      const n = mk('button', 'bp-notice', `${name || 'A friend'} sent you a message`); n.type = 'button';
-      n.title = 'Open the conversation';
-      n.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
-      n.addEventListener('click', () => { n.remove(); if (name) openDm({ id: other, name }); else openInbox(); });
-      document.body.appendChild(n);
-      setTimeout(() => n.remove(), 4000);
+      if (!dmNote || !dmNote.el.isConnected) {
+        const el = mk('button', 'bp-notice'); el.type = 'button';
+        el.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
+        const note = dmNote = { el, count: 0, from: new Set(), timer: null };
+        el.addEventListener('click', () => {
+          clearTimeout(note.timer); el.remove(); if (dmNote === note) dmNote = null;
+          const only = note.from.size === 1 ? [...note.from][0] : null;
+          const name = only != null ? friendNames.get(only) : null;
+          if (name) openDm({ id: only, name }); else openInbox();
+        });
+        document.body.appendChild(el);
+      }
+      const note = dmNote;
+      note.count++; note.from.add(other);
+      const name = note.from.size === 1 ? friendNames.get(other) : null;
+      note.el.textContent = note.count === 1 ? `${name || 'A friend'} sent you a message`
+        : (name ? `${note.count} new messages from ${name}` : `${note.count} new messages`);
+      note.el.title = note.from.size === 1 ? 'Open the conversation' : 'Open your messages';
+      clearTimeout(note.timer);
+      note.timer = setTimeout(() => { note.el.remove(); if (dmNote === note) dmNote = null; }, 4000);
     }
     socket.on('dm_seen', (p) => { if (p && dmPanel && dmPanel.id === Number(p.userId)) dmPanel.seen(p.upTo); });
     socket.on('dm_typing', (p) => { if (p && dmPanel && dmPanel.id === Number(p.fromId)) dmPanel.showTyping(true); });
@@ -8956,7 +8971,7 @@
       const card = mk('div', 'bp-modal-card inv-card');
       card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Messages');
       backdrop.appendChild(card);
-      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); inboxModal = null; };
+      const close = () => { clearTimeout(waiting); backdrop.remove(); document.removeEventListener('keydown', onKey); inboxModal = null; };
       const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
       backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
       document.addEventListener('keydown', onKey);
@@ -8970,13 +8985,23 @@
       const done = mk('button', 'bp-btn-secondary', 'Done'); done.type = 'button'; done.addEventListener('click', close);
       row.append(fr, done); card.appendChild(row);
       document.body.appendChild(backdrop);
-      let seq = 0;
-      async function render() {
+      let seq = 0, lastFetch = 0, waiting = null, drawn = false;
+      // Refreshes while open are spaced at least 2 s apart (the last one always runs).
+      function render() {
+        const wait = 2000 - (Date.now() - lastFetch);
+        if (wait <= 0) return load();
+        if (!waiting) waiting = setTimeout(() => { waiting = null; if (backdrop.isConnected) load(); }, wait);
+      }
+      async function load() {
         const my = ++seq;
-        let convs = null;
-        try { const r = await fetch('/me/dm/conversations'); if (r.ok) convs = (await r.json()).conversations || []; } catch (e) { /* shown below */ }
+        lastFetch = Date.now();
+        let convs = null, status = 0;
+        try { const r = await fetch('/me/dm/conversations'); status = r.status; if (r.ok) convs = (await r.json()).conversations || []; } catch (e) { /* shown below */ }
         if (my !== seq || !backdrop.isConnected) return;
+        if (!convs && drawn) return; // keep the list that is already on screen
         list.textContent = '';
+        drawn = !!convs;
+        if (!convs && status === 429) { list.appendChild(mk('div', 'inv-empty', 'Too many refreshes. Wait a moment, then open Messages again.')); return; }
         if (!convs) { list.appendChild(mk('div', 'inv-empty', 'Could not load your messages. Close this and try again.')); return; }
         if (!convs.length) { list.appendChild(mk('div', 'inv-empty', 'No friends yet. Add a friend to start a conversation.')); return; }
         // The server count is the truth, except for the thread that is open right now.
@@ -9004,7 +9029,7 @@
         }
       }
       inboxModal = { render, close };
-      render();
+      load();
     }
     BP.openInbox = openInbox;
     (function () { // the header Messages button
@@ -11065,7 +11090,16 @@
     // Batch 84: lines carry the sender's account (so a block or a mute follows
     // them through a reconnect), the time as a tooltip, and a server id so a
     // replay after a refresh or reconnect never repeats a line.
-    let myChatName = '';
+    let myChatName = '', chatRoomCode = null;
+    // A different room starts with an empty log (line ids restart per room).
+    socket.on('room_joined', ({ code }) => { if (code !== chatRoomCode) { if (chatRoomCode != null) chatLog.textContent = ''; chatRoomCode = code; } });
+    // "@name" counts only as a whole word, and only for names of two or more characters.
+    function mentionsMe(text) {
+      const n = myChatName.trim();
+      if (n.length < 2) return false;
+      try { return new RegExp('(?<![\\p{L}\\p{N}_@])@' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_])', 'iu').test(String(text)); }
+      catch (e) { return false; }
+    }
     socket.on('room_updated', ({ players }) => { const me = (players || []).find(p => p.id === socket.id); if (me) myChatName = String(me.name || ''); });
     socket.on('seat_rebound', ({ oldId, newId }) => {
       if (mutedChat.has(oldId)) mutedChat.add(newId);
@@ -11091,7 +11125,7 @@
       if (uid != null) p.dataset.uid = uid;
       if (id != null) p.dataset.mid = Number(id);
       if (at) { const d = new Date(at); if (!isNaN(d)) p.title = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
-      const mention = playerId !== socket.id && myChatName && String(text).toLowerCase().includes('@' + myChatName.toLowerCase());
+      const mention = playerId !== socket.id && mentionsMe(text);
       if (mention) { p.classList.add('chat-mention'); if (!replay) bgBump(); }
       p.appendChild(document.createTextNode(`${name}: ${text}`));
       if (playerId && playerId !== socket.id) {
