@@ -179,6 +179,10 @@ function runFromRow(row) {
     name: row.name,
     score: row.score,
     round: row.round_reached,
+    // Batch 60: present only when the SELECT projects date_int.
+    dateInt: row.date_int != null ? Number(row.date_int) : undefined,
+    // Batch 60: present only when the SELECT projects device_id (never sent to clients).
+    deviceId: row.device_id !== undefined ? row.device_id : undefined,
     completed: words.length > 0 && row.round_reached === words.length,
     bestWord: best,
     words,
@@ -244,7 +248,7 @@ function createPgBackend(url) {
     },
     async getDailyRun(sessionId) {
       const res = await pool.query(
-        `SELECT session_id, name, score, round_reached, words
+        `SELECT session_id, name, score, round_reached, words, date_int, device_id
          FROM daily_runs WHERE session_id = $1`,
         [sessionId]
       );
