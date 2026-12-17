@@ -948,6 +948,17 @@
     .tc-locked .tc-name { color: var(--text-muted); }
     .tc-date { font-size: 11px; }
     .tc-prog { font-size: 11px; color: var(--text-muted); }
+    /* Batch 80: achievements list (plain on purpose; the visual pass comes later) */
+    .bp-notice.ach-toast { bottom: auto; top: 64px; width: max-content; max-width: calc(100vw / 0.9 - 32px); box-sizing: border-box; text-align: center; }
+    .ach-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-sizing: border-box; }
+    .ach-row.ach-earned { border-color: var(--trophy-border); }
+    .ach-row.ach-locked { opacity: 0.6; }
+    .ach-main { flex: 1; min-width: 0; }
+    .ach-name { font-size: 14px; font-weight: 500; color: var(--text); }
+    .cr-tabs { flex-wrap: wrap; } .cr-pill { white-space: nowrap; } /* four tabs fit a phone */
+    .ach-desc { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+    .ach-side { font-size: 12px; color: var(--text-muted); text-align: right; white-space: nowrap; }
+    .ach-tier { font-size: 11px; color: var(--text-muted); text-transform: capitalize; }
     .tc-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
     .tc-plaque { background: var(--surface); border: 1px solid color-mix(in srgb, var(--gold-1) 60%, transparent); border-radius: 8px; padding: 14px 18px; position: relative; overflow: hidden; box-sizing: border-box; }
     .tc-word { font-size: 20px; font-weight: 500; letter-spacing: 1.5px; color: var(--gold-1); }
@@ -7274,6 +7285,7 @@
 
         if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic);
         else if (activeTab === 'trophies') renderTrophyCase();
+        else if (activeTab === 'achievements') renderAchievements(isPublic); // batch 80
         else renderVault(vault, ov, ranks, displayName, isPublic);
       }
 
@@ -7487,6 +7499,7 @@
         tabs.appendChild(mk('overview', 'Overview'));
         tabs.appendChild(mk('vault', 'Vault'));
         tabs.appendChild(mk('trophies', 'Trophy Case'));
+        tabs.appendChild(mk('achievements', 'Achievements')); // batch 80
         return tabs;
       }
 
@@ -7822,6 +7835,57 @@
           a.onfinish = () => s.remove();
         }
       }
+      // ── Achievements (batch 80) ── a plain grouped list. Your own page shows
+      // the whole catalogue with progress (hidden ones masked by the server);
+      // someone else's page shows only what they have earned.
+      function achDate(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
+      function achList(host, list, categories, total, earnedCount) {
+        const head = el('div', 'tc-head');
+        head.appendChild(el('span', 'tc-head-label', 'Achievements'));
+        head.appendChild(el('span', 'tc-head-count', earnedCount + ' / ' + total));
+        host.appendChild(head);
+        if (!list.length) { host.appendChild(el('div', 'cr-empty', 'No achievements yet.')); return; }
+        (categories || []).forEach((cat) => {
+          const items = list.filter(a => a.category === cat.id);
+          if (!items.length) return;
+          const sec = section(String(cat.name) + ' (' + items.filter(a => a.earned_at).length + ' / ' + items.length + ')');
+          items.forEach((a) => {
+            const row = el('div', 'ach-row ' + (a.earned_at ? 'ach-earned' : 'ach-locked'));
+            const main = el('div', 'ach-main');
+            main.appendChild(el('div', 'ach-name', String(a.name || '')));
+            if (a.desc) main.appendChild(el('div', 'ach-desc', String(a.desc)));
+            row.appendChild(main);
+            const side = el('div', 'ach-side');
+            if (a.tier) side.appendChild(el('div', 'ach-tier', String(a.tier)));
+            if (a.earned_at) side.appendChild(el('div', null, achDate(a.earned_at)));
+            else if (a.progress) side.appendChild(el('div', null, Number(a.progress.have).toLocaleString() + ' / ' + Number(a.progress.need).toLocaleString()));
+            else side.appendChild(el('div', null, 'Locked'));
+            row.appendChild(side);
+            sec.appendChild(row);
+          });
+          host.appendChild(sec);
+        });
+      }
+      let achLoadSeq = 0;
+      function renderAchievements(isPublic) {
+        const host = el('div', 'cr-section');
+        inner.appendChild(host);
+        if (isPublic) {
+          const a = (data && data.achievements) || { total: 0, categories: [], earned: [] };
+          achList(host, a.earned || [], a.categories || [], a.total || 0, (a.earned || []).length);
+          return;
+        }
+        if (ownAccountId() == null) { host.appendChild(el('div', 'cr-empty', 'Sign in to earn achievements.')); return; }
+        host.appendChild(el('div', 'cr-empty', 'Loading...'));
+        const seq = ++achLoadSeq;
+        fetch('/me/achievements', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).catch(() => null).then((v) => {
+          if (seq !== achLoadSeq || !host.isConnected) return; // the screen moved on
+          host.innerHTML = '';
+          if (!v || !v.available) { host.appendChild(el('div', 'cr-empty', 'Achievements are not available right now.')); return; }
+          achList(host, v.achievements || [], v.categories || [], v.total || 0, v.earned || 0);
+        });
+      }
+
       function renderTrophyCase() {
         const trophies = (data && data.trophies) || [];
         const legendaries = (data && data.legendaries) || [];
@@ -9503,6 +9567,31 @@
       render();
     }
     BP.openFriends = openFriendsModal;
+    // Batch 80: an achievement unlocked for this account. Notices show at the
+    // top of the screen (never over the word box or Submit), one at a time
+    // through a single queue, about 3.5 s each. More than three waiting at once
+    // collapse into one "And N more" line.
+    const achToasts = [];
+    let achToastBusy = false;
+    function achToastNext(waited) {
+      if (!achToasts.length) { achToastBusy = false; return; }
+      achToastBusy = true;
+      // The clickable message notice uses the same spot: let it finish first.
+      if (document.querySelector('button.bp-notice') && (waited || 0) < 12) { setTimeout(() => achToastNext((waited || 0) + 1), 500); return; }
+      const n = mk('div', 'bp-notice ach-toast', achToasts.shift().text);
+      n.setAttribute('role', 'status');
+      document.body.appendChild(n);
+      setTimeout(() => { n.remove(); achToastNext(0); }, 3500);
+    }
+    socket.on('achievement_unlocked', (p) => {
+      const list = (p && Array.isArray(p.unlocked)) ? p.unlocked : [];
+      for (const a of list) achToasts.push({ text: 'Achievement unlocked: ' + String((a && a.name) || '').slice(0, 60), n: 1 });
+      if (achToasts.length > 3) {
+        const more = achToasts.splice(3).reduce((n, t) => n + t.n, 0); // an earlier "more" line keeps its count
+        achToasts.push({ text: 'And ' + more + ' more achievements unlocked', n: more });
+      }
+      if (!achToastBusy) achToastNext(0);
+    });
     socket.on('friends_changed', (p) => {
       if (p && p.kind === 'request' && BP.notice && !mutedInviters().has(Number(p.fromId))) BP.notice(`${String(p.fromName || 'Someone')} sent you a friend request`);
       if (p && p.kind === 'accepted' && p.fromName && BP.notice) BP.notice(`${String(p.fromName)} is now your friend`);

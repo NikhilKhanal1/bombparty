@@ -82,7 +82,7 @@
 (() => {
   const main = document.getElementById('main');
   const nav = document.getElementById('nav');
-  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['log', 'Log'], ['rarity', 'Rarity']];
+  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['rarity', 'Rarity'], ['log', 'Log']];
   let tab = (location.hash || '#overview').slice(1);
   if (!TABS.some(t => t[0] === tab)) tab = 'overview';
   let counts = { reports: 0, feedback: 0 };
@@ -478,6 +478,58 @@
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions'); a.appendChild(btn('Undo', () => api('/admin/api/word', { word: r.word, change: 'clear' })));
           tr.appendChild(td(a));
+          return tr;
+        }));
+      } else if (tab === 'achievements') { // batch 80: unlock counts, most earned first
+        const d = await api('/admin/api/achievements'); if (stale()) return;
+        main.innerHTML = '';
+        const never = d.achievements.filter(a => !a.count).length;
+        main.appendChild(el('p', 'muted', num(d.unlocks) + ' unlocks across ' + num(d.earners) + ' of ' + num(d.accounts) + ' accounts. ' + num(never) + ' of ' + num(d.achievements.length) + ' achievements have never been earned.'));
+        // Backfill: a two-step button (it touches every account), then live progress.
+        const bf = el('div', 'actions');
+        const go = el('button', '', 'Backfill from history'); go.type = 'button';
+        const note = el('p', 'muted');
+        const last = d.backfill && d.backfill.last;
+        const idleText = last ? (last.error ? 'Last backfill failed (' + fmtDate(last.at) + ').' : 'Last backfill ' + fmtDate(last.at) + ': ' + num(last.accounts) + ' accounts checked, ' + num(last.awarded) + ' awarded, ' + num(last.failed) + ' failed.')
+          : 'Backfill works out what existing accounts already earned from their history. It is safe to run again.';
+        note.textContent = idleText;
+        const watch = async () => {
+          go.disabled = true; go.textContent = 'Backfill running';
+          for (;;) {
+            if (stale() || tab !== 'achievements') return;
+            let st = null; try { st = await api('/admin/api/achievements/backfill'); } catch (e) { /* keep trying */ }
+            if (stale() || tab !== 'achievements') return;
+            if (st && !st.running) { load(); return; }
+            const p = st && st.progress;
+            note.textContent = p && p.total ? 'Backfill running: ' + num(p.done) + ' of ' + num(p.total) + ' accounts, ' + num(p.awarded) + ' awarded, ' + num(p.failed) + ' failed.' : 'Backfill starting...';
+            await new Promise(r => setTimeout(r, 1500));
+          }
+        };
+        let armed = false, disarm = null;
+        go.addEventListener('click', async () => {
+          if (!armed) {
+            armed = true; go.textContent = 'Confirm: backfill all ' + num(d.accounts) + ' accounts'; go.classList.add('warn');
+            disarm = setTimeout(() => { armed = false; go.textContent = 'Backfill from history'; go.classList.remove('warn'); }, 6000);
+            return;
+          }
+          clearTimeout(disarm); go.classList.remove('warn'); go.disabled = true;
+          try { await api('/admin/api/achievements/backfill', {}); watch(); }
+          catch (e) { go.disabled = false; armed = false; go.textContent = 'Backfill from history'; note.textContent = 'Could not start the backfill.'; }
+        });
+        bf.appendChild(go);
+        main.appendChild(bf);
+        main.appendChild(note);
+        if (d.backfill && d.backfill.running) watch();
+        const rows = d.achievements.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+        main.appendChild(table(['Achievement', 'Category', 'Tier', 'Earned by', 'Share of accounts'], rows, r => {
+          const tr = el('tr');
+          const name = el('div'); name.appendChild(document.createTextNode(r.name));
+          if (r.hidden) { name.appendChild(document.createTextNode(' ')); name.appendChild(el('span', 'tag', 'hidden')); }
+          tr.appendChild(td(name));
+          tr.appendChild(td(r.category, 'muted'));
+          tr.appendChild(td(r.tier, 'muted'));
+          tr.appendChild(td(num(r.count)));
+          tr.appendChild(td(d.accounts ? (Math.round(1000 * r.count / d.accounts) / 10) + '%' : '-', 'muted'));
           return tr;
         }));
       } else if (tab === 'log') {
