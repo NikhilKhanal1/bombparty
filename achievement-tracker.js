@@ -192,7 +192,10 @@ function createTracker({
     if (histNeeded(acc) && now() >= acc.histRetryAt) {
       try {
         const firstTime = Number(acc.st.counters[A.BF_STAT] || 0) < A.BACKFILL_VERSION;
-        const cutApp = firstTime && acc.firstAt != null ? Math.min(acc.firstAt, started) : started;
+        // Cut history at the oldest event not applied yet, so a word that is both
+        // already saved in word_events and still waiting here is never counted twice.
+        const oldestPending = acc.pending.length ? acc.pending[0].at : Infinity;
+        const cutApp = Math.min(started, oldestPending, firstTime && acc.firstAt != null ? acc.firstAt : Infinity);
         const before = await dbTime(cutApp);
         const h = await op(() => storage.achHistory(uid, before));
         applyTo(acc, [...A.historyOps(acc.st.counters, h), { stat: A.BF_STAT, set: A.BACKFILL_VERSION }]);
@@ -333,6 +336,8 @@ function createTracker({
     track(uid, (counters) => {
       const acc = accounts.get(uid);
       const day = A.dateIntToDay(run.dateInt);
+      // Only the first run STARTED that day counts, so a second tab cannot replay known prompts for credit.
+      // (Once the server resumes a Daily instead of restarting it, an abandoned start can no longer block the real run.)
       if (acc && acc.daily && acc.daily.day === day && run.sessionId != null && acc.daily.gameId !== String(run.sessionId)) return []; // not the run that counts
       return A.dailyOps(counters, run);
     });

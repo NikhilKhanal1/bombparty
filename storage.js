@@ -1058,7 +1058,7 @@ function createPgBackend(url) {
       await pool.query(`DELETE FROM live_rarity_words WHERE date_int = $1`, [dateInt]);
       await pool.query(`DELETE FROM live_rarity_days WHERE date_int = $1`, [dateInt]);
     },
-    async close() { await pool.end(); }, // batch 81: lets a test that uses this backend directly exit cleanly
+    async close() { await pool.end(); if (achPool) await achPool.end().catch(() => {}); }, // batch 81: lets a test that uses this backend directly exit cleanly
     async pruneLiveRaritySnapshots(beforeDateInt) {
       await pool.query(`DELETE FROM live_rarity_words WHERE date_int < $1`, [beforeDateInt]);
       await pool.query(`DELETE FROM live_rarity_days WHERE date_int < $1`, [beforeDateInt]);
