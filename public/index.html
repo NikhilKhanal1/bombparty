@@ -732,7 +732,7 @@
     .bp-dm .bp-dm-send { height: 34px; padding: 0 14px; flex: none; }
     @media (max-width: 360px) { .bp-dm { left: 14px; right: 14px; width: auto; } }
     .fr-offline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 4px 0 12px; cursor: pointer; }
-    .fr-offline input { width: 16px; height: 16px; margin: 0; }
+    .fr-offline input { width: 16px; height: 16px; margin: 0; flex: none; }
     .fr-offline-hint { flex-basis: 100%; font-size: 12px; color: var(--text-muted); margin-left: 24px; }
     .fr-head { font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--text-muted); padding: 12px 4px 4px; }
     .fr-head:first-child { padding-top: 0; }
@@ -8640,14 +8640,17 @@
       // Batch 68: appear offline. Friends see no green dot and cannot see or join your room.
       const offRow = mk('label', 'fr-offline');
       const offBox = mk('input'); offBox.type = 'checkbox';
-      offRow.append(offBox, mk('span', null, 'Appear offline'), mk('span', 'fr-offline-hint', 'Friends cannot see when you are on or which room you are in.'));
+      offBox.disabled = true; // until the server says what the setting really is
+      let offSaving = false;
+      offRow.append(offBox, mk('span', null, 'Appear offline'), mk('span', 'fr-offline-hint', 'Friends and recent players see you as offline and cannot invite you. Messages still arrive.'));
       offBox.addEventListener('change', async () => {
-        offBox.disabled = true;
+        offSaving = true; offBox.disabled = true;
+        const fail = () => { offBox.checked = !offBox.checked; if (BP.notice) BP.notice('Could not change that. Try again.'); };
         try {
           const r = await fetch('/me/appear-offline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: offBox.checked }) });
-          if (!r.ok) { offBox.checked = !offBox.checked; if (BP.notice) BP.notice('Could not change that. Try again.'); }
-        } catch (e) { offBox.checked = !offBox.checked; }
-        offBox.disabled = false;
+          if (!r.ok) fail();
+        } catch (e) { fail(); }
+        offSaving = false; offBox.disabled = false; offBox.focus();
       });
       card.appendChild(offRow);
       const list = mk('div', 'inv-list fr-list');
@@ -8667,7 +8670,7 @@
         } catch (e) { /* render what we have */ }
         if (my !== seq) return;
         for (const p of f.friends) friendNames.set(p.id, p.name);
-        if (f.me && !offBox.disabled) offBox.checked = !!f.me.appearOffline;
+        if (f.me && !offSaving) { offBox.checked = !!f.me.appearOffline; offBox.disabled = false; }
         setFriendBadge(f.incoming.length);
         list.textContent = '';
         const head = t => list.appendChild(mk('div', 'fr-head', t));

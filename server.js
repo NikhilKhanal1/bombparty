@@ -902,6 +902,7 @@ function userPayload(acct) {
 // other side's open tabs get a 'friends_changed' nudge so lists stay current.
 const FRIEND_REQ_MAX = 20, FRIEND_REQ_WINDOW_MS = 60 * 60 * 1000;
 const friendReqLog = new Map(); // uid -> [at]
+const offlineToggleLog = new Map(); // uid -> [at], batch 68
 const friendNudgeAt = new Map(); // "from:to" -> last time `to` was shown a request notice from `from`
 const FRIEND_NUDGE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 // Ids arrive as JSON numbers or digit strings only (true, [15], 1e300 are refused).
@@ -930,7 +931,7 @@ function friendRoom(uid) {
   return busy ? { private: true } : null;
 }
 // Batch 68: someone who chose to appear offline looks exactly like someone who
-// is offline: no green dot, no room. The flag itself never leaves the server.
+// is offline: no green dot, no room. The flag is only ever sent to its owner.
 const friendView = ({ appearOffline, ...p }) => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player', online: !appearOffline && onlineUsers.has(p.id) });
 const hiddenIds = list => new Set(list.filter(p => p.appearOffline).map(p => p.id));
 function friendAuth(req, res) {
@@ -955,11 +956,14 @@ app.get('/me/friends', async (req, res) => {
 app.post('/me/appear-offline', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   if (!req.body || typeof req.body.on !== 'boolean') return res.status(400).json({ error: 'invalid' });
+  const now = Date.now();
+  const log = (offlineToggleLog.get(uid) || []).filter(t => now - t < 60000);
+  if (log.length >= 10) { offlineToggleLog.set(uid, log); return res.status(429).json({ error: 'rate' }); }
+  log.push(now); offlineToggleLog.set(uid, log);
   try {
     await storage.setAppearOffline(uid, req.body.on);
-    // Friends' open lists refresh so the change shows at once.
-    const f = await storage.getFriends(uid);
-    for (const p of f.friends) friendsNudge(p.id);
+    // Only the caller's own tabs are told. Friends are NOT nudged: a real
+    // disconnect never refreshes their lists, so a toggle must not either.
     friendsNudge(uid);
     res.json({ appearOffline: req.body.on });
   } catch (err) { console.error('POST /me/appear-offline failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
@@ -1662,6 +1666,7 @@ setInterval(() => { // drop stale invite bookkeeping so the maps never grow with
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
   for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
   for (const [k, t] of friendNudgeAt) if (now - t > FRIEND_NUDGE_COOLDOWN_MS) friendNudgeAt.delete(k);
+  for (const [k, v] of offlineToggleLog) { const f = v.filter(t => now - t < 60000); if (f.length) offlineToggleLog.set(k, f); else offlineToggleLog.delete(k); }
   for (const [k, v] of friendReqLog) { const f = v.filter(t => now - t < FRIEND_REQ_WINDOW_MS); if (f.length) friendReqLog.set(k, f); else friendReqLog.delete(k); }
   for (const [k, v] of inviteInbox) { const f = v.filter(t => now - t < INVITE_RATE_WINDOW_MS); if (f.length) inviteInbox.set(k, f); else inviteInbox.delete(k); }
 }, 60000).unref();
@@ -3367,13 +3372,13 @@ io.on('connection', (socket) => {
       if (!(await storage.areFriends(from, to)) && !(await storage.hasPlayedWith(from, to))) return reply(false, 'unavailable');
       const acct = await storage.getAccount(from);
       if (!acct || acct.locked) return reply(false, 'not_allowed');
-      // Batch 68: someone appearing offline gets no invites, same answer as offline.
       const target = await storage.getAccount(to);
-      if (!target || target.appearOffline) return reply(false, 'unavailable');
       // Re-check after the awaits: the sender may have left or the room closed.
       if (socket.data.uid !== from || socket.data.roomCode !== code || rooms[code] !== room) return reply(false, 'no_room');
+      // Batch 68: appearing offline and really offline are one check with one
+      // answer, placed after the room re-check so no ordering can tell them apart.
       const targets = onlineUsers.get(to);
-      if (!targets || !targets.size) return reply(false, 'unavailable');
+      if (!target || target.appearOffline || !targets || !targets.size) return reply(false, 'unavailable');
       const inbox = (inviteInbox.get(to) || []).filter(t => now - t < INVITE_RATE_WINDOW_MS);
       if (inbox.length >= INVITE_INBOX_MAX) { inviteInbox.set(to, inbox); return reply(false, 'unavailable'); }
       const fromName = isAllowedIdentityText(acct.displayName || '') ? acct.displayName : 'Player';
