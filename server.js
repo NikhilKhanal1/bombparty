@@ -4388,6 +4388,18 @@ io.on('connection', (socket) => {
         broadcastRoom(code);
         if (game.mode === 'sabotage') broadcastSabotageOnline(); // still in-match until expiry
         console.log(`user disconnected (grace held) ${seat.name}`);
+        // Batch 87: the same device may already be in this room on a newer
+        // connection (a phone that changed networks reconnects before the old
+        // connection is noticed dead, and so joined as a watcher). Hand it the seat now.
+        if (seat.deviceId) {
+          const twin = room.players.find(p => p.id !== socket.id && !p.disconnectedAt && p.deviceId === seat.deviceId
+            && !game.players.some(g => g.id === p.id));
+          const twinSocket = twin && io.sockets.sockets.get(twin.id);
+          if (twinSocket && twinSocket.data.roomCode === code) {
+            room.players = room.players.filter(p => p !== twin); // the seat's own entry is re-keyed to this connection
+            try { rebindSeat(code, seat, twinSocket); } catch (err) { console.error('seat handover failed:', err.message); }
+          }
+        }
         return;
       }
     }

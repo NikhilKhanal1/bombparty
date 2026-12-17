@@ -196,6 +196,42 @@ test('one seat per person: between games the newest tab takes the seat and host,
   for (const c of [A, A2, B]) c.emit('leave_room');
 });
 
+test('a newer connection from the same device inherits the game seat when the old one drops', async () => {
+  const A = client(), B = client();
+  const d = dev();
+  A.emit('create_room', { name: 'Ann', deviceId: d });
+  const { code } = await once(A, 'room_joined');
+  B.emit('join_room', { code, name: 'Bea', deviceId: dev() });
+  await once(B, 'room_joined');
+  A.emit('join_game'); B.emit('join_game');
+  await once(B, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  const started = once(B, 'turn_start');
+  A.emit('start_game');
+  await started;
+  // The phone reconnects on a new connection while the old one still looks alive: it is a watcher.
+  const A2 = client();
+  A2.emit('join_room', { code, name: 'Ann', deviceId: d });
+  await once(A2, 'room_joined');
+  // A stranger watching must never be handed the seat.
+  const S = client();
+  S.emit('join_room', { code, name: 'Sly', deviceId: dev() });
+  await once(S, 'room_joined');
+  const rebound = once(B, 'seat_rebound');
+  const state = once(A2, 'rejoin_state');
+  const oldId = A.id, newId = A2.id;
+  const updated = once(B, 'room_updated', x => x.players.some(p => p.id === newId && p.inGame));
+  A.close();
+  const rb = await rebound;
+  assert.equal(rb.oldId, oldId);
+  assert.equal(rb.newId, A2.id);
+  await state;
+  const r = await updated;
+  assert.equal(r.players.filter(p => p.name === 'Ann').length, 1, 'one entry for the player, not two');
+  assert.equal(r.hostId, A2.id);
+  assert.ok(!r.players.find(p => p.id === S.id).inGame);
+  for (const c of [A2, B, S]) c.emit('leave_room');
+});
+
 test('quick play rooms ignore update_settings; the room says how many games it has played', async () => {
   const A = client(), B = client();
   for (const c of [A, B]) c.on('room_joined', ({ quickplay }) => { if (quickplay) c.emit('join_game'); });
