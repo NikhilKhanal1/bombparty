@@ -897,6 +897,21 @@ function userPayload(acct) {
   };
 }
 
+// Batch 62: the signed-in player's recent co-players (groundwork for friends).
+app.get('/me/played-with', async (req, res) => {
+  if (!authEnabled()) return res.json({ players: [] });
+  const sess = readSession(req);
+  if (!sess) return res.status(401).json({ error: 'auth_required' });
+  try {
+    const players = await storage.getPlayedWith(sess.uid, 20);
+    // Blocked names show as "Player" (as the seeding code does) so the list never comes back short.
+    res.json({ players: players.map(p => isAllowedIdentityText(p.name) ? p : { ...p, name: 'Player' }) });
+  } catch (err) {
+    console.error('GET /me/played-with failed:', err.message);
+    res.status(503).json({ error: 'unavailable' });
+  }
+});
+
 app.get('/me', async (req, res) => {
   if (!authEnabled()) return res.json({ user: null });
   const sess = readSession(req);
@@ -1813,6 +1828,7 @@ function rebindSeat(code, seat, socket) {
   // Batch 42: the rebinding socket's identity wins - the same human may have
   // signed in between disconnect and reconnect. Guests (null) leave it null.
   seat.userId = socket.data.uid ?? null;
+  if (seat.userId != null && room.game && room.game.seatUserIds) room.game.seatUserIds.add(seat.userId); // batch 62
   const rp = room.players.find(p => p.id === oldId);
   if (rp) { rp.id = newId; rp.disconnectedAt = null; rp.userId = socket.data.uid ?? null; }
   if (room.hostId === oldId) room.hostId = newId;
@@ -2216,6 +2232,15 @@ function endGame(code, winner) {
   // Tier distribution of the game, for later calibration from live logs.
   console.log(`[tiers] room=${code} words=${totalWords} C=${gameTiers.COMMON} U=${gameTiers.UNCOMMON} R=${gameTiers.RARE} E=${gameTiers.EPIC} L=${gameTiers.LEGENDARY}`);
 
+  // Batch 62: remember who played together (signed-in seats only, real games
+  // only: a game needs at least one accepted word to count, by anyone,
+  // including a player who has since left).
+  if (game.usedWords && game.usedWords.size > 0) {
+    // Everyone seated at any point, including players who left before the end.
+    const uids = [...(game.seatUserIds || []), ...game.players.map(p => p.userId)].filter(u => u != null);
+    if (uids.length >= 2) storage.recordPlayedWith(uids).catch(err => console.error('played_with insert failed:', err.message));
+  }
+
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
   // Batch 59 review: a seat whose socket dropped mid-game had its grace timer
@@ -2555,6 +2580,7 @@ function beginGame(code) {
     room.game = {
       started: true,
       gameId: randomUUID(),
+      seatUserIds: new Set(seats.map(x => x.userId).filter(u => u != null)), // batch 62
       mode: 'scramble',
       settings: { ...room.settings },
       usedWords: new Set(),   // every claimed word this game (prior rounds + this one)
@@ -2585,6 +2611,7 @@ function beginGame(code) {
   room.game = {
     started: true,
     gameId: randomUUID(), // one id per game instance, for word events
+    seatUserIds: new Set(seats.map(x => x.userId).filter(u => u != null)), // batch 62
     mode, // 'classic' | 'sabotage' (scramble returned above)
     settings: { ...room.settings },
     usedWords: new Set(),
