@@ -739,6 +739,13 @@
     button.fr-chip { display: inline-block; vertical-align: middle; height: auto; padding: 0 8px; margin: -2px 0 -2px 4px; border-radius: 999px; border: 1px solid var(--border); background: transparent; box-shadow: none; color: var(--text-muted); font: inherit; font-size: 11px; font-weight: 600; line-height: 16px; cursor: pointer; text-decoration: none; }
     button.fr-chip:hover:not(:disabled) { color: var(--text); border-color: var(--text-muted); }
     button.fr-chip:disabled { cursor: default; opacity: 0.7; }
+    /* In a room the header docks into a narrow rail: feedback lives on the home screen only. */
+    #header-controls.docked #hc-feedback-btn { display: none; }
+    .fb-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0 12px; }
+    .fb-kinds .cr-pick-opt:last-child { grid-column: 1 / -1; }
+    .fb-text { resize: vertical; min-height: 84px; font-family: inherit; }
+    .fb-hint { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
+    .fb-hint:not(:empty) { margin-bottom: 10px; }
     .fr-head { font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--text-muted); padding: 12px 4px 4px; }
     .fr-head:first-child { padding-top: 0; }
     .inv-row button.fr-name { background: none; border: none; box-shadow: none; border-radius: 0; text-align: left; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; padding: 0; height: auto; transform: none; }
@@ -4585,6 +4592,9 @@
     </button>
     <button id="hc-audio-btn" class="icon-btn" title="Audio settings" aria-label="Audio settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+    </button>
+    <button id="hc-feedback-btn" class="icon-btn" title="Send feedback" aria-label="Send feedback">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
     </button>
     <div id="lh-account"></div>
   </div>
@@ -8499,6 +8509,83 @@
     }
     inviteBtn.addEventListener('click', openInviteModal);
 
+    // ── Batch 72: feedback (suggest a word, flag a word, feature idea, bug, anything else) ──
+    let fbOpen = null; // { card, hint } while the feedback window is open
+    // Typing feedback is never pulled into the word box when a turn starts (same rule as private messages).
+    BP.fbTyping = () => !!(fbOpen && fbOpen.card.contains(document.activeElement));
+    BP.fbTurnHint = () => { if (fbOpen) fbOpen.hint.textContent = 'It is your turn. Close this to play.'; };
+    function openFeedback() {
+      if (fbOpen) return;
+      const opener = document.activeElement;
+      const backdrop = mk('div', 'bp-modal-backdrop');
+      const card = mk('div', 'bp-modal-card inv-card');
+      card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', 'Send feedback');
+      backdrop.appendChild(card);
+      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); fbOpen = null; if (opener && opener.isConnected && opener.focus) opener.focus(); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+      backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+      document.addEventListener('keydown', onKey);
+      card.appendChild(mk('div', 'bp-modal-title', 'Send feedback'));
+      const KINDS = [['word_add', 'Add a word', 'A real word the game rejected.'], ['word_remove', 'Remove a word', 'A word the game accepts that should not count.'],
+        ['feature', 'Feature idea', 'Something you wish the game had.'], ['bug', 'Something is broken', 'What happened, and what you expected.'], ['other', 'Anything else', '']];
+      const picks = mk('div', 'fb-kinds'); let kind = null; const btns = [];
+      const wordIn = mk('input', 'cr-report-note'); wordIn.type = 'text'; wordIn.maxLength = 45; wordIn.placeholder = 'The word'; wordIn.setAttribute('aria-label', 'The word'); wordIn.style.display = 'none';
+      const text = mk('textarea', 'cr-report-note fb-text'); text.maxLength = 2000; text.rows = 4; text.setAttribute('aria-label', 'Your message');
+      const hint = mk('div', 'fb-hint');
+      const row = mk('div', 'bp-modal-row right');
+      const cancel = mk('button', 'bp-btn-secondary', 'Cancel'); cancel.type = 'button'; cancel.addEventListener('click', close);
+      const send = mk('button', 'bp-btn-primary', 'Send'); send.type = 'button'; send.disabled = true;
+      const isWord = () => kind === 'word_add' || kind === 'word_remove';
+      const ready = () => { send.disabled = !kind || (isWord() ? !/^[a-zA-Z]{2,45}$/.test(wordIn.value.trim()) : !text.value.trim()); };
+      for (const [k, label, tip] of KINDS) {
+        const b = mk('button', 'cr-pick-opt', label); b.type = 'button';
+        b.addEventListener('click', () => {
+          kind = k; btns.forEach(x => x.classList.toggle('sel', x === b));
+          wordIn.style.display = isWord() ? '' : 'none';
+          text.placeholder = isWord() ? 'Anything to add? (optional)' : tip;
+          hint.textContent = ''; ready(); (isWord() ? wordIn : text).focus();
+        });
+        btns.push(b); picks.appendChild(b);
+      }
+      const wordWhy = () => { const w = wordIn.value.trim(); if (isWord() && w && !/^[a-zA-Z]{2,45}$/.test(w)) hint.textContent = 'One word, letters only.'; else if (hint.textContent === 'One word, letters only.') hint.textContent = ''; };
+      for (const inp of [wordIn, text]) {
+        inp.addEventListener('input', () => { ready(); wordWhy(); });
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation(); // typing here never reaches game shortcuts
+          if (e.key === 'Escape') { e.preventDefault(); close(); }
+          else if (e.key === 'Enter' && inp === wordIn) { e.preventDefault(); if (!send.disabled) send.click(); }
+        });
+      }
+      // Keep Tab inside the window.
+      card.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        const f = [...card.querySelectorAll('button, input, textarea')].filter(n => !n.disabled && n.offsetParent);
+        if (!f.length) return;
+        const first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      });
+      send.addEventListener('click', async () => {
+        send.disabled = true; hint.textContent = '';
+        try {
+          const r = await fetch('/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind, word: isWord() ? wordIn.value.trim() : undefined, text: text.value.trim(), deviceId: deviceId() }) });
+          const d = await r.json().catch(() => ({}));
+          if (r.ok && d.note === 'already_valid') { hint.textContent = 'That word is already accepted. If it was rejected in a game, it may have been used already or not matched the prompt.'; ready(); return; }
+          if (r.ok && d.note === 'not_a_word') { hint.textContent = 'That word is not in the dictionary, so the game already rejects it.'; ready(); return; }
+          if (r.ok) { close(); if (BP.notice) BP.notice('Thanks! Your feedback was sent.'); return; }
+          hint.textContent = r.status === 429 ? 'You have sent a lot of feedback this hour. Try again later.' : 'Could not send. Check the details and try again.';
+        } catch (e) { hint.textContent = 'Could not send. Check your connection.'; }
+        ready();
+      });
+      row.append(cancel, send);
+      card.append(picks, wordIn, text, hint, row);
+      document.body.appendChild(backdrop);
+      fbOpen = { card, hint };
+      btns[0].focus();
+    }
+    document.getElementById('hc-feedback-btn').addEventListener('click', openFeedback);
+
     // ── Batch 65: friends ──
     async function friendPost(action, userId, extra) {
       try {
@@ -11665,7 +11752,7 @@
       liveTyping.classList.remove('active');
       if (feedbackTimeout) { clearTimeout(feedbackTimeout); feedbackTimeout = null; }
       if (isMyTurn) {
-        if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else wordInput.focus(); // batch 66: never pull focus out of a private message
+        if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else if (BP.fbTyping && BP.fbTyping()) BP.fbTurnHint(); else wordInput.focus(); // batch 66: never pull focus out of a private message
         Sound.yourTurn(); // only the new active player hears this
       }
 
@@ -12429,7 +12516,7 @@
       liveTyping.textContent = '';
       liveTyping.classList.remove('active');
       if (feedbackTimeout) { clearTimeout(feedbackTimeout); feedbackTimeout = null; }
-      if (iAmAlive) { if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else wordInput.focus(); Sound.yourTurn(); }
+      if (iAmAlive) { if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else if (BP.fbTyping && BP.fbTyping()) BP.fbTurnHint(); else wordInput.focus(); Sound.yourTurn(); }
 
       const iAmInThisGame = !!me;
       alphabetTracker.style.display = iAmInThisGame ? 'block' : 'none';

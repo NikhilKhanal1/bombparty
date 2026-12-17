@@ -137,6 +137,10 @@ const MIGRATIONS = [
   // (no custom name/bio/signature) and carry a last-edited time; every admin
   // action is logged; AFK-retired games are recorded so vault stats skip them.
   `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ`,
+  // Batch 72: feedback types (word_add, word_remove, feature, bug, other), the word, and who sent it.
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS kind TEXT`,
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS word TEXT`,
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS user_id BIGINT`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false`,
   // Batch 68: the player chose to appear offline to friends and co-players.
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS appear_offline BOOLEAN NOT NULL DEFAULT false`,
@@ -732,7 +736,9 @@ function createPgBackend(url) {
     },
     async adminFeedback() {
       return (await pool.query(`
-        SELECT id, device_id, text, created_at FROM feedback WHERE handled_at IS NULL ORDER BY created_at DESC LIMIT 200`)).rows;
+        SELECT f.id, f.device_id, f.text, f.kind, f.word, f.user_id, f.created_at, a.display_name AS from_name
+        FROM feedback f LEFT JOIN accounts a ON a.id = f.user_id
+        WHERE f.handled_at IS NULL ORDER BY f.created_at DESC LIMIT 200`)).rows;
     },
     async adminLog() {
       return (await pool.query(`
@@ -771,10 +777,13 @@ function createPgBackend(url) {
       const r = await pool.query(`UPDATE accounts SET signature_word = NULL WHERE signature_word = ANY($1)`, [words]);
       return r.rowCount;
     },
-    async saveFeedback({ deviceId, text }) {
+    async saveFeedback({ deviceId, text, kind, word, userId }) {
       await pool.query(
-        `INSERT INTO feedback (device_id, text) VALUES ($1, $2)`,
-        [deviceId || null, text]
+        // The same word suggestion from the same sender is kept once while it is unread.
+        `INSERT INTO feedback (device_id, text, kind, word, user_id) SELECT $1, $2, $3, $4, $5
+         WHERE $4::text IS NULL OR NOT EXISTS (SELECT 1 FROM feedback f WHERE f.handled_at IS NULL AND f.kind = $3 AND f.word = $4
+           AND (f.device_id = $1 OR f.user_id = $5::bigint))`,
+        [deviceId || null, text, kind || null, word || null, userId ?? null]
       );
     },
     // ── Career (batch 42) ──
