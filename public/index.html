@@ -1440,6 +1440,10 @@
     }
     body.chat-open #header-controls.docked,
     body.solo-open #header-controls.docked { margin-left: auto; }
+    /* Batch 75: docked in the open rail there is no room for the Settings word
+       next to a "Sign in" button (it pushed the button past the screen edge). */
+    #header-controls.docked .hc-settings-label { display: none; }
+    #header-controls.docked { flex-shrink: 0; min-width: 0; }
     body.chat-collapsed #header-controls.docked,
     body.solo-collapsed #header-controls.docked {
       flex-direction: column;
