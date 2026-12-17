@@ -865,6 +865,64 @@ app.post('/practice/finish', (req, res) => {
   res.json(finishPractice(s));
 });
 
+// ── First-game tutorial (batch 83) ───────────────────────────────────────────
+// A scripted mini-round for brand new players. The client owns the script; the
+// server only answers "is this a real word for step N" against a fixed prompt
+// list (never a client-sent prompt) and counts started / completed / skipped.
+// Nothing here touches word_events, careers or the daily.
+const TUTORIAL_PROMPTS = ['at', 'ing'];
+const TUTORIAL_EVENTS = ['started', 'completed', 'skipped'];
+const TUTORIAL_SOURCES = ['first', 'replay'];
+// Fixed windows. The address bucket is a ceiling only (the host's proxy may
+// make every visitor share one address), the device bucket is the fair limit.
+const tutorialHits = new Map(); // key -> { n, resetAt }
+function tutorialAllow(key, limit, windowMs) {
+  const now = Date.now();
+  if (tutorialHits.size > 5000) { for (const [k, v] of tutorialHits) if (v.resetAt <= now) tutorialHits.delete(k); }
+  let h = tutorialHits.get(key);
+  if (!h || h.resetAt <= now) { h = { n: 0, resetAt: now + windowMs }; tutorialHits.set(key, h); }
+  if (h.n >= limit) return false;
+  h.n += 1;
+  return true;
+}
+function tutorialDevice(body) {
+  const d = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : '';
+  return /^[A-Za-z0-9_-]{8,64}$/.test(d) ? d : null;
+}
+app.post('/tutorial/check', (req, res) => {
+  const b = req.body || {};
+  const step = b.step;
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 0 || step >= TUTORIAL_PROMPTS.length) return res.status(400).json({ error: 'bad step' });
+  if (typeof b.word !== 'string' || b.word.length > 45) return res.status(400).json({ error: 'bad word' });
+  const dev = tutorialDevice(b);
+  if (!tutorialAllow('c:all:' + (req.ip || 'unknown'), 1200, 60 * 1000) ||
+      !tutorialAllow('c:' + (dev ? 'd:' + dev : 'ip:' + (req.ip || 'unknown')), 40, 60 * 1000)) {
+    return res.status(429).json({ error: 'rate limited' });
+  }
+  const word = b.word.trim().toLowerCase();
+  const prompt = TUTORIAL_PROMPTS[step];
+  if (!/^[a-z]{1,45}$/.test(word)) return res.json({ valid: false, reason: 'Letters only.' });
+  const result = isValidWord(word, prompt, new Set());
+  if (!result.valid) return res.json({ valid: false, reason: result.reason });
+  res.json({ valid: true, word, tier: getWordTier(word), points: getWordScore(word) });
+});
+app.post('/tutorial/event', (req, res) => {
+  const b = req.body || {};
+  if (!TUTORIAL_EVENTS.includes(b.event)) return res.status(400).json({ error: 'bad event' });
+  const source = TUTORIAL_SOURCES.includes(b.source) ? b.source : 'first';
+  if (b.step != null && (typeof b.step !== 'number' || !Number.isInteger(b.step))) return res.status(400).json({ error: 'bad step' });
+  const step = b.step != null && b.step >= 0 && b.step <= 9 ? b.step : null;
+  const dev = tutorialDevice(b);
+  const userId = readSession(req)?.uid ?? null;
+  if (!tutorialAllow('e:all:' + (req.ip || 'unknown'), 3000, 60 * 60 * 1000) ||
+      !tutorialAllow('e:' + (userId != null ? 'u:' + userId : (dev ? 'd:' + dev : 'ip:' + (req.ip || 'unknown'))), 12, 60 * 60 * 1000)) {
+    return res.status(429).json({ error: 'rate limited' });
+  }
+  // Fire-and-forget, same discipline as recordWordEvent.
+  storage.recordTutorialEvent({ event: b.event, step, source, deviceId: dev, userId }).catch(err => console.error('tutorial event save failed:', err.message));
+  res.json({ ok: true });
+});
+
 // ── Auth / accounts routes (batch 41) ─────────────────────────────────────────
 // All placed before the /:code catch-all. When auth is disabled every route
 // here except /auth/config short-circuits to 503, so nothing depends on config.
