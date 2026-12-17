@@ -1480,11 +1480,13 @@ function qpPick(mode) {
   let best = null;
   for (const [code, room] of Object.entries(rooms)) {
     if (!room.quickplay || room.hidden || !room.isPublic || room.settings.mode !== mode) continue;
-    if (room.players.length === 0 || room.players.length >= QP_MAX_PLAYERS) continue;
+    if (room.players.length >= QP_MAX_PLAYERS) continue;
+    const live = room.players.filter(p => !p.disconnectedAt).length;
+    if (live === 0) continue; // only ghosts left: never send a real player there
     const idle = !(room.game && room.game.started);
     // Fullest first; among equals prefer a room that is not mid-game.
-    if (!best || room.players.length > best.n || (room.players.length === best.n && idle && !best.idle)) {
-      best = { code, n: room.players.length, idle };
+    if (!best || live > best.n || (live === best.n && idle && !best.idle)) {
+      best = { code, n: live, idle };
     }
   }
   return best ? best.code : null;
@@ -1498,7 +1500,7 @@ function qpSync(code, { joined = false } = {}) {
   const room = rooms[code];
   if (!room || !room.quickplay) return;
   const running = !!(room.game && room.game.started);
-  const seated = room.players.filter(p => p.inGame).length;
+  const seated = room.players.filter(p => p.inGame && !p.disconnectedAt).length;
   if (running || seated < 2 || room.qpRematchTimer) {
     if (room.qpEndsAt) { qpClearCountdown(room); io.to(code).emit('qp_countdown', { endsAt: null }); }
     return;
@@ -1516,7 +1518,7 @@ function qpSync(code, { joined = false } = {}) {
     if (!r) return;
     r.qpTimer = null; r.qpEndsAt = null;
     if (r.game && r.game.started) return;
-    if (r.players.filter(p => p.inGame).length < 2) { io.to(code).emit('qp_countdown', { endsAt: null }); return; }
+    if (r.players.filter(p => p.inGame && !p.disconnectedAt).length < 2) { io.to(code).emit('qp_countdown', { endsAt: null }); return; }
     beginGame(code);
   }, room.qpEndsAt - now);
   io.to(code).emit('qp_countdown', { endsAt: room.qpEndsAt });
@@ -1532,7 +1534,12 @@ function qpScheduleRematch(code) {
     const r = rooms[code];
     if (!r) return;
     r.qpRematchTimer = null;
-    for (const p of r.players) p.inGame = true;
+    // Reseat everyone present, except seats retired for being AFK last game:
+    // an idle tab should not keep costing the table fuses (or loop games with
+    // another idle tab). They can take a seat again themselves.
+    const skip = r.qpAfk || new Set();
+    for (const p of r.players) p.inGame = !p.disconnectedAt && !skip.has(p.id);
+    r.qpAfk = null;
     broadcastRoom(code);
     qpSync(code);
   }, QP_REMATCH_MS);
@@ -1868,6 +1875,7 @@ function onTurnTimeout(code) {
   const livesDropped = afkRetire ? current.lives : Math.min(1, current.lives);
   current.lives = afkRetire ? 0 : Math.max(0, current.lives - 1);
   current.stats.livesLost += livesDropped; // batch 58: an AFK retire drops every remaining life
+  if (afkRetire && room.quickplay) (room.qpAfk || (room.qpAfk = new Set())).add(current.id); // batch 59
   if (afkRetire) {
     // Batch 58 ruling: an AFK-retired game is not a performance. Vault percentiles skip it.
     const identityKey = current.userId != null ? 'u:' + current.userId : (current.deviceId ? 'd:' + current.deviceId : null);
@@ -2100,6 +2108,18 @@ function endGame(code, winner) {
 
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
+  // Batch 59 review: a seat whose socket dropped mid-game had its grace timer
+  // cancelled above, so nothing would ever remove it. In Quick Play that ghost
+  // would be matched against and even made host. Drop those seats now
+  // (room.game is null, so this cannot re-enter endGame).
+  if (room.quickplay) {
+    for (const p of room.players.filter(x => x.disconnectedAt)) removePlayerFromRoom(code, p.id);
+    if (!rooms[code]) {
+      broadcastLobby();
+      console.log(`Game over in room ${code}. Winner: ${winner ? winner.name : 'none'} (room emptied)`);
+      return;
+    }
+  }
   qpScheduleRematch(code); // batch 59: Quick Play rooms rematch on their own
   broadcastRoom(code);
   broadcastLobby(); // clear the in-progress badge in the public list
@@ -2386,6 +2406,11 @@ function handleScrambleSubmit(code, socket, word) {
 function beginGame(code) {
   const room = rooms[code];
   if (!room) return;
+  if (room.quickplay) { // batch 59: a manual start supersedes any Quick Play timer
+    if (room.qpEndsAt) io.to(code).emit('qp_countdown', { endsAt: null });
+    qpClearCountdown(room);
+    if (room.qpRematchTimer) { clearTimeout(room.qpRematchTimer); room.qpRematchTimer = null; }
+  }
   const gamePlayers = room.players.filter(p => p.inGame);
 
   // Per-player game seats: identical shape for both modes (same stats object,
@@ -2643,13 +2668,13 @@ io.on('connection', (socket) => {
   // Batch 59: name validation shared by create, join and Quick Play.
   function cleanRoomName(name) {
     if (typeof name !== 'string' || !name.trim()) return null;
-    const n = name.trim().slice(0, 20); // batch 57: guest names were uncapped
+    const n = name.trim().slice(0, 20).trim(); // batch 57: guest names were uncapped
     if (!isAllowedIdentityText(n)) { socket.emit('join_error', 'Pick a different name.'); return null; }
     return n;
   }
   // Batch 59: the body of create_room, reused by Quick Play.
   function enterNewRoom(name, devId, gameMode, isPublic, quickplay) {
-    sabotageQueueRemove(socket.id); // queuing and entering a room are mutually exclusive
+    if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // queuing and entering a room are mutually exclusive
     const code = generateCode();
     rooms[code] = {
       hostId: socket.id,
@@ -2673,7 +2698,7 @@ io.on('connection', (socket) => {
   // Batch 59: the body of join_room after the room lookup, reused by Quick Play.
   function enterExistingRoom(upper, name, devId) {
     const room = rooms[upper];
-    sabotageQueueRemove(socket.id); // queuing and entering a room are mutually exclusive
+    if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // queuing and entering a room are mutually exclusive
 
     // Reconnect grace: a started game holding a graced seat for THIS device is a
     // REBIND, not a join. (A live, non-graced seat with the same device is two
