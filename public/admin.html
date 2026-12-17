@@ -31,6 +31,8 @@
   .chart svg:focus-visible, .tile:focus-visible, .live span:focus-visible, .words .tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .chart svg:focus:not(:focus-visible) { outline: none; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .wordform { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .wordform input { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; width: 200px; }
   .scroll { overflow-x: auto; border-radius: 10px; }
   .chart .bar { fill: var(--accent); transition: opacity 0.1s; }
   .chart svg.hovering .bar { opacity: 0.45; }
@@ -61,6 +63,8 @@
   .actions button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 12px; cursor: pointer; }
   .actions button:hover { border-color: var(--muted); }
   .actions button.warn { color: var(--bad); }
+  .actions button.ok, .wordform button.ok { color: var(--good); }
+  .wordform button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
   .empty, .gate { padding: 40px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 10px; }
   a { color: var(--accent); }
   .wrap { white-space: pre-wrap; word-break: break-word; }
@@ -96,7 +100,7 @@
     const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
     if (r.status === 401) throw Object.assign(new Error('signin'), { gate: 'signin' });
     if (r.status === 403) throw Object.assign(new Error('forbidden'), { gate: 'forbidden' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) { const d = await r.json().catch(() => null); throw new Error((d && typeof d.error === 'string' && d.error.length < 120 && /[ .]/.test(d.error)) ? d.error : 'HTTP ' + r.status); }
     return r.json();
   }
 
@@ -269,7 +273,8 @@
     const b = el('button', cls || '', label); b.type = 'button';
     b.addEventListener('click', async () => {
       b.disabled = true;
-      try { await onClick(); await load(); } catch (e) { b.disabled = false; alertRow(b, 'Failed'); }
+      try { await onClick(); await load(); }
+      catch (e) { b.disabled = false; alertRow(b, 'Failed'); if (e && e.message && !/^HTTP /.test(e.message)) b.title = e.message, b.insertAdjacentText('afterend', ' ' + e.message); }
     });
     return b;
   }
@@ -355,6 +360,7 @@
         tile('Daily runs ever', num(d.totals.daily_runs), null, 'Finished Daily runs, all time.');
         tile('Friendships', num(soc.friendships), count(soc.pending, 'request', 'requests') + ' waiting', 'Accepted friend pairs. Requests waiting are ones nobody has answered yet.');
         tile('Messages, 7 days', num(soc.messages7), count(soc.blocks, 'block', 'blocks') + ' in total', 'Direct messages sent between friends in the last 7 days. You cannot read them here; this is only a count.');
+        { const tu = d.tutorial || {}; tile('Tutorial finished', pct(tu.completed, tu.started), num(tu.completed) + ' of ' + num(tu.started) + ' finished, ' + num(tu.skipped) + ' skipped', 'New players who started the first-game tutorial in the last 30 days and how many finished it, counted once per account or device. Skipped means they pressed Skip or Escape. The rest closed the page or got pulled into a game part way. Replays from the Settings menu are not counted.'); }
         tile('Needs you', num((d.totals.open_reports || 0) + (d.totals.open_feedback || 0)), count(d.totals.open_reports, 'report', 'reports') + ', ' + num(d.totals.open_feedback) + ' feedback', 'Open reports plus unread feedback. Open the Reports and Feedback tabs to clear them.');
         main.appendChild(tiles);
 
@@ -434,10 +440,43 @@
         main.appendChild(table(['Type', 'Message', 'From', 'When', ''], d.feedback, r => {
           const tr = el('tr');
           tr.appendChild(td(KIND[r.kind] || 'Other', 'muted'));
-          tr.appendChild(td((r.word ? r.word.toUpperCase() + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
+          const state = r.word && typeof r.valid_now === 'boolean' ? ' (' + (r.valid_now ? 'accepted now' : 'not accepted now') + ')' : '';
+          tr.appendChild(td((r.word ? r.word.toUpperCase() + state + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
           tr.appendChild(td(r.from_name || (r.user_id ? 'Account #' + r.user_id : 'Guest'), 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
-          const a = el('div', 'actions'); a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
+          const a = el('div', 'actions');
+          if (r.word && (r.kind === 'word_add' || r.kind === 'word_remove')) {
+            // One decision answers every unread suggestion about this word.
+            a.appendChild(btn(r.kind === 'word_add' ? 'Add to dictionary' : 'Remove from dictionary', () => act({ action: 'word_decision', id: r.id, approve: true }), 'ok'));
+            a.appendChild(btn('Reject', () => act({ action: 'word_decision', id: r.id, approve: false })));
+          } else a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
+          tr.appendChild(td(a));
+          return tr;
+        }));
+        // Change a word by hand, and review or undo earlier decisions.
+        main.appendChild(el('h2', '', 'Dictionary changes'));
+        const form = el('div', 'wordform');
+        const wi = el('input'); wi.type = 'text'; wi.maxLength = 45; wi.placeholder = 'A word'; wi.setAttribute('aria-label', 'A word');
+        const note = el('span', 'muted');
+        const change = (kind) => async () => {
+          const w = wi.value.trim().toLowerCase();
+          if (!/^[a-z]{2,45}$/.test(w)) { note.textContent = 'One word, letters only.'; throw new Error('bad word'); }
+          await api('/admin/api/word', { word: w, change: kind });
+        };
+        const manual = (label, kind, cls) => {
+          const b = el('button', cls || '', label); b.type = 'button';
+          b.addEventListener('click', async () => { b.disabled = true; note.textContent = ''; try { await change(kind)(); await load(); } catch (e) { b.disabled = false; if (!note.textContent) note.textContent = e.message || 'Failed'; } });
+          return b;
+        };
+        form.appendChild(wi); form.appendChild(manual('Add', 'add', 'ok')); form.appendChild(manual('Remove', 'remove')); form.appendChild(note);
+        main.appendChild(form);
+        main.appendChild(el('p', 'muted', 'Changes apply to live games immediately. Added words score as Uncommon. Undo returns a word to what the dictionary files say. Remove is for words that are not real words; it does not hide them from past games.'));
+        main.appendChild(table(['Word', 'Decision', 'When', ''], d.overrides || [], r => {
+          const tr = el('tr');
+          tr.appendChild(td(r.word.toUpperCase()));
+          tr.appendChild(td(r.action === 'add' ? 'Added' : r.action === 'remove' ? 'Removed' : r.action, 'muted'));
+          tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+          const a = el('div', 'actions'); a.appendChild(btn('Undo', () => api('/admin/api/word', { word: r.word, change: 'clear' })));
           tr.appendChild(td(a));
           return tr;
         }));
@@ -446,13 +485,41 @@
         main.innerHTML = '';
         const never = d.achievements.filter(a => !a.count).length;
         main.appendChild(el('p', 'muted', num(d.unlocks) + ' unlocks across ' + num(d.earners) + ' of ' + num(d.accounts) + ' accounts. ' + num(never) + ' of ' + num(d.achievements.length) + ' achievements have never been earned.'));
+        // Backfill: a two-step button (it touches every account), then live progress.
         const bf = el('div', 'actions');
-        bf.appendChild(btn(d.backfill && d.backfill.running ? 'Backfill running' : 'Backfill from history', () => api('/admin/api/achievements/backfill', {})));
-        main.appendChild(bf);
+        const go = el('button', '', 'Backfill from history'); go.type = 'button';
+        const note = el('p', 'muted');
         const last = d.backfill && d.backfill.last;
-        main.appendChild(el('p', 'muted', d.backfill && d.backfill.running ? 'A backfill is running. Reload this tab to see the result.'
-          : last ? (last.error ? 'Last backfill failed (' + fmtDate(last.at) + ').' : 'Last backfill ' + fmtDate(last.at) + ': ' + num(last.accounts) + ' accounts checked, ' + num(last.awarded) + ' awarded, ' + num(last.failed) + ' failed.')
-          : 'Backfill works out what existing accounts already earned from their history. It is safe to run again.'));
+        const idleText = last ? (last.error ? 'Last backfill failed (' + fmtDate(last.at) + ').' : 'Last backfill ' + fmtDate(last.at) + ': ' + num(last.accounts) + ' accounts checked, ' + num(last.awarded) + ' awarded, ' + num(last.failed) + ' failed.')
+          : 'Backfill works out what existing accounts already earned from their history. It is safe to run again.';
+        note.textContent = idleText;
+        const watch = async () => {
+          go.disabled = true; go.textContent = 'Backfill running';
+          for (;;) {
+            if (stale() || tab !== 'achievements') return;
+            let st = null; try { st = await api('/admin/api/achievements/backfill'); } catch (e) { /* keep trying */ }
+            if (stale() || tab !== 'achievements') return;
+            if (st && !st.running) { load(); return; }
+            const p = st && st.progress;
+            note.textContent = p && p.total ? 'Backfill running: ' + num(p.done) + ' of ' + num(p.total) + ' accounts, ' + num(p.awarded) + ' awarded, ' + num(p.failed) + ' failed.' : 'Backfill starting...';
+            await new Promise(r => setTimeout(r, 1500));
+          }
+        };
+        let armed = false, disarm = null;
+        go.addEventListener('click', async () => {
+          if (!armed) {
+            armed = true; go.textContent = 'Confirm: backfill all ' + num(d.accounts) + ' accounts'; go.classList.add('warn');
+            disarm = setTimeout(() => { armed = false; go.textContent = 'Backfill from history'; go.classList.remove('warn'); }, 6000);
+            return;
+          }
+          clearTimeout(disarm); go.classList.remove('warn'); go.disabled = true;
+          try { await api('/admin/api/achievements/backfill', {}); watch(); }
+          catch (e) { go.disabled = false; armed = false; go.textContent = 'Backfill from history'; note.textContent = 'Could not start the backfill.'; }
+        });
+        bf.appendChild(go);
+        main.appendChild(bf);
+        main.appendChild(note);
+        if (d.backfill && d.backfill.running) watch();
         const rows = d.achievements.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
         main.appendChild(table(['Achievement', 'Category', 'Tier', 'Earned by', 'Share of accounts'], rows, r => {
           const tr = el('tr');

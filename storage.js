@@ -155,6 +155,13 @@ const MIGRATIONS = [
     detail JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  // Batch 76: admin word decisions layered on top of the dictionary files.
+  `CREATE TABLE IF NOT EXISTS word_overrides (
+    word TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    admin_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
   `CREATE TABLE IF NOT EXISTS afk_games (
     game_id TEXT NOT NULL,
     identity_key TEXT NOT NULL,
@@ -196,6 +203,8 @@ const MIGRATIONS = [
   `CREATE INDEX IF NOT EXISTS idx_dm_thread ON direct_messages (LEAST(from_id, to_id), GREATEST(from_id, to_id), id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_dm_unread ON direct_messages (to_id) WHERE read_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS idx_dm_created ON direct_messages (created_at)`,
+  // Batch 84: when the recipient visibly read a message (never set while they appear offline).
+  `ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ`,
   // Batch 70: block list. A block is one-directional in storage but applies both ways.
   `CREATE TABLE IF NOT EXISTS blocks (
     user_id BIGINT NOT NULL,
@@ -220,6 +229,17 @@ const MIGRATIONS = [
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, stat)
   )`,
+  // Batch 83: first-game tutorial funnel (started / completed / skipped). Counts only, no words.
+  `CREATE TABLE IF NOT EXISTS tutorial_events (
+    id BIGSERIAL PRIMARY KEY,
+    event TEXT NOT NULL,
+    step INTEGER,
+    source TEXT NOT NULL DEFAULT 'first',
+    device_id TEXT,
+    user_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_tut_created ON tutorial_events (created_at)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -265,6 +285,17 @@ function runFromRow(row) {
 function createPgBackend(url) {
   const { Pool } = require('pg');
   const pool = new Pool({ connectionString: url, max: 5 });
+  // Batch 80: achievements read and write on ONE connection of their own, made
+  // on first use. They can never take a slot in the game's pool above, and the
+  // server ends any statement that runs past 5 s (a lock wait included).
+  let achPool = null;
+  const ach = () => {
+    if (!achPool) {
+      achPool = new Pool({ connectionString: url, max: 1, statement_timeout: 5000, query_timeout: 6000, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000, allowExitOnIdle: true });
+      achPool.on('error', err => console.error('achievements pool error:', err.message));
+    }
+    return achPool;
+  };
   // Mandatory: idle clients emit 'error' when the server drops connections;
   // unhandled, that crashes the whole process. Log and keep playing.
   pool.on('error', (err) => {
@@ -276,6 +307,11 @@ function createPgBackend(url) {
     async init() {
       for (const sql of MIGRATIONS) await pool.query(sql);
       return 'postgres';
+    },
+    // Batch 83: one row per tutorial start / finish / skip.
+    async recordTutorialEvent({ event, step, source, deviceId, userId }) {
+      await pool.query(`INSERT INTO tutorial_events (event, step, source, device_id, user_id) VALUES ($1, $2, $3, $4, $5)`,
+        [event, step ?? null, source || 'first', deviceId || null, userId ?? null]);
     },
     async recordWordEvent(evt) {
       await pool.query(
@@ -519,6 +555,10 @@ function createPgBackend(url) {
       const r = await pool.query(`SELECT 1 FROM blocks WHERE (user_id = $1 AND blocked_id = $2) OR (user_id = $2 AND blocked_id = $1)`, [a, b]);
       return r.rows.length > 0;
     },
+    async getBlockIds(uid) { // batch 84: ids only, for the per-socket room chat filter
+      const r = await pool.query(`SELECT blocked_id FROM blocks WHERE user_id = $1`, [uid]);
+      return r.rows.map(x => Number(x.blocked_id));
+    },
     async getBlocks(uid) {
       const r = await pool.query(
         `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal FROM blocks b JOIN accounts x ON x.id = b.blocked_id
@@ -617,16 +657,57 @@ function createPgBackend(url) {
     async dmThread(uid, other, beforeId, limit = 50) {
       const [lo, hi] = uid < other ? [uid, other] : [other, uid];
       const r = await pool.query(
-        `SELECT id, from_id, body, created_at FROM direct_messages
+        `SELECT id, from_id, body, created_at, seen_at FROM direct_messages
          WHERE LEAST(from_id, to_id) = $1 AND GREATEST(from_id, to_id) = $2 AND id < COALESCE($3::bigint, 9223372036854775807)
          ORDER BY id DESC LIMIT $4`, [lo, hi, beforeId || null, Math.max(1, Math.min(100, limit | 0))]);
-      return r.rows.reverse().map(x => ({ id: Number(x.id), fromId: Number(x.from_id), text: x.body, at: x.created_at }));
+      // Batch 84: `seen` is only ever attached to the caller's own messages.
+      return r.rows.reverse().map(x => ({ id: Number(x.id), fromId: Number(x.from_id), text: x.body, at: x.created_at,
+        ...(Number(x.from_id) === uid && x.seen_at ? { seen: true } : {}) }));
     },
     async dmPrune(days) {
       await pool.query(`DELETE FROM direct_messages WHERE created_at < now() - ($1 || ' days')::interval`, [String(days | 0)]);
     },
-    async dmMarkRead(uid, other) {
-      await pool.query(`UPDATE direct_messages SET read_at = now() WHERE to_id = $1 AND from_id = $2 AND read_at IS NULL`, [uid, other]);
+    // Batch 84: returns the newest message id that became visibly seen, or null.
+    // A reader who appears offline or is locked (or a `quiet` call) clears their own unread
+    // count without ever stamping seen_at, so the sender learns nothing.
+    async dmMarkRead(uid, other, quiet) {
+      const r = await pool.query(
+        `UPDATE direct_messages SET read_at = now(),
+           seen_at = CASE WHEN $3::boolean OR (SELECT appear_offline OR locked FROM accounts WHERE id = $1) THEN seen_at ELSE now() END
+         WHERE to_id = $1 AND from_id = $2 AND read_at IS NULL RETURNING id, seen_at`, [uid, other, !!quiet]);
+      let top = null;
+      for (const x of r.rows) if (x.seen_at && (top == null || Number(x.id) > top)) top = Number(x.id);
+      return top;
+    },
+    // Batch 84: the inbox. One row per accepted friend: their newest message with
+    // me (if any) and how many of theirs I have not read. Newest conversation first.
+    async dmConversations(uid) {
+      const r = await pool.query(
+        `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal, x.appear_offline,
+                lm.id AS last_id, lm.from_id AS last_from, left(lm.body, 80) AS last_body, lm.created_at AS last_at,
+                COALESCE(u.n, 0) AS unread
+         FROM friends f
+         JOIN accounts x ON x.id = CASE WHEN f.a = $1 THEN f.b ELSE f.a END
+         LEFT JOIN LATERAL (SELECT m.id, m.from_id, m.body, m.created_at FROM direct_messages m
+           WHERE LEAST(m.from_id, m.to_id) = f.a AND GREATEST(m.from_id, m.to_id) = f.b ORDER BY m.id DESC LIMIT 1) lm ON true
+         LEFT JOIN (SELECT from_id, COUNT(*)::int AS n FROM direct_messages
+           WHERE to_id = $1 AND read_at IS NULL GROUP BY from_id) u ON u.from_id = x.id
+         WHERE (f.a = $1 OR f.b = $1) AND f.status = 'accepted' AND NOT x.locked
+           AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.user_id = f.a AND k.blocked_id = f.b) OR (k.user_id = f.b AND k.blocked_id = f.a))
+         ORDER BY lm.id DESC NULLS LAST, lower(x.display_name), x.id`, [uid]);
+      return r.rows.map(x => ({ id: Number(x.id), name: x.display_name, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null,
+        appearOffline: !!x.appear_offline, unread: x.unread,
+        last: x.last_id == null ? null : { id: Number(x.last_id), mine: Number(x.last_from) === uid, text: x.last_body, at: x.last_at } }));
+    },
+    // Batch 84: may `from` show `to` a typing hint? Accepted friends, no block,
+    // neither locked, and the typist is not appearing offline. One query.
+    async dmTypingAllowed(from, to) {
+      const [a, b] = from < to ? [from, to] : [to, from];
+      const r = await pool.query(
+        `SELECT 1 FROM friends f JOIN accounts me ON me.id = $3 JOIN accounts x ON x.id = $4
+         WHERE f.a = $1 AND f.b = $2 AND f.status = 'accepted' AND NOT me.locked AND NOT x.locked AND NOT me.appear_offline
+           AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.user_id = f.a AND k.blocked_id = f.b) OR (k.user_id = f.b AND k.blocked_id = f.a))`, [a, b, from, to]);
+      return r.rows.length > 0;
     },
     // Unread counts per sender, accepted friends only (an unfriended sender's old messages stop nagging).
     async dmUnread(uid) {
@@ -740,6 +821,16 @@ function createPgBackend(url) {
                   (SELECT COUNT(*) FROM accounts WHERE locked)::int AS locked`),
         topWords: () => q(`SELECT word, COUNT(*)::int AS n FROM word_events WHERE played_at > now() - interval '7 days'
            GROUP BY 1 ORDER BY n DESC, word LIMIT 15`),
+        // Batch 83: first-time tutorial funnel, last 30 days (replays from the menu are left out).
+        // Counted per person (account, else device), and only people with a "started" row can
+        // count as finished or skipped, so repeats and stray posts cannot inflate it.
+        tutorial: () => q(`SELECT COUNT(*) FILTER (WHERE st)::int AS started,
+                  COUNT(*) FILTER (WHERE st AND co)::int AS completed,
+                  COUNT(*) FILTER (WHERE st AND sk AND NOT co)::int AS skipped
+           FROM (SELECT bool_or(event = 'started') AS st, bool_or(event = 'completed') AS co, bool_or(event = 'skipped') AS sk
+                 FROM tutorial_events WHERE source = 'first' AND created_at > now() - interval '30 days'
+                   AND COALESCE('u:' || user_id::text, 'd:' || device_id) IS NOT NULL
+                 GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)) t`),
       };
       const names = Object.keys(jobs), r = {};
       for (let i = 0; i < names.length; i += 2) {
@@ -752,6 +843,7 @@ function createPgBackend(url) {
         totals: r.totals[0],
         daily: r.daily.map(x => ({ day: x.day, players: x.players, signedIn: x.signed_in, games: x.games, words: x.words, fresh: newBy.get(x.day) || 0 })),
         yesterdaySoFar: r.yesterday[0],
+        tutorial: r.tutorial[0],
         modes: r.modes, hours: r.hours, hoursZone: zone, active: r.active[0], social: r.social[0], topWords: r.topWords,
         accountsWeekly: r.accountsWeekly,
         topWeek: r.topWeek.map(x => ({ name: x.name || (x.ik && x.ik.startsWith('d:') ? 'Guest' : (x.ik || 'Guest')), words: x.words, points: x.points })),
@@ -782,6 +874,25 @@ function createPgBackend(url) {
         SELECT l.id, l.action, l.target_user_id, l.detail, l.created_at, a.display_name AS target_name
         FROM admin_log l LEFT JOIN accounts a ON a.id = l.target_user_id
         ORDER BY l.created_at DESC LIMIT 100`)).rows;
+    },
+    async getWordOverrides() {
+      return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
+    },
+    // action 'add' | 'remove' stores the decision; null clears it (back to the dictionary files).
+    async setWordOverride(word, action, adminId) {
+      if (action == null) return (await pool.query(`DELETE FROM word_overrides WHERE word = $1`, [word])).rowCount === 1;
+      await pool.query(
+        `INSERT INTO word_overrides (word, action, admin_id) VALUES ($1, $2, $3)
+         ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now()`, [word, action, adminId ?? null]);
+      return true;
+    },
+    async getFeedbackRow(id) {
+      return (await pool.query(`SELECT id, kind, word, handled_at FROM feedback WHERE id = $1`, [id])).rows[0] || null;
+    },
+    // Every unread suggestion about the same word is answered by one decision.
+    async adminHandleWordFeedback(word) {
+      const r = await pool.query(`UPDATE feedback SET handled_at = now() WHERE handled_at IS NULL AND word = $1 AND kind IN ('word_add', 'word_remove')`, [word]);
+      return r.rowCount;
     },
     async adminHandle(kind, id) {
       const table = kind === 'report' ? 'reports' : 'feedback';
@@ -1365,14 +1476,16 @@ function createPgBackend(url) {
       }));
     },
     // ── Achievements (batch 80) ── accounts only. achievements.js decides what
-    // the numbers mean; these methods only read and write them.
+    // the numbers mean; these methods only read and write them. They run on
+    // their own single connection (see ach() above), never the game's pool.
+    async achDbNow() { return (await ach().query(`SELECT now() AS now`)).rows[0].now; },
     // Everything stored for one account, or null when the account is missing.
     async achLoad(uid) {
-      const acct = (await pool.query(`SELECT 1 FROM accounts WHERE id = $1`, [uid])).rowCount;
+      const acct = (await ach().query(`SELECT 1 FROM accounts WHERE id = $1`, [uid])).rowCount;
       if (!acct) return null;
       const [c, e] = await Promise.all([
-        pool.query(`SELECT stat, value FROM achievement_progress WHERE user_id = $1`, [uid]),
-        pool.query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]),
+        ach().query(`SELECT stat, value FROM achievement_progress WHERE user_id = $1`, [uid]),
+        ach().query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]),
       ]);
       const counters = {};
       for (const r of c.rows) counters[r.stat] = Number(r.value);
@@ -1383,7 +1496,7 @@ function createPgBackend(url) {
     async achSave(uid, counters, earnedIds) {
       const stats = Object.keys(counters || {});
       if (stats.length) {
-        await pool.query(
+        await ach().query(
           `INSERT INTO achievement_progress (user_id, stat, value)
            SELECT $1, s, v FROM unnest($2::text[], $3::bigint[]) AS t(s, v)
            ON CONFLICT (user_id, stat) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
@@ -1391,7 +1504,7 @@ function createPgBackend(url) {
         );
       }
       if (!earnedIds || !earnedIds.length) return [];
-      const r = await pool.query(
+      const r = await ach().query(
         `INSERT INTO achievements_earned (user_id, achievement_id)
          SELECT $1, unnest($2::text[])
          ON CONFLICT (user_id, achievement_id) DO NOTHING
@@ -1401,14 +1514,14 @@ function createPgBackend(url) {
       return r.rows.map(x => ({ id: x.achievement_id, earned_at: x.earned_at }));
     },
     async achEarned(uid) {
-      const r = await pool.query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]);
+      const r = await ach().query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]);
       return r.rows.map(x => ({ id: x.achievement_id, earned_at: x.earned_at }));
     },
     // Friend and co-player numbers for one account; `others` are the accounts
     // in the game that just ended (friendsHere = how many of them are friends).
     async achSocial(uid, others) {
       const ids = (others || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
-      const r = (await pool.query(
+      const r = (await ach().query(
         `SELECT
            (SELECT COUNT(*) FROM friends WHERE status = 'accepted' AND (a = $1 OR b = $1))::int AS friends,
            (SELECT COUNT(*) FROM played_with WHERE user_id = $1)::int AS co_players,
@@ -1421,11 +1534,18 @@ function createPgBackend(url) {
     // What the older tables already know about one account, in the counter
     // names achievements.js uses. Read-only. Wins, lives, alphabet clears,
     // invites, Practice and Quick Play were never recorded, so they are absent.
-    // Only rows from before `before` count: anything later is tracked live, so
-    // a row written while this runs is never counted twice.
+    // Only rows from before `before` (a database time) count: anything later is
+    // tracked live, so a row written while this runs is never counted twice.
+    // Tiers are the ones stored on each play (what the player was shown).
+    // Daily words count only from the first scoring run of each date, the same
+    // run the Daily counters use. Approximations: "games" are games in which
+    // the account played a word (wordless games and instant leaves are not in
+    // the old tables), and none are reported until some game has 3 of its words.
     async achHistory(uid, before) {
       const p = [uid, before || new Date()];
-      const w = (await pool.query(`
+      const FIRST_RUNS = `SELECT DISTINCT ON (date_int) session_id FROM daily_runs
+                          WHERE user_id = $1 AND created_at < $2 AND score > 0 ORDER BY date_int, created_at, id`;
+      const w = (await ach().query(`
         SELECT COUNT(*)::int AS words,
                COALESCE(SUM(points), 0)::bigint AS points,
                COALESCE(MAX(points), 0)::int AS best_word_points,
@@ -1451,9 +1571,14 @@ function createPgBackend(url) {
                COUNT(DISTINCT game_id) FILTER (WHERE mode = 'multiplayer')::int AS classic_games,
                COUNT(DISTINCT game_id) FILTER (WHERE mode = 'scramble')::int AS scramble_games,
                COUNT(DISTINCT game_id) FILTER (WHERE mode = 'sabotage')::int AS duel_games
-        FROM word_events WHERE user_id = $1 AND played_at < $2
+        FROM word_events
+        WHERE user_id = $1 AND played_at < $2 AND (mode <> 'daily' OR game_id IN (${FIRST_RUNS}))
       `, p)).rows[0];
-      const d = (await pool.query(`
+      const g3 = (await ach().query(`
+        SELECT 1 FROM word_events WHERE user_id = $1 AND played_at < $2 AND mode IN ('multiplayer', 'scramble', 'sabotage')
+        GROUP BY game_id HAVING COUNT(*) >= 3 LIMIT 1
+      `, p)).rowCount > 0;
+      const d = (await ach().query(`
         WITH d AS (SELECT DISTINCT (played_at AT TIME ZONE 'UTC')::date AS day FROM word_events WHERE user_id = $1 AND played_at < $2),
         g AS (SELECT day, day - (ROW_NUMBER() OVER (ORDER BY day))::int AS grp FROM d),
         isl AS (SELECT grp, MAX(day) AS e, COUNT(*)::int AS len FROM g GROUP BY grp)
@@ -1463,7 +1588,7 @@ function createPgBackend(url) {
                (SELECT len FROM isl ORDER BY e DESC LIMIT 1)::int AS day_streak
       `, p)).rows[0];
       // Only the first scoring run of each date counts (same rule as live).
-      const r = (await pool.query(`
+      const r = (await ach().query(`
         WITH f AS (SELECT DISTINCT ON (date_int) date_int, score, round_reached, jsonb_array_length(words) AS n
                    FROM daily_runs WHERE user_id = $1 AND created_at < $2 AND score > 0 AND date_int BETWEEN 20200101 AND 99991231
                    ORDER BY date_int, created_at, id),
@@ -1479,27 +1604,35 @@ function createPgBackend(url) {
                (SELECT (e - DATE '1970-01-01') FROM isl ORDER BY e DESC LIMIT 1)::int AS daily_last_day,
                (SELECT len FROM isl ORDER BY e DESC LIMIT 1)::int AS daily_streak
       `, p)).rows[0];
-      const s = (await pool.query(`
+      // The social rows are written just BEFORE their event reaches the tracker
+      // (a friendship is accepted, then reported), unlike a word, whose row is
+      // written after. So these three look back a further ten seconds: a row
+      // that new belongs to the event being handled and is counted live.
+      // played_with keeps one total per pair, not per game, so games shared
+      // with two friends cannot be told apart from two games. The most games
+      // shared with any single friend never counts a game twice (it can only
+      // undercount).
+      const s = (await ach().query(`
         SELECT
-          (SELECT COUNT(*) FROM friends WHERE status = 'accepted' AND COALESCE(accepted_at, created_at) < $2 AND (a = $1 OR b = $1))::int AS friends,
-          (SELECT COUNT(*) FROM played_with WHERE user_id = $1 AND last_at < $2)::int AS co_players,
-          (SELECT COALESCE(SUM(pw.games), 0) FROM played_with pw
-             JOIN friends f ON f.status = 'accepted' AND COALESCE(f.accepted_at, f.created_at) < $2 AND f.a = LEAST(pw.user_id, pw.other_id) AND f.b = GREATEST(pw.user_id, pw.other_id)
-            WHERE pw.user_id = $1 AND pw.last_at < $2)::int AS friend_games
+          (SELECT COUNT(*) FROM friends WHERE status = 'accepted' AND COALESCE(accepted_at, created_at) < $2::timestamptz - interval '10 seconds' AND (a = $1 OR b = $1))::int AS friends,
+          (SELECT COUNT(*) FROM played_with WHERE user_id = $1 AND last_at < $2::timestamptz - interval '10 seconds')::int AS co_players,
+          (SELECT COALESCE(MAX(pw.games - CASE WHEN pw.last_at >= $2::timestamptz - interval '10 seconds' THEN 1 ELSE 0 END), 0) FROM played_with pw
+             JOIN friends f ON f.status = 'accepted' AND f.a = LEAST(pw.user_id, pw.other_id) AND f.b = GREATEST(pw.user_id, pw.other_id)
+            WHERE pw.user_id = $1)::int AS friend_games
       `, p)).rows[0];
       const out = { ...w, ...d, ...r, ...s };
       for (const k of Object.keys(out)) out[k] = Number(out[k]) || 0;
-      out.games = out.classic_games + out.scramble_games + out.duel_games;
+      out.games = g3 ? out.classic_games + out.scramble_games + out.duel_games : 0;
       return out;
     },
     async achAccountIds() {
-      return (await pool.query(`SELECT id FROM accounts ORDER BY id`)).rows.map(r => Number(r.id));
+      return (await ach().query(`SELECT id FROM accounts ORDER BY id`)).rows.map(r => Number(r.id));
     },
     // Admin: how many accounts hold each achievement.
     async achAdminCounts() {
       const [c, t] = await Promise.all([
-        pool.query(`SELECT achievement_id AS id, COUNT(*)::int AS n FROM achievements_earned GROUP BY achievement_id`),
-        pool.query(`SELECT (SELECT COUNT(*) FROM accounts)::int AS accounts,
+        ach().query(`SELECT achievement_id AS id, COUNT(*)::int AS n FROM achievements_earned GROUP BY achievement_id`),
+        ach().query(`SELECT (SELECT COUNT(*) FROM accounts)::int AS accounts,
                            (SELECT COUNT(DISTINCT user_id) FROM achievements_earned)::int AS earners,
                            (SELECT COUNT(*) FROM achievements_earned)::int AS unlocks`),
       ]);
@@ -1550,6 +1683,7 @@ function createMemoryBackend() {
     name: 'memory',
     async init() { return 'memory'; },
     async recordWordEvent() { /* no database: word events are skipped */ },
+    async recordTutorialEvent() { /* no database: tutorial counts are skipped */ },
     async saveDailyRun(run) {
       forDay(run.dateInt).entries.set(run.sessionId, run);
     },
@@ -1589,6 +1723,7 @@ function createMemoryBackend() {
     async isBlockedEither() { return false; },
     async hasBlocked() { return false; },
     async getBlocks() { return []; },
+    async getBlockIds() { return []; },
     async friendRespond() { return false; },
     async friendRemove() { return false; },
     async areFriends() { return false; },
@@ -1596,7 +1731,9 @@ function createMemoryBackend() {
     async getFriends() { return { friends: [], incoming: [], outgoing: [] }; },
     async dmSend() { throw new Error('no database'); },
     async dmThread() { return []; },
-    async dmMarkRead() {},
+    async dmMarkRead() { return null; },
+    async dmConversations() { return []; },
+    async dmTypingAllowed() { return false; },
     async dmPrune() {},
     async dmUnread() { return []; },
     async touchProfile() {},
@@ -1607,6 +1744,10 @@ function createMemoryBackend() {
     async adminFeedback() { return []; },
     async adminLog() { return []; },
     async adminHandle() { return false; },
+    async getWordOverrides() { return []; },
+    async setWordOverride() { return false; },
+    async getFeedbackRow() { return null; },
+    async adminHandleWordFeedback() { return 0; },
     async adminResetField() { return false; },
     async adminSetLocked() { return false; },
     async adminLogAction() {},
@@ -1637,6 +1778,7 @@ function createMemoryBackend() {
     async achEarned() { return []; },
     async achSocial() { return { friends: 0, coPlayers: 0, friendsHere: 0 }; },
     async achHistory() { return null; },
+    async achDbNow() { return new Date(); },
     async achAccountIds() { return []; },
     async achAdminCounts() { return { counts: [], accounts: 0, earners: 0, unlocks: 0 }; },
   };

@@ -6,7 +6,7 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
-const { removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
+const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -29,6 +29,85 @@ const ach = require('./achievement-tracker').createTracker({
   storage.recordWordEvent = (evt) => { ach.onWord(evt); return recordWordEvent(evt); };
 }
 const PORT = process.env.PORT || 3000;
+
+// ── Batch 82: link previews + installable site ────────────────────────────────
+// The app page is index.html with its <title> swapped for a per-URL head block
+// (title, description, Open Graph/Twitter tags, manifest and icon links) built
+// in site.js. Crawlers do not run JS, so this happens here. The template is read
+// once and split around <title>; a request costs two string concatenations. The
+// file's mtime is rechecked at most once a second so an edited index.html shows
+// up without a restart. These routes sit before express.static so "/" gets the
+// injected page instead of the raw file.
+const fs = require('fs');
+const site = require('./site');
+const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+let pageTpl = null, pageTplMtime = 0, pageTplChecked = 0;
+function pageTemplate() {
+  const now = Date.now();
+  if (pageTpl && now - pageTplChecked < 1000) return pageTpl;
+  pageTplChecked = now;
+  try {
+    const mtime = fs.statSync(INDEX_PATH).mtimeMs;
+    if (!pageTpl || mtime !== pageTplMtime) {
+      pageTpl = site.compileTemplate(fs.readFileSync(INDEX_PATH, 'utf8'));
+      pageTplMtime = mtime;
+    }
+  } catch (err) {
+    if (!pageTpl) throw err; // nothing cached to fall back on
+  }
+  return pageTpl;
+}
+function sendPage(req, res, meta) {
+  const origin = site.originFor(process.env.BASE_URL, req.protocol, req.get('host'));
+  // no-cache = always revalidate. The ETag is built from the template's mtime and
+  // a hash of the small injected head only, so a repeat load (304) or a HEAD never
+  // has to assemble or hash the whole 700 KB page.
+  const tpl = pageTemplate();
+  const head = tpl.hasSlot ? site.headHtml(meta, origin) : '';
+  res.set('Cache-Control', 'no-cache');
+  res.set('ETag', 'W/"' + Math.round(pageTplMtime).toString(36) + '-' + require('crypto').createHash('sha1').update(head).digest('base64url').slice(0, 16) + '"');
+  res.type('html');
+  if (req.fresh) return res.status(304).end();
+  if (req.method === 'HEAD') return res.end();
+  res.send(tpl.hasSlot ? tpl.before + head + tpl.after : tpl.before);
+}
+app.get(['/', '/index.html'], (req, res) => sendPage(req, res, site.homeMeta()));
+app.get('/manifest.webmanifest', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('application/manifest+json').send(JSON.stringify(site.manifest()));
+});
+// Icons and the preview image carry ?v=<assetVersion>, so they can cache for a week.
+app.use('/icons', express.static(path.join(__dirname, 'public', 'icons'), { maxAge: '7d' }));
+app.get('/og.png', (req, res) => res.sendFile(path.join(__dirname, 'public', 'og.png'), { maxAge: '7d' }));
+// Display name for a profile preview, or null for the generic card: missing or
+// locked accounts, names the slur filter rejects, no database, or a slow lookup
+// (the page never waits more than 250 ms for this). Cached for a minute so a
+// crawler burst is one query per profile.
+const previewNameCache = new Map(); // id -> { at, name }
+const previewPending = new Map();   // id -> the lookup in flight, shared by concurrent requests
+async function previewAccount(id) {
+  const hit = previewNameCache.get(id);
+  if (hit && Date.now() - hit.at < 60000) return hit.name ? { displayName: hit.name } : null;
+  if (storage.name !== 'postgres') return null;
+  let timer;
+  // One query per profile however many requests arrive together, and never more
+  // than a handful of preview lookups at once on the pool the game shares.
+  if (!previewPending.has(id) && previewPending.size >= 3) return null;
+  const lookup = previewPending.get(id) || previewLookup(id);
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); });
+  try { return await Promise.race([lookup, timeout]); } finally { clearTimeout(timer); }
+}
+function previewLookup(id) {
+  const lookup = storage.getAccount(id).then(acct => {
+    const ok = acct && !acct.locked && acct.displayName && isAllowedIdentityText(acct.displayName)
+      && !removedWords.has(String(acct.displayName).trim().toLowerCase()); // same scrub as every other read surface
+    if (previewNameCache.size >= 2000) previewNameCache.clear();
+    previewNameCache.set(id, { at: Date.now(), name: ok ? String(acct.displayName) : null });
+    return ok ? { displayName: String(acct.displayName) } : null;
+  }).catch(() => null).finally(() => previewPending.delete(id));
+  previewPending.set(id, lookup);
+  return lookup;
+}
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json({ limit: '8kb' }));
@@ -263,7 +342,7 @@ function endDaily(session, daily, req, reason) {
     words: session.words, tiles: session.tiles,
   }).catch(err => console.error('daily run save failed:', err.message));
   ach.onDaily(session.userId, { // batch 80
-    dateInt: session.date, score: session.score, round, completed: session.completed,
+    sessionId: session.id, dateInt: session.date, score: session.score, round, completed: session.completed,
     maxStreak: session.maxStreak, alphabetClears: session.alphabetClears, total: DAILY_TOTAL,
   });
   insightsOnFinish(session); // batch 60: count the run in the live insights now
@@ -276,7 +355,7 @@ function endDaily(session, daily, req, reason) {
 
 // Serve the SPA for the daily route; the client renders the daily screen.
 app.get('/daily', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendPage(req, res, site.dailyMeta(ensureDaily().iso)); // batch 82
 });
 
 app.post('/daily/start', (req, res) => {
@@ -808,6 +887,64 @@ app.post('/practice/finish', (req, res) => {
   res.json(finishPractice(s));
 });
 
+// ── First-game tutorial (batch 83) ───────────────────────────────────────────
+// A scripted mini-round for brand new players. The client owns the script; the
+// server only answers "is this a real word for step N" against a fixed prompt
+// list (never a client-sent prompt) and counts started / completed / skipped.
+// Nothing here touches word_events, careers or the daily.
+const TUTORIAL_PROMPTS = ['at', 'ing'];
+const TUTORIAL_EVENTS = ['started', 'completed', 'skipped'];
+const TUTORIAL_SOURCES = ['first', 'replay'];
+// Fixed windows. The address bucket is a ceiling only (the host's proxy may
+// make every visitor share one address), the device bucket is the fair limit.
+const tutorialHits = new Map(); // key -> { n, resetAt }
+function tutorialAllow(key, limit, windowMs) {
+  const now = Date.now();
+  if (tutorialHits.size > 5000) { for (const [k, v] of tutorialHits) if (v.resetAt <= now) tutorialHits.delete(k); }
+  let h = tutorialHits.get(key);
+  if (!h || h.resetAt <= now) { h = { n: 0, resetAt: now + windowMs }; tutorialHits.set(key, h); }
+  if (h.n >= limit) return false;
+  h.n += 1;
+  return true;
+}
+function tutorialDevice(body) {
+  const d = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : '';
+  return /^[A-Za-z0-9_-]{8,64}$/.test(d) ? d : null;
+}
+app.post('/tutorial/check', (req, res) => {
+  const b = req.body || {};
+  const step = b.step;
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 0 || step >= TUTORIAL_PROMPTS.length) return res.status(400).json({ error: 'bad step' });
+  if (typeof b.word !== 'string' || b.word.length > 45) return res.status(400).json({ error: 'bad word' });
+  const dev = tutorialDevice(b);
+  if (!tutorialAllow('c:all:' + (req.ip || 'unknown'), 1200, 60 * 1000) ||
+      !tutorialAllow('c:' + (dev ? 'd:' + dev : 'ip:' + (req.ip || 'unknown')), 40, 60 * 1000)) {
+    return res.status(429).json({ error: 'rate limited' });
+  }
+  const word = b.word.trim().toLowerCase();
+  const prompt = TUTORIAL_PROMPTS[step];
+  if (!/^[a-z]{1,45}$/.test(word)) return res.json({ valid: false, reason: 'Letters only.' });
+  const result = isValidWord(word, prompt, new Set());
+  if (!result.valid) return res.json({ valid: false, reason: result.reason });
+  res.json({ valid: true, word, tier: getWordTier(word), points: getWordScore(word) });
+});
+app.post('/tutorial/event', (req, res) => {
+  const b = req.body || {};
+  if (!TUTORIAL_EVENTS.includes(b.event)) return res.status(400).json({ error: 'bad event' });
+  const source = TUTORIAL_SOURCES.includes(b.source) ? b.source : 'first';
+  if (b.step != null && (typeof b.step !== 'number' || !Number.isInteger(b.step))) return res.status(400).json({ error: 'bad step' });
+  const step = b.step != null && b.step >= 0 && b.step <= 9 ? b.step : null;
+  const dev = tutorialDevice(b);
+  const userId = readSession(req)?.uid ?? null;
+  if (!tutorialAllow('e:all:' + (req.ip || 'unknown'), 3000, 60 * 60 * 1000) ||
+      !tutorialAllow('e:' + (userId != null ? 'u:' + userId : (dev ? 'd:' + dev : 'ip:' + (req.ip || 'unknown'))), 12, 60 * 60 * 1000)) {
+    return res.status(429).json({ error: 'rate limited' });
+  }
+  // Fire-and-forget, same discipline as recordWordEvent.
+  storage.recordTutorialEvent({ event: b.event, step, source, deviceId: dev, userId }).catch(err => console.error('tutorial event save failed:', err.message));
+  res.json({ ok: true });
+});
+
 // ── Auth / accounts routes (batch 41) ─────────────────────────────────────────
 // All placed before the /:code catch-all. When auth is disabled every route
 // here except /auth/config short-circuits to 503, so nothing depends on config.
@@ -1016,6 +1153,7 @@ app.post('/me/blocks', async (req, res) => {
     // ONLY when a friendship or my own request to them ended (the same thing an
     // unfriend or a cancel does), and nothing otherwise, so a block is not a signal.
     friendsNudge(uid);
+    reloadBlocksFor(uid); // batch 84: room chat follows the block list at once
     if (r === 'ended') friendsNudge(other);
     if (r === 'full') return res.json({ ok: false, reason: 'full' });
     res.json({ ok: req.body.on ? !!r : true });
@@ -1071,7 +1209,7 @@ app.post('/me/friends/:action', async (req, res) => {
       const ok = await storage.friendRemove(uid, other);
       if (ok) {
         // Old unread messages should not come back as a badge if they re-friend.
-        storage.dmMarkRead(uid, other).catch(() => {}); storage.dmMarkRead(other, uid).catch(() => {});
+        storage.dmMarkRead(uid, other, true).catch(() => {}); storage.dmMarkRead(other, uid, true).catch(() => {});
         friendsNudge(uid); friendsNudge(other);
       }
       return res.json({ ok });
@@ -1089,6 +1227,65 @@ const dmRate = new Map(); // uid -> [at]
 function dmReadNudge(uid, other) {
   for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_read', { userId: other }); }
 }
+// Batch 84: mark the thread read, sync my own tabs, and tell the sender their
+// messages were seen. The sender hears nothing when the reader appears offline
+// (storage never stamps seen_at then) or when the two are no longer friends.
+async function dmMarkReadAndTell(uid, other, knownFriends) {
+  // Not friends (any more): the unread count still clears, but nothing is stamped as seen.
+  const friends = knownFriends || await storage.areFriends(uid, other);
+  const upTo = await storage.dmMarkRead(uid, other, !friends);
+  dmReadNudge(uid, other);
+  if (upTo == null || !friends || !onlineUsers.has(other)) return;
+  for (const sid of onlineUsers.get(other) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_seen', { userId: uid, upTo }); }
+}
+// Batch 84: typing hints. At most one relayed per account every DM_TYPING_MIN_MS.
+const DM_TYPING_MIN_MS = 2000;
+const dmTypingAt = new Map(); // uid -> last relayed at
+// Batch 84: room chat keeps its last few messages in memory (on the room, so
+// they die with it) and replays the recent ones to whoever joins or reconnects.
+const CHAT_HISTORY_MAX = 50, CHAT_HISTORY_MS = 30 * 60 * 1000;
+// A signed-in socket carries the ids its account has blocked, so room chat from
+// those players is never sent to it.
+async function loadSocketBlocks(socket) {
+  const uid = socket.data.uid;
+  if (uid == null) { socket.data.blocked = null; return; }
+  try { const ids = await storage.getBlockIds(uid); if (socket.data.uid === uid) socket.data.blocked = new Set(ids); }
+  catch (err) { /* chat still works; the client filters too */ }
+}
+function reloadBlocksFor(uid) {
+  for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) loadSocketBlocks(s); }
+}
+const chatHidden = (socket, msg) => !!(msg.uid != null && socket.data.blocked && socket.data.blocked.has(msg.uid));
+// Who a joiner is for the purposes of "when did you first enter this room":
+// the account when signed in, else the device. Server side only, never sent.
+const chatJoinKeys = (uid, devId) => [uid != null ? 'u:' + uid : null, devId ? 'd:' + devId : null].filter(Boolean);
+function noteFirstJoin(room, uid, devId) {
+  if (!room.firstJoin) room.firstJoin = new Map();
+  // Remember the id of the last line said BEFORE this player arrived. Counting
+  // lines, not clock time: two things in the same millisecond still have an order.
+  const seen = room.chatSeq || 0;
+  for (const k of chatJoinKeys(uid, devId)) if (!room.firstJoin.has(k) && room.firstJoin.size < 1000) room.firstJoin.set(k, seen);
+}
+// Public rooms replay the recent lines to anyone. A private room only replays
+// what was said since this player first entered it, so a refresh keeps the
+// conversation but someone arriving later (or guessing the code) never sees the past.
+function sendChatHistory(socket, room, devId) {
+  const cutoff = Date.now() - CHAT_HISTORY_MS;
+  let afterId = 0; // public rooms: any recent line
+  if (!room.isPublic) {
+    afterId = Infinity; // unknown player: nothing
+    for (const k of chatJoinKeys(socket.data.uid, devId)) { const t = room.firstJoin && room.firstJoin.get(k); if (t != null && t < afterId) afterId = t; }
+  }
+  const here = new Set(room.players.map(p => p.userId).filter(id => id != null));
+  const messages = (room.chatLog || []).filter(m => m.at >= cutoff && m.id > afterId && !chatHidden(socket, m))
+    .map(m => (m.uid != null && !here.has(m.uid)) ? { ...m, uid: null } : m); // no account id for someone who has left
+  socket.emit('chat_history', { messages });
+}
+// Batch 84: wrong room codes are limited per socket to slow code guessing.
+const JOIN_FAIL_MAX = 10, JOIN_FAIL_WINDOW_MS = 60 * 1000;
+// Batch 84: the inbox list is limited per account.
+const DM_LIST_MAX = 30, DM_LIST_WINDOW_MS = 60 * 1000;
+const dmListLog = new Map(); // uid -> [at]
 // Messages older than this are deleted (checked at boot and daily).
 const DM_RETENTION_DAYS = 180;
 function dmPrune() { storage.dmPrune(DM_RETENTION_DAYS).catch(err => console.error('dm prune failed:', err.message)); }
@@ -1117,7 +1314,7 @@ app.get('/me/dm/thread', async (req, res) => {
     if (!(await storage.areFriends(uid, other))) return res.status(403).json({ error: 'not_friends' });
     const messages = await storage.dmThread(uid, other, before, 50);
     // Only opening the thread marks it read; paging back through history never does.
-    if (before == null) { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); }
+    if (before == null) await dmMarkReadAndTell(uid, other, true);
     res.json({ messages });
   } catch (err) { console.error('GET /me/dm/thread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
@@ -1125,8 +1322,21 @@ app.post('/me/dm/read', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   const other = cleanId(req.body && req.body.userId);
   if (other == null) return res.status(400).json({ error: 'invalid' });
-  try { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); res.json({ ok: true }); }
+  try { await dmMarkReadAndTell(uid, other, false); res.json({ ok: true }); }
   catch (err) { console.error('POST /me/dm/read failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+// Batch 84: the inbox. Every accepted friend, newest conversation first, with a
+// short preview of the last message, my unread count and the usual presence.
+app.get('/me/dm/conversations', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const now = Date.now();
+  const log = (dmListLog.get(uid) || []).filter(t => now - t < DM_LIST_WINDOW_MS);
+  if (log.length >= DM_LIST_MAX) { dmListLog.set(uid, log); return res.status(429).json({ error: 'rate' }); }
+  log.push(now); dmListLog.set(uid, log);
+  try {
+    const list = await storage.dmConversations(uid);
+    res.json({ conversations: list.map(c => friendView(c)) });
+  } catch (err) { console.error('GET /me/dm/conversations failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 
 // Batch 62: the signed-in player's recent co-players (groundwork for friends).
@@ -1258,7 +1468,7 @@ app.post('/claim', async (req, res) => {
   if (!deviceId) return res.json({ claimed: 0 });
   try {
     const r = await storage.claimDevice(deviceId, uid);
-    if (r.words > 0) ach.refresh(uid); // batch 80: claimed history counts toward achievements
+    ach.refresh(uid); // batch 80: claimed words and Daily runs count toward achievements (rate limited inside)
     res.json({ claimed: r.words });
   } catch (err) {
     console.error('POST /claim failed:', err.message);
@@ -1283,6 +1493,7 @@ app.post('/feedback', (req, res) => {
   const wordKind = kind === 'word_add' || kind === 'word_remove';
   const word = wordKind && typeof body.word === 'string' ? body.word.trim().toLowerCase() : '';
   if (wordKind && !/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'invalid word' });
+  if (kind === 'word_add' && word.length < 3) return res.json({ ok: true, note: 'too_short' });
   if (text.length > 2000 || (!wordKind && text.length < 1)) return res.status(400).json({ error: 'invalid text' });
   const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) || null : null;
   const userId = readSession(req)?.uid ?? null;
@@ -1356,8 +1567,36 @@ app.get('/admin/api/overview', adminRead(async (req) => {
 }));
 app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
-app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));
+app.get('/admin/api/feedback', adminRead(async () => {
+  const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides().catch(() => [])]);
+  // Tell the admin what the game does with each suggested word right now.
+  for (const f of feedback) if (f.word) f.valid_now = validWords.has(f.word);
+  return { feedback, overrides };
+}));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
+// Batch 76: change one word by hand, or undo an earlier decision (change: 'add' | 'remove' | 'clear').
+app.post('/admin/api/word', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+  const b = req.body || {};
+  const word = typeof b.word === 'string' ? b.word.trim().toLowerCase() : '';
+  if (!/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'One word, letters only.' });
+  if (word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
+  if (!['add', 'remove', 'clear'].includes(b.change)) return res.status(400).json({ error: 'bad change' });
+  if (b.change === 'add' && removedWords.has(word)) return res.status(400).json({ error: 'That word is on the blocked list (data/removals.txt).' });
+  try {
+    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    if (b.change === 'clear' && !stored) return res.json({ ok: true, valid: validWords.has(word) }); // nothing to undo
+    applyWordOverride(word, b.change);
+    if (b.change !== 'clear') await storage.adminHandleWordFeedback(word);
+    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: { word } });
+    res.json({ ok: true, valid: validWords.has(word) });
+  } catch (err) {
+    console.error('admin word change failed:', err.message);
+    res.status(500).json({ error: 'failed' });
+  }
+});
 const ADMIN_FIELDS = ['displayName', 'bio', 'signatureWord', 'flairTitle', 'avatarAnimal'];
 app.post('/admin/api/action', async (req, res) => {
   const adminId = requireAdmin(req, res);
@@ -1371,6 +1610,22 @@ app.post('/admin/api/action', async (req, res) => {
     if (b.action === 'handle_report' || b.action === 'handle_feedback') {
       ok = await storage.adminHandle(b.action === 'handle_report' ? 'report' : 'feedback', id);
       detail = { id };
+    } else if (b.action === 'word_decision') {
+      // Batch 76: approve or reject a word suggestion. Approve changes the live dictionary at once.
+      if (typeof b.approve !== 'boolean') return res.status(400).json({ error: 'bad approve' });
+      const row = await storage.getFeedbackRow(id);
+      if (!row || !row.word || (row.kind !== 'word_add' && row.kind !== 'word_remove')) return res.status(400).json({ error: 'not a word suggestion' });
+      if (row.handled_at) return res.status(409).json({ error: 'That suggestion was already answered.' });
+      if (b.approve && row.kind === 'word_add' && removedWords.has(row.word)) return res.status(400).json({ error: 'That word is on the blocked list. Reject it instead.' });
+      if (b.approve && row.kind === 'word_add' && row.word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters. Reject it instead.' });
+      // Claim the suggestion first so a second click or a stale tab cannot decide it twice.
+      if (!(await storage.adminHandleWordFeedback(row.word))) return res.status(409).json({ error: 'That suggestion was already answered.' });
+      if (b.approve) {
+        const change = row.kind === 'word_add' ? 'add' : 'remove';
+        await storage.setWordOverride(row.word, change, adminId);
+        applyWordOverride(row.word, change);
+      }
+      ok = true; detail = { word: row.word, kind: row.kind, approved: !!b.approve };
     } else if (b.action === 'reset_field') {
       if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
       ok = await storage.adminResetField(id, b.field);
@@ -1451,23 +1706,28 @@ app.get('/admin/api/achievements', adminRead(async () => {
     achievements: achievements.CATALOGUE.map(c => ({ id: c.id, name: c.name, category: c.category, tier: c.tier, hidden: c.hidden, count: n.get(c.id) || 0 })),
   };
 }));
-let achBackfillState = { running: false, last: null };
+let achBackfillState = { running: false, progress: null, last: null };
 app.post('/admin/api/achievements/backfill', async (req, res) => {
   const adminId = requireAdmin(req, res);
   if (adminId == null) return;
   if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
   if (achBackfillState.running) return res.json({ ok: false, running: true });
-  achBackfillState = { running: true, last: achBackfillState.last };
+  achBackfillState = { running: true, progress: { done: 0, total: 0, awarded: 0, failed: 0 }, last: achBackfillState.last };
   res.json({ ok: true, running: true });
   try {
-    const r = await ach.backfillAll();
-    achBackfillState = { running: false, last: { at: new Date().toISOString(), ...r } };
+    const r = await ach.backfillAll({ onProgress: (p) => { achBackfillState.progress = p; } });
+    achBackfillState = { running: false, progress: null, last: { at: new Date().toISOString(), ...r } };
     console.log(`achievements backfill: ${r.accounts} accounts, ${r.awarded} awarded, ${r.failed} failed`);
     storage.adminLogAction({ adminId, action: 'achievements_backfill', targetUserId: null, detail: r }).catch(() => {});
   } catch (err) {
-    achBackfillState = { running: false, last: { at: new Date().toISOString(), error: true } };
+    achBackfillState = { running: false, progress: null, last: { at: new Date().toISOString(), error: true } };
     console.error('achievements backfill failed:', err.message);
   }
+});
+// Light enough to poll while a backfill runs (no database).
+app.get('/admin/api/achievements/backfill', (req, res) => {
+  if (requireAdmin(req, res) == null) return;
+  res.json(achBackfillState);
 });
 
 // ── Career (batch 42) ─────────────────────────────────────────────────────────
@@ -1606,8 +1866,12 @@ app.get('/career/player/:id', async (req, res) => {
     if (!payload) return res.json({ available: false });
     const { trophies, legendaries } = await trophiesAndWall({ userId: id }, payload);
     // Batch 80: earned achievements are public (earned ones only, never progress).
-    let earnedAchievements = { total: achievements.CATALOGUE.length, earned: [] };
-    try { earnedAchievements = achievements.publicView(await storage.achEarned(id)); } catch (e) { console.error('achievements read failed:', e.message); }
+    let earnedAchievements = { total: achievements.CATALOGUE.length, categories: achievements.CATEGORIES, earned: [] };
+    try {
+      // Never let a slow achievements read hold the profile page up.
+      const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
+      earnedAchievements = achievements.publicView(rows);
+    } catch (e) { console.error('achievements read failed:', e.message); }
     return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
@@ -1617,9 +1881,11 @@ app.get('/career/player/:id', async (req, res) => {
 
 // Serve the SPA for a public career URL; the client opens the career screen for
 // that account on boot. Numeric ids only; placed before the /:code catch-all.
-app.get('/player/:id', (req, res, next) => {
+app.get('/player/:id', async (req, res, next) => {
   if (/^\d+$/.test(req.params.id)) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    // Batch 82: the preview names the player unless the account is locked or hidden.
+    const acct = req.params.id.length <= 15 ? await previewAccount(Number(req.params.id)) : null;
+    sendPage(req, res, site.playerMeta(req.params.id, acct));
   } else {
     next();
   }
@@ -1627,7 +1893,7 @@ app.get('/player/:id', (req, res, next) => {
 
 // Batch 47: own-career deep link. The client opens the own career on boot.
 app.get('/career', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendPage(req, res, site.careerMeta()); // batch 82
 });
 
 // ── Batch 49: landing pulse ───────────────────────────────────────────────────
@@ -1719,7 +1985,12 @@ app.get('/landing/pulse', async (req, res) => {
 // The client reads the path and auto-joins that room. Other paths fall through.
 app.get('/:code', (req, res, next) => {
   if (/^[A-Z]{4}$/.test(req.params.code)) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    // Batch 82: the preview shows mode and player count only (no names, and not
+    // whether the room is private). Hidden match rooms get the generic card.
+    const room = rooms[req.params.code];
+    const live = room && !room.hidden && room.players.length
+      ? { mode: room.settings.mode, players: room.players.length, playing: !!(room.game && room.game.started) } : null;
+    sendPage(req, res, site.roomMeta(req.params.code, live));
   } else {
     next();
   }
@@ -1745,6 +2016,15 @@ storage.init().then(async () => {
     // Batch 57: idempotent cleanup of signature words that are no longer playable.
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
+    // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
+    try {
+      const overrides = await storage.getWordOverrides();
+      let n = 0;
+      for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action)) n++;
+      console.log(`word decisions applied: ${n}`);
+    } catch (err) {
+      console.error('word decisions not applied:', err.message); // never blocks the rest of boot
+    }
     startRankScheduler();
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
@@ -1813,6 +2093,8 @@ setInterval(() => { // drop stale invite bookkeeping so the maps never grow with
   const now = Date.now();
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
   for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
+  for (const [k, at] of dmTypingAt) if (now - at > 60000) dmTypingAt.delete(k); // batch 84
+  for (const [k, v] of dmListLog) { const f = v.filter(t => now - t < DM_LIST_WINDOW_MS); if (f.length) dmListLog.set(k, f); else dmListLog.delete(k); }
   for (const [k, t] of friendNudgeAt) if (now - t > FRIEND_NUDGE_COOLDOWN_MS) friendNudgeAt.delete(k);
   for (const [k, v] of offlineToggleLog) { const f = v.filter(t => now - t < 60000); if (f.length) offlineToggleLog.set(k, f); else offlineToggleLog.delete(k); }
   for (const [k, v] of blockLog) { const f = v.filter(t => now - t < 60000); if (f.length) blockLog.set(k, f); else blockLog.delete(k); }
@@ -1890,9 +2172,25 @@ function clamp(val, min, max) {
   return Math.min(max, Math.max(min, Number(val) || min));
 }
 
+// Batch 77: a player's device id is a secret (it rebinds a dropped seat and
+// claims guest history), so it never leaves the server. Guests keep the same
+// lobby avatar because the animal the client used to derive from the device id
+// is now worked out here with the same hash.
+const ROOM_ANIMALS = ['cat', 'dog', 'frog', 'meerkat', 'redpanda', 'rabbit', 'bear', 'polarbear', 'koala', 'tiger', 'deer', 'pig', 'duck', 'mouse', 'chick', 'whale', 'axolotl', 'frenchie', 'bat', 'elephant'];
+function guestAnimal(key) {
+  const str = String(key || '');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return ROOM_ANIMALS[(h >>> 0) % 20];
+}
+function roomPlayer(p) {
+  const { deviceId, ...rest } = p;
+  if (!rest.avatarAnimal && rest.userId == null && deviceId) rest.avatarAnimal = guestAnimal(deviceId);
+  return rest;
+}
 function getRoomState(code) {
   const room = rooms[code];
-  return { players: room.players, hostId: room.hostId, settings: room.settings,
+  return { players: room.players.map(roomPlayer), hostId: room.hostId, settings: room.settings,
     quickplay: !!room.quickplay, qpEndsAt: room.qpEndsAt || null }; // batch 59
 }
 
@@ -2191,9 +2489,12 @@ function rebindSeat(code, seat, socket) {
   socket.data.roomCode = code;
   socket.data.name = seat.name;
   socket.emit('room_joined', { code, socketId: newId, mode: room.settings.mode });
+  for (const m of room.chatLog || []) if (m.playerId === oldId) m.playerId = newId; // batch 84: my old lines stay mine
   io.to(code).emit('seat_rebound', { oldId, newId, name: seat.name });
   socket.emit('rejoin_state', buildRejoinState(game, seat));
   broadcastRoom(code);
+  noteFirstJoin(room, socket.data.uid, seat.deviceId);
+  sendChatHistory(socket, room, seat.deviceId); // batch 84: after the roster, so the client knows its own name
   if (game.mode === 'sabotage') broadcastSabotageOnline();
   console.log(`${seat.name} reconnected to room ${code} (rebind)`);
 }
@@ -2584,11 +2885,12 @@ function endGame(code, winner) {
     const uids = [...(game.seatUserIds || []), ...game.players.map(p => p.userId)].filter(u => u != null);
     if (uids.length >= 2) storage.recordPlayedWith(uids).catch(err => console.error('played_with insert failed:', err.message));
   }
-  // Batch 80: achievements for the signed-in seats still in the game.
+  // Batch 80: achievements. Everyone signed in who was seated at the start
+  // gets the game (leavers as a loss); a win needs two distinct people at the
+  // start and three words from the winner (rules in achievements.js).
   ach.onGameEnd({
-    mode: game.mode, quickplay: !!room.quickplay, seats: Math.max(game.players.length, game.seatCount || 0),
-    real: !!(game.usedWords && game.usedWords.size > 0),
-    seatUids: [...(game.seatUserIds || [])], // everyone signed in who started, for games with friends
+    mode: game.mode, quickplay: !!room.quickplay,
+    seatIds: game.seatIds || [], seatUids: [...(game.seatUserIds || [])],
     players: game.players.filter(p => p.userId != null).map(p => ({
       uid: p.userId, won: !!winner && p.id === winner.id, lives: p.lives, words: p.stats.words.length,
       livesLost: p.stats.livesLost, extraLives: p.stats.extraLives, longestStreak: p.stats.longestStreak,
@@ -2935,7 +3237,7 @@ function beginGame(code) {
       started: true,
       gameId: randomUUID(),
       seatUserIds: new Set(seats.map(x => x.userId).filter(u => u != null)), // batch 62
-      seatCount: seats.length, // batch 80: players at the start (leavers are spliced out later)
+      seatIds: seats.map(x => ({ u: x.userId ?? null, d: x.deviceId || null, s: x.id })), // batch 80: who started (leavers are spliced out later)
       mode: 'scramble',
       settings: { ...room.settings },
       usedWords: new Set(),   // every claimed word this game (prior rounds + this one)
@@ -2967,7 +3269,7 @@ function beginGame(code) {
     started: true,
     gameId: randomUUID(), // one id per game instance, for word events
     seatUserIds: new Set(seats.map(x => x.userId).filter(u => u != null)), // batch 62
-    seatCount: seats.length, // batch 80: players at the start (leavers are spliced out later)
+    seatIds: seats.map(x => ({ u: x.userId ?? null, d: x.deviceId || null, s: x.id })), // batch 80: who started (leavers are spliced out later)
     mode, // 'classic' | 'sabotage' (scramble returned above)
     settings: { ...room.settings },
     usedWords: new Set(),
@@ -3112,7 +3414,7 @@ io.on('connection', (socket) => {
   socket.data.uid = readSessionFromCookieHeader(socket.handshake.headers.cookie || '')?.uid ?? null;
   if (socket.data.uid != null) socket.data.uid = Number(socket.data.uid);
   presenceAdd(socket.data.uid, socket.id); // batch 63
-  ach.warm(socket.data.uid); // batch 80
+  loadSocketBlocks(socket); // batch 84
   socket.emit('sabotage_online', { count: sabotageOnlineCount() }); // correct landing card at once
 
   // Clients on the landing page subscribe to the public lobby feed.
@@ -3168,6 +3470,21 @@ io.on('connection', (socket) => {
     if (!isAllowedIdentityText(n)) { socket.emit('join_error', 'Pick a different name.'); return null; }
     return n;
   }
+  // Batch 84: a socket that enters a room while still seated in another one
+  // leaves the old room first (the same thing 'leave_room' does), so it never
+  // counts as a player in two rooms.
+  function leaveCurrentRoom() {
+    const code = socket.data.roomCode;
+    if (code && rooms[code] && rooms[code].players.some(p => p.id === socket.id)) {
+      // Walking out of a duel's ready window cancels the match for the other player (same as a disconnect).
+      if (rooms[code].pendingMatch) { socket.leave(code); sabotageAbortMatch(code, 'opponent_left', socket.id); socket.data.roomCode = null; return; }
+      socket.leave(code);
+      const stillExists = removePlayerFromRoom(code, socket.id);
+      if (stillExists) { broadcastRoom(code); qpSync(code); }
+      broadcastLobby();
+    }
+    socket.data.roomCode = null;
+  }
   // Batch 59: the body of create_room, reused by Quick Play.
   function enterNewRoom(name, devId, gameMode, isPublic, quickplay) {
     if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // queuing and entering a room are mutually exclusive
@@ -3186,6 +3503,7 @@ io.on('connection', (socket) => {
     socket.data.name = name;
     rooms[code].players.push({ id: socket.id, name, inGame: false, deviceId: devId, userId: socket.data.uid ?? null });
     socket.emit('room_joined', { code, socketId: socket.id, mode: gameMode, quickplay: !!quickplay });
+    noteFirstJoin(rooms[code], socket.data.uid, devId); // batch 84
     broadcastRoom(code);
     broadcastLobby();
     console.log(`Room ${code} created by ${name} (${rooms[code].isPublic ? 'public' : 'private'}${quickplay ? ', quick play' : ''})`);
@@ -3224,6 +3542,8 @@ io.on('connection', (socket) => {
     ach.onJoin(socket.data.uid, upper); // batch 80: an accepted room invite
     touch(upper);
     broadcastRoom(upper);
+    noteFirstJoin(room, socket.data.uid, devId);
+    sendChatHistory(socket, room, devId); // batch 84: after the roster, so the client knows its own name
     broadcastLobby();
     console.log(`${name} joined room ${upper}`);
   }
@@ -3233,6 +3553,7 @@ io.on('connection', (socket) => {
     if (!name) return;
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
     const gameMode = ROOM_MODES.includes(mode) ? mode : 'classic'; // rooms are classic/scramble only; sabotage is matchmade
+    leaveCurrentRoom(); // batch 84
     enterNewRoom(name, devId, gameMode, isPublic, false);
   });
 
@@ -3241,11 +3562,32 @@ io.on('connection', (socket) => {
     name = cleanRoomName(name);
     if (!name) return;
     const upper = String(code).trim().toUpperCase();
+    // Batch 84: after too many wrong codes, this socket waits a minute.
+    const now = Date.now();
+    if (socket.data.joinBlockedUntil && now < socket.data.joinBlockedUntil) {
+      socket.emit('join_error', 'Too many wrong codes. Wait a minute and try again.');
+      return;
+    }
     if (!rooms[upper]) {
+      const fails = (socket.data.joinFails || []).filter(t => now - t < JOIN_FAIL_WINDOW_MS);
+      fails.push(now); socket.data.joinFails = fails;
+      if (fails.length >= JOIN_FAIL_MAX) { socket.data.joinBlockedUntil = now + JOIN_FAIL_WINDOW_MS; socket.data.joinFails = []; }
       socket.emit('join_error', 'Room not found. Check the code and try again.');
       return;
     }
+    // Batch 84: already seated in this very room (a repeated join): nothing to do.
+    if (socket.data.roomCode === upper && rooms[upper].players.some(p => p.id === socket.id)) return;
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
+    // A join that would be refused as full must not cost the player the seat they
+    // already have somewhere else (a held seat of theirs in the target still rebinds).
+    if (socket.data.roomCode && socket.data.roomCode !== upper) {
+      const target = rooms[upper];
+      const held = target.game && target.game.started && target.game.players.some(p => p.disconnectedAt &&
+        ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
+      if (!held && target.quickplay && target.players.length >= QP_MAX_PLAYERS) { socket.emit('join_error', 'This room is full.'); return; }
+      if (!held && target.settings.mode === 'sabotage' && target.players.length >= 2) { socket.emit('join_error', 'This match is full.'); return; }
+    }
+    leaveCurrentRoom(); // batch 84
     enterExistingRoom(upper, name, devId);
   });
 
@@ -3253,7 +3595,10 @@ io.on('connection', (socket) => {
   socket.on('quick_play', ({ name, deviceId, mode } = {}) => {
     name = cleanRoomName(name);
     if (!name) return;
-    if (socket.data.roomCode && rooms[socket.data.roomCode]) return; // already in a room
+    // Already in a Quick Play room (a double click): stay. In any other room: leave it first (batch 84).
+    if (socket.data.roomCode && rooms[socket.data.roomCode] && rooms[socket.data.roomCode].quickplay
+      && rooms[socket.data.roomCode].players.some(p => p.id === socket.id)) return;
+    leaveCurrentRoom();
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
     const gameMode = ROOM_MODES.includes(mode) ? mode : 'classic';
     const target = qpPick(gameMode);
@@ -3572,7 +3917,7 @@ io.on('connection', (socket) => {
     // Signing out ends the session for every tab, so drop them all.
     for (const sid of [...(onlineUsers.get(uid) || [])]) {
       const s = io.sockets.sockets.get(sid);
-      if (s) s.data.uid = null;
+      if (s) { s.data.uid = null; s.data.blocked = null; }
       presenceRemove(uid, sid);
     }
     socket.data.uid = null;
@@ -3616,20 +3961,56 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('chat_message', (payload) => {
+  // Batch 84: a friend is typing a direct message. Nothing is stored; the hint
+  // is dropped unless the two are friends and the typist is not appearing offline.
+  socket.on('dm_typing', async (payload) => {
+    try {
+      const from = socket.data.uid;
+      const to = cleanId(payload && payload.toUserId);
+      if (from == null || to == null || to === from) return;
+      const now = Date.now();
+      if (now - (dmTypingAt.get(from) || 0) < DM_TYPING_MIN_MS) return;
+      dmTypingAt.set(from, now); // reserved before any await
+      if (!onlineUsers.has(to)) return;
+      if (!(await storage.dmTypingAllowed(from, to))) return;
+      if (socket.data.uid !== from) return; // signed out during the await
+      for (const sid of onlineUsers.get(to) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_typing', { fromId: from }); }
+    } catch (err) { /* a typing hint is a nicety */ }
+  });
+
+  // Batch 84: the optional ack tells the sender when a message was refused, so
+  // the client can say so and give the text back instead of losing it.
+  socket.on('chat_message', (payload, ack) => {
+    const done = (r) => { if (typeof ack === 'function') ack(r); };
     const code = socket.data.roomCode;
     const name = socket.data.name;
     const raw = payload && payload.text;
-    if (!code || !name || typeof raw !== 'string') return;
-    const text = raw.trim().slice(0, CHAT_MAX_CHARS);
-    if (!text) return;
+    const room = code && rooms[code];
+    if (!room || !name) return done({ ok: false, reason: 'no_room' });
+    if (typeof raw !== 'string') return done({ ok: false, reason: 'invalid' });
+    let text = raw.replace(/\u0000/g, '').trim().slice(0, CHAT_MAX_CHARS);
+    if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1); // never split an emoji
+    if (!text) return done({ ok: false, reason: 'invalid' });
     const now = Date.now();
     const recent = (socket.data.chatTimes || []).filter(t => now - t < CHAT_RATE_WINDOW_MS);
-    if (recent.length >= CHAT_RATE_MAX) { socket.data.chatTimes = recent; return; }
+    if (recent.length >= CHAT_RATE_MAX) {
+      socket.data.chatTimes = recent;
+      return done({ ok: false, reason: 'rate', retryMs: Math.max(500, CHAT_RATE_WINDOW_MS - (now - recent[0])) });
+    }
     recent.push(now);
     socket.data.chatTimes = recent;
     touch(code);
-    io.to(code).emit('chat_message', { name, text, playerId: socket.id });
+    if (!room.chatLog) room.chatLog = [];
+    room.chatSeq = (room.chatSeq || 0) + 1;
+    const msg = { id: room.chatSeq, name, text, playerId: socket.id, uid: socket.data.uid ?? null, at: now };
+    room.chatLog.push(msg);
+    if (room.chatLog.length > CHAT_HISTORY_MAX) room.chatLog.shift();
+    // Sent socket by socket so a player you blocked never reaches your chat.
+    for (const sid of io.sockets.adapter.rooms.get(code) || []) {
+      const s = io.sockets.sockets.get(sid);
+      if (s && !chatHidden(s, msg)) s.emit('chat_message', msg);
+    }
+    done({ ok: true });
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,
@@ -3654,7 +4035,10 @@ io.on('connection', (socket) => {
   // keep the socket connected (it returns to the landing page and the lobby feed).
   socket.on('leave_room', () => {
     const code = socket.data.roomCode;
-    if (code && rooms[code]) {
+    if (code && rooms[code] && rooms[code].pendingMatch && rooms[code].players.some(p => p.id === socket.id)) {
+      // Leaving during a duel's ready window cancels the match, so the other player cannot start alone.
+      socket.leave(code); sabotageAbortMatch(code, 'opponent_left', socket.id);
+    } else if (code && rooms[code]) {
       socket.leave(code);
       const stillExists = removePlayerFromRoom(code, socket.id);
       if (stillExists) { broadcastRoom(code); qpSync(code); }
@@ -3714,8 +4098,11 @@ setInterval(() => {
       // (a) drop real zombies: seats whose socket is no longer connected. A
       // seat inside its reconnect-grace window (disconnectedAt set) is NOT a
       // zombie - it is the feature - and its own graceTimer handles expiry.
+      // Batch 84: that protection only lasts while the game is running. Once it
+      // is over, a held seat with no socket is a ghost like any other.
+      const live = !!(rooms[code].game && rooms[code].game.started);
       const zombieIds = rooms[code].players
-        .filter(p => !io.sockets.sockets.has(p.id) && !p.disconnectedAt)
+        .filter(p => !io.sockets.sockets.has(p.id) && (!p.disconnectedAt || !live))
         .map(p => p.id);
       for (const id of zombieIds) {
         if (!rooms[code]) break; // a removal may have deleted the room

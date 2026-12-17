@@ -241,3 +241,27 @@ test('locked accounts cannot send requests or messages', { skip }, async () => {
   assert.equal((await send(A, ben, 'hi')).reason, 'not_allowed');
   assert.equal((await call(ben, '/me/friends')).body.friends.length, 0, 'a locked friend is hidden');
 });
+
+test('admin word decisions: approve adds a word to live play, undo restores, guards hold', { skip }, async () => {
+  const admin = 1; // the admin account id
+  const have = await db.query(`SELECT 1 FROM accounts WHERE id = 1`);
+  if (!have.rows.length) await db.query(`INSERT INTO accounts (id, provider, provider_id, display_name) VALUES (1, 'test', $1, 'Admin')`, [RUN + '-admin']);
+  const word = 'zq' + RUN.replace(/[^a-z]/g, 'x') + 'word';
+  await db.query(`DELETE FROM word_overrides WHERE word = $1`, [word]);
+  const suggest = (body) => fetch(URL + '/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+  assert.deepEqual(await suggest({ kind: 'word_add', word, deviceId: RUN }), { ok: true });
+  assert.equal((await suggest({ kind: 'word_add', word: 'zq', deviceId: RUN })).note, 'too_short');
+  const row = (await call(admin, '/admin/api/feedback')).body.feedback.find(f => f.word === word);
+  assert.ok(row, 'the suggestion is listed for the admin');
+  assert.equal(row.valid_now, false);
+  assert.equal((await call(ids.ana, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).status, 403);
+  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: 'false' })).status, 400);
+  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).body.ok, true);
+  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).status, 409, 'a second decision is refused');
+  assert.equal((await suggest({ kind: 'word_add', word, deviceId: RUN })).note, 'already_valid', 'the word is live at once');
+  assert.equal((await call(admin, '/admin/api/word', { word, change: 'clear' })).body.valid, false, 'undo removes it again');
+  assert.equal((await call(admin, '/admin/api/word', { word: 'ab', change: 'add' })).status, 400);
+  assert.equal((await call(ids.ana, '/admin/api/word', { word, change: 'add' })).status, 403);
+  await db.query(`DELETE FROM word_overrides WHERE word = $1`, [word]);
+  await db.query(`DELETE FROM feedback WHERE word = $1 OR device_id = $2`, [word, RUN]);
+});

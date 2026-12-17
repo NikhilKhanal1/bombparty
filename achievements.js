@@ -30,10 +30,10 @@ const a = (id, name, desc, category, tier, stat, target, hidden) =>
 const CATALOGUE = [
   // First steps
   a('first_word', 'Ice Breaker', 'Play your first word.', 'first', 'bronze', 'words', 1),
-  a('first_game', 'Lit the Fuse', 'Finish your first game.', 'first', 'bronze', 'games', 1),
-  a('first_win', 'Last One Standing', 'Win a game.', 'first', 'bronze', 'wins', 1),
+  a('first_game', 'Lit the Fuse', 'Play your first game.', 'first', 'bronze', 'games', 1),
+  a('first_win', 'Last One Standing', 'Win a game against another player.', 'first', 'bronze', 'wins', 1),
   a('first_daily', 'Daily Bread', 'Finish a Daily.', 'first', 'bronze', 'dailies', 1),
-  a('first_friend', 'Plus One', 'Add a friend.', 'first', 'bronze', 'friends', 1),
+  a('first_friend', 'Plus One', 'Become friends with another player.', 'first', 'bronze', 'friends', 1),
   a('first_rare', 'Rare Find', 'Play a Rare word.', 'first', 'bronze', 'rare_words', 1),
   a('first_epic', 'Epic Moment', 'Play an Epic word.', 'first', 'bronze', 'epic_words', 1),
   a('first_long', 'Long Story', 'Play a word with 12 or more letters.', 'first', 'bronze', 'long_words', 1),
@@ -75,12 +75,14 @@ const CATALOGUE = [
   // Word craft
   a('words_100', 'Word Up', 'Play 100 words.', 'words', 'bronze', 'words', 100),
   a('words_25k', 'Walking Dictionary', 'Play 25,000 words.', 'words', 'platinum', 'words', 25000),
-  a('long_25', 'Longwinded', 'Play 25 words with 12 or more letters.', 'words', 'silver', 'long_words', 25),
+  a('long_25', 'Long-winded', 'Play 25 words with 12 or more letters.', 'words', 'silver', 'long_words', 25),
   a('long_100', 'Sesquipedalian', 'Play 100 words with 12 or more letters.', 'words', 'gold', 'long_words', 100),
   a('len_15', 'Fifteen Letters of Fame', 'Play a word with 15 or more letters.', 'words', 'silver', 'longest_word', 15),
   a('len_20', 'Mouthful', 'Play a word with 20 or more letters.', 'words', 'gold', 'longest_word', 20),
+  // Epic words are the largest slice of the dictionary (about 44%, Rare about
+  // 25%), so the gold Epic target sits well above the silver Rare one.
   a('rare_100', 'Rare Collector', 'Play 100 Rare words.', 'words', 'silver', 'rare_words', 100),
-  a('epic_50', 'Epic Saga', 'Play 50 Epic words.', 'words', 'gold', 'epic_words', 50),
+  a('epic_250', 'Epic Saga', 'Play 250 Epic words.', 'words', 'gold', 'epic_words', 250),
   a('legendary_100', 'Hall of Legends', 'Play 100 Legendary words.', 'words', 'platinum', 'legendary_words', 100),
   a('q_10', 'Mind Your Qs', 'Play 10 words with a Q.', 'words', 'bronze', 'q_words', 10),
   a('z_25', 'Catching Zs', 'Play 25 words with a Z.', 'words', 'silver', 'z_words', 25),
@@ -95,19 +97,19 @@ const CATALOGUE = [
   a('points_100k', 'Six Figures', 'Score 100,000 points in total.', 'words', 'gold', 'points', 100000),
 
   // Modes
-  a('classic_10', 'Classically Trained', 'Finish 10 Classic games.', 'modes', 'bronze', 'classic_games', 10),
+  a('classic_10', 'Classically Trained', 'Play 10 Classic games.', 'modes', 'bronze', 'classic_games', 10),
   a('classic_wins_25', 'Old School', 'Win 25 Classic games.', 'modes', 'gold', 'classic_wins', 25),
-  a('scramble_10', 'Scrambled Eggs', 'Finish 10 Scramble games.', 'modes', 'bronze', 'scramble_games', 10),
+  a('scramble_10', 'Scrambled Eggs', 'Play 10 Scramble games.', 'modes', 'bronze', 'scramble_games', 10),
   a('scramble_wins_25', 'Sunny Side Up', 'Win 25 Scramble games.', 'modes', 'gold', 'scramble_wins', 25),
-  a('qp_10', 'Quick Study', 'Finish 10 Quick Play games.', 'modes', 'bronze', 'qp_games', 10),
+  a('qp_10', 'Quick Study', 'Play 10 Quick Play games.', 'modes', 'bronze', 'qp_games', 10),
   a('qp_wins_25', 'Fast Lane', 'Win 25 Quick Play games.', 'modes', 'gold', 'qp_wins', 25),
-  a('duel_1', 'En Garde', 'Finish a Duel.', 'modes', 'bronze', 'duel_games', 1),
+  a('duel_1', 'En Garde', 'Play a Duel.', 'modes', 'bronze', 'duel_games', 1),
   a('duel_wins_10', 'Duelist', 'Win 10 Duels.', 'modes', 'silver', 'duel_wins', 10),
   a('duel_wins_50', 'Saboteur', 'Win 50 Duels.', 'modes', 'gold', 'duel_wins', 50),
-  a('practice_1', 'Dry Run', 'Finish a Practice run.', 'modes', 'bronze', 'practice_runs', 1),
-  a('practice_25', 'Bomb Range', 'Finish 25 Practice runs.', 'modes', 'silver', 'practice_runs', 25),
+  a('practice_1', 'Dry Run', 'Finish a Practice run of 5 or more words.', 'modes', 'bronze', 'practice_runs', 1),
+  a('practice_25', 'Bomb Range', 'Finish 25 Practice runs of 5 or more words.', 'modes', 'silver', 'practice_runs', 25),
   a('practice_50_words', 'Marathon Session', 'Play 50 words in one Practice run.', 'modes', 'gold', 'practice_best_words', 50),
-  a('all_modes', 'Variety Pack', 'Play Classic, Scramble, Quick Play, Duel, Practice and the Daily.', 'modes', 'silver', 'modes_played', 6),
+  a('all_modes', 'Variety Pack', 'Play Classic, Scramble, Quick Play, a Duel and the Daily.', 'modes', 'silver', 'modes_played', 5),
 
   // Social
   a('friends_5', 'Full Lobby', 'Have 5 friends.', 'social', 'bronze', 'friends', 5),
@@ -115,28 +117,28 @@ const CATALOGUE = [
   a('friends_25', 'Social Butterfly', 'Have 25 friends.', 'social', 'gold', 'friends', 25),
   a('invite_1', 'You Rang?', 'Have someone accept your room invite.', 'social', 'bronze', 'invites_accepted', 1),
   a('invite_10', 'Party Planner', 'Have 10 room invites accepted.', 'social', 'silver', 'invites_accepted', 10),
-  a('friend_games_1', 'Better Together', 'Finish a game with a friend.', 'social', 'bronze', 'friend_games', 1),
-  a('friend_games_25', 'Usual Suspects', 'Finish 25 games with friends.', 'social', 'silver', 'friend_games', 25),
-  a('friend_games_100', 'Ride or Die', 'Finish 100 games with friends.', 'social', 'gold', 'friend_games', 100),
+  a('friend_games_1', 'Better Together', 'Play a game with a friend.', 'social', 'bronze', 'friend_games', 1),
+  a('friend_games_25', 'Usual Suspects', 'Play 25 games with friends.', 'social', 'silver', 'friend_games', 25),
+  a('friend_games_100', 'Ride or Die', 'Play 100 games with friends.', 'social', 'gold', 'friend_games', 100),
   a('co_players_10', 'Mingler', 'Play with 10 different signed in players.', 'social', 'bronze', 'co_players', 10),
   a('co_players_50', 'Knows Everybody', 'Play with 50 different signed in players.', 'social', 'gold', 'co_players', 50),
 
   // Dedication
-  a('games_10', 'Getting Warmed Up', 'Finish 10 games.', 'dedication', 'bronze', 'games', 10),
-  a('games_100', 'Frequent Flyer', 'Finish 100 games.', 'dedication', 'silver', 'games', 100),
-  a('games_500', 'Part of the Furniture', 'Finish 500 games.', 'dedication', 'gold', 'games', 500),
-  a('games_1000', 'Lifer', 'Finish 1,000 games.', 'dedication', 'platinum', 'games', 1000),
+  a('games_10', 'Coming Back for More', 'Play 10 games.', 'dedication', 'bronze', 'games', 10),
+  a('games_100', 'Frequent Flyer', 'Play 100 games.', 'dedication', 'silver', 'games', 100),
+  a('games_500', 'Part of the Furniture', 'Play 500 games.', 'dedication', 'gold', 'games', 500),
+  a('games_1000', 'Lifer', 'Play 1,000 games.', 'dedication', 'platinum', 'games', 1000),
   a('days_10', 'Ten Days In', 'Play on 10 different days.', 'dedication', 'bronze', 'days_played', 10),
   a('days_50', 'Fifty Days of Fuse', 'Play on 50 different days.', 'dedication', 'silver', 'days_played', 50),
   a('days_100', 'Century Club', 'Play on 100 different days.', 'dedication', 'gold', 'days_played', 100),
   a('days_365', 'Year of the Bomb', 'Play on 365 different days.', 'dedication', 'platinum', 'days_played', 365),
   a('day_streak_3', 'Three Day Weekend', 'Play 3 days in a row.', 'dedication', 'bronze', 'day_streak_best', 3),
   a('day_streak_14', 'Fortnight', 'Play 14 days in a row.', 'dedication', 'silver', 'day_streak_best', 14),
-  a('day_streak_100', 'Triple Digits', 'Play 100 days in a row.', 'dedication', 'platinum', 'day_streak_best', 100),
+  a('day_streak_100', 'No Days Off', 'Play 100 days in a row.', 'dedication', 'platinum', 'day_streak_best', 100),
   a('lives_lost_100', 'Bomb Magnet', 'Lose 100 lives.', 'dedication', 'bronze', 'lives_lost', 100),
 
   // Hidden: masked in the list until earned.
-  a('w_bomb', 'Self Aware', 'Play the word BOMB.', 'hidden', 'silver', 'w_bomb', 1, true),
+  a('w_bomb', 'Self-Aware', 'Play the word BOMB.', 'hidden', 'silver', 'w_bomb', 1, true),
   a('w_party', 'Party Animal', 'Play a word with PARTY in it.', 'hidden', 'silver', 'w_party', 1, true),
   a('w_literal', 'Literal Minded', 'Answer a prompt with the prompt itself.', 'hidden', 'silver', 'w_literal', 1, true),
   a('palindrome', 'Racecar', 'Play a palindrome with 5 or more letters.', 'hidden', 'silver', 'palindromes', 1, true),
@@ -220,12 +222,41 @@ function wordOps(ev) {
   return ops;
 }
 
-// One finished room game, for one signed-in player.
-// g: { mode: 'classic'|'scramble'|'sabotage', quickplay, seats, real }
-// p: { won, lives, livesLost, extraLives, longestStreak, words }
-// A game is "real" once anyone played a word; a win needs at least two seats.
+// One ended room game, for one account that was seated when it started.
+// g: { mode: 'classic'|'scramble'|'sabotage', quickplay, identities }
+//    identities = how many DISTINCT people started (accounts by id, guests by
+//    device); two tabs of one account or one device are one person.
+// p: { won, left, lives, livesLost, extraLives, longestStreak, words }
+//    left = no longer in the game when it ended (left or disconnected).
+// The one rule for "a game": you were seated at the start and the game ended,
+// whether you finished it or left it.
+// A win needs a real contest (2 or more distinct people at the start) and at
+// least MIN_WIN_WORDS accepted words from the winner, so an opponent quitting
+// at once is not a free win. Leaving a contest is a loss and ends a win streak.
+const MIN_WIN_WORDS = 3;
+// How many distinct people a list of starting seats is. seats: [{ u, d, s }]
+// (account id, device id, socket id; any may be null). Two seats are the same
+// person when they share an account OR a device, so a second tab, signed in
+// or not, never makes a contest. A seat with neither stands alone.
+function countIdentities(seats) {
+  const parent = new Map();
+  const find = (k) => { while (parent.get(k) !== k) { parent.set(k, parent.get(parent.get(k))); k = parent.get(k); } return k; };
+  const add = (k) => { if (!parent.has(k)) parent.set(k, k); return k; };
+  let lone = 0;
+  for (const seat of Array.isArray(seats) ? seats : []) {
+    if (!seat) continue;
+    const keys = [];
+    if (seat.u != null) keys.push(add('u:' + seat.u));
+    if (seat.d) keys.push(add('d:' + seat.d));
+    if (!keys.length) { lone += 1; continue; }
+    if (keys.length === 2) parent.set(find(keys[0]), find(keys[1]));
+  }
+  const roots = new Set();
+  for (const k of parent.keys()) roots.add(find(k));
+  return roots.size + lone;
+}
 function gameOps(counters, g, p) {
-  if (!g || !p || !g.real) return [];
+  if (!g || !p) return [];
   const ops = [{ stat: 'games', add: 1 }];
   const mode = g.mode === 'sabotage' ? 'duel' : (g.mode === 'scramble' ? 'scramble' : 'classic');
   ops.push({ stat: mode + '_games', add: 1 });
@@ -233,18 +264,20 @@ function gameOps(counters, g, p) {
   if (num(p.livesLost) > 0) ops.push({ stat: 'lives_lost', add: num(p.livesLost) });
   if (num(p.extraLives) > 0) ops.push({ stat: 'alphabet_clears', add: num(p.extraLives) });
   if (num(p.longestStreak) > 0) ops.push({ stat: 'game_streak_best', max: num(p.longestStreak) });
-  const contest = num(g.seats) >= 2;
-  if (contest && p.won) {
+  if (num(g.identities) < 2) return ops; // not a contest: no win, no loss
+  const stood = !!p.won && !p.left;
+  if (stood && num(p.words) >= MIN_WIN_WORDS) {
     const streak = get(counters, 'win_streak') + 1;
     ops.push({ stat: 'wins', add: 1 }, { stat: mode + '_wins', add: 1 });
     if (g.quickplay) ops.push({ stat: 'qp_wins', add: 1 });
     ops.push({ stat: 'win_streak', set: streak }, { stat: 'win_streak_best', max: streak });
-    ops.push({ stat: 'biggest_win', max: num(g.seats) });
+    ops.push({ stat: 'biggest_win', max: num(g.identities) });
     if (num(p.livesLost) === 0) ops.push({ stat: 'flawless_wins', add: 1 });
     else if (num(p.lives) === 1) ops.push({ stat: 'clutch_wins', add: 1 });
-  } else if (contest) {
+  } else if (!stood) {
+    // Lost or left. (Standing last with too few words is neither a win nor a loss.)
     if (get(counters, 'win_streak') !== 0) ops.push({ stat: 'win_streak', set: 0 });
-    if (num(p.words) === 0 && num(p.lives) <= 0) ops.push({ stat: 'wordless_games', add: 1 });
+    if (!p.left && num(p.words) === 0 && num(p.lives) <= 0) ops.push({ stat: 'wordless_games', add: 1 });
   }
   return ops;
 }
@@ -287,10 +320,13 @@ function dailyOps(counters, run) {
   return ops;
 }
 
-// One finished Practice run (counters only; Practice still writes no stats).
+// One finished Practice run. Counters only: Practice still writes no stats,
+// does not count as playing on a day and is not one of the "modes played".
+// A run counts once it has MIN_PRACTICE_WORDS accepted words.
+const MIN_PRACTICE_WORDS = 5;
 function practiceOps(run) {
   const words = num(run && run.words);
-  if (words < 1) return [];
+  if (words < MIN_PRACTICE_WORDS) return [];
   return [{ stat: 'practice_runs', add: 1 }, { stat: 'practice_best_words', max: words }];
 }
 
@@ -300,6 +336,11 @@ function inviteOps() { return [{ stat: 'invites_accepted', add: 1 }]; }
 // becomes max(live, history), so running it again changes nothing. Things the
 // old tables never recorded (wins, lives, alphabet clears, invites, Practice,
 // Quick Play) simply stay as they are.
+// Approximation that remains: history only knows games in which the account
+// played a word, so games it sat through wordless (or left at once) are not
+// in the historical count; storage.achHistory also reports no games at all
+// until some game has 3 or more of its words, so "Play your first game" is
+// never handed out for a single stray word.
 const HISTORY_MAX = [
   'words', 'points', 'best_word_points', 'longest_word', 'long_words',
   'rare_words', 'epic_words', 'legendary_words', 'q_words', 'z_words', 'x_words', 'j_words',
@@ -328,7 +369,7 @@ function historyOps(counters, h) {
 
 // ── Applying and evaluating (pure apart from mutating the object passed in) ──
 
-const MODE_STATS = ['classic_games', 'scramble_games', 'qp_games', 'duel_games', 'practice_runs', 'dailies'];
+const MODE_STATS = ['classic_games', 'scramble_games', 'qp_games', 'duel_games', 'dailies'];
 // Counters worked out from other counters.
 function derived(counters) {
   return { modes_played: MODE_STATS.filter(k => get(counters, k) > 0).length };
@@ -379,15 +420,19 @@ function ownView(counters, earnedMap) {
   return { total: CATALOGUE.length, earned: list.filter(x => x.earned_at).length, categories: CATEGORIES, achievements: list };
 }
 
-// What anyone may see on a profile: earned ones only, in catalogue order.
+// What anyone may see on a profile: earned ones only, in catalogue order. An
+// earned hidden achievement shows its name but not its description, which is
+// the part that would give away how to get it.
 function publicView(earnedRows) {
   const map = new Map((earnedRows || []).map(r => [r.id, r.earned_at]));
-  const earned = CATALOGUE.filter(d => map.has(d.id)).map(d => ({ ...publicDef(d), earned_at: new Date(map.get(d.id)).toISOString() }));
+  const earned = CATALOGUE.filter(d => map.has(d.id)).map(d => ({
+    ...publicDef(d), desc: d.hidden ? '' : d.desc, hidden: d.hidden, earned_at: new Date(map.get(d.id)).toISOString(),
+  }));
   return { total: CATALOGUE.length, categories: CATEGORIES, earned };
 }
 
 module.exports = {
-  CATALOGUE, CATEGORIES, TIERS, BY_ID, BF_STAT, BACKFILL_VERSION,
+  CATALOGUE, CATEGORIES, TIERS, BY_ID, BF_STAT, BACKFILL_VERSION, MIN_WIN_WORDS, MIN_PRACTICE_WORDS, countIdentities,
   dayNumber, dateIntToDay,
   dayOps, wordOps, gameOps, socialOps, dailyOps, practiceOps, inviteOps, historyOps,
   derived, applyOps, isMet, newlyEarned, ownView, publicView, publicDef,
