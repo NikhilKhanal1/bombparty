@@ -1258,6 +1258,7 @@ app.post('/feedback', (req, res) => {
   const wordKind = kind === 'word_add' || kind === 'word_remove';
   const word = wordKind && typeof body.word === 'string' ? body.word.trim().toLowerCase() : '';
   if (wordKind && !/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'invalid word' });
+  if (kind === 'word_add' && word.length < 3) return res.json({ ok: true, note: 'too_short' });
   if (text.length > 2000 || (!wordKind && text.length < 1)) return res.status(400).json({ error: 'invalid text' });
   const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) || null : null;
   const userId = readSession(req)?.uid ?? null;
@@ -1332,7 +1333,7 @@ app.get('/admin/api/overview', adminRead(async (req) => {
 app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
 app.get('/admin/api/feedback', adminRead(async () => {
-  const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides()]);
+  const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides().catch(() => [])]);
   // Tell the admin what the game does with each suggested word right now.
   for (const f of feedback) if (f.word) f.valid_now = validWords.has(f.word);
   return { feedback, overrides };
@@ -1346,11 +1347,12 @@ app.post('/admin/api/word', async (req, res) => {
   const b = req.body || {};
   const word = typeof b.word === 'string' ? b.word.trim().toLowerCase() : '';
   if (!/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'One word, letters only.' });
+  if (word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
   if (!['add', 'remove', 'clear'].includes(b.change)) return res.status(400).json({ error: 'bad change' });
   if (b.change === 'add' && removedWords.has(word)) return res.status(400).json({ error: 'That word is on the blocked list (data/removals.txt).' });
-  if (b.change === 'add' && word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
   try {
-    await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    if (b.change === 'clear' && !stored) return res.json({ ok: true, valid: validWords.has(word) }); // nothing to undo
     applyWordOverride(word, b.change);
     if (b.change !== 'clear') await storage.adminHandleWordFeedback(word);
     await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: { word } });
@@ -1375,15 +1377,19 @@ app.post('/admin/api/action', async (req, res) => {
       detail = { id };
     } else if (b.action === 'word_decision') {
       // Batch 76: approve or reject a word suggestion. Approve changes the live dictionary at once.
+      if (typeof b.approve !== 'boolean') return res.status(400).json({ error: 'bad approve' });
       const row = await storage.getFeedbackRow(id);
       if (!row || !row.word || (row.kind !== 'word_add' && row.kind !== 'word_remove')) return res.status(400).json({ error: 'not a word suggestion' });
-      if (removedWords.has(row.word) && row.kind === 'word_add' && b.approve) return res.status(400).json({ error: 'blocked word' });
+      if (row.handled_at) return res.status(409).json({ error: 'That suggestion was already answered.' });
+      if (b.approve && row.kind === 'word_add' && removedWords.has(row.word)) return res.status(400).json({ error: 'That word is on the blocked list. Reject it instead.' });
+      if (b.approve && row.kind === 'word_add' && row.word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters. Reject it instead.' });
+      // Claim the suggestion first so a second click or a stale tab cannot decide it twice.
+      if (!(await storage.adminHandleWordFeedback(row.word))) return res.status(409).json({ error: 'That suggestion was already answered.' });
       if (b.approve) {
         const change = row.kind === 'word_add' ? 'add' : 'remove';
         await storage.setWordOverride(row.word, change, adminId);
         applyWordOverride(row.word, change);
       }
-      await storage.adminHandleWordFeedback(row.word);
       ok = true; detail = { word: row.word, kind: row.kind, approved: !!b.approve };
     } else if (b.action === 'reset_field') {
       if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
@@ -1713,9 +1719,14 @@ storage.init().then(async () => {
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
     // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
-    const overrides = await storage.getWordOverrides();
-    for (const o of overrides) if (!(o.action === 'add' && removedWords.has(o.word))) applyWordOverride(o.word, o.action);
-    console.log(`word decisions applied: ${overrides.length}`);
+    try {
+      const overrides = await storage.getWordOverrides();
+      let n = 0;
+      for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action)) n++;
+      console.log(`word decisions applied: ${n}`);
+    } catch (err) {
+      console.error('word decisions not applied:', err.message); // never blocks the rest of boot
+    }
     startRankScheduler();
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');

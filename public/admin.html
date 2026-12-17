@@ -273,7 +273,8 @@
     const b = el('button', cls || '', label); b.type = 'button';
     b.addEventListener('click', async () => {
       b.disabled = true;
-      try { await onClick(); await load(); } catch (e) { b.disabled = false; alertRow(b, 'Failed'); }
+      try { await onClick(); await load(); }
+      catch (e) { b.disabled = false; alertRow(b, 'Failed'); if (e && e.message && !/^HTTP /.test(e.message)) b.title = e.message, b.insertAdjacentText('afterend', ' ' + e.message); }
     });
     return b;
   }
@@ -438,7 +439,8 @@
         main.appendChild(table(['Type', 'Message', 'From', 'When', ''], d.feedback, r => {
           const tr = el('tr');
           tr.appendChild(td(KIND[r.kind] || 'Other', 'muted'));
-          tr.appendChild(td((r.word ? r.word.toUpperCase() + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
+          const state = r.word && typeof r.valid_now === 'boolean' ? ' (' + (r.valid_now ? 'accepted now' : 'not accepted now') + ')' : '';
+          tr.appendChild(td((r.word ? r.word.toUpperCase() + state + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
           tr.appendChild(td(r.from_name || (r.user_id ? 'Account #' + r.user_id : 'Guest'), 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions');
@@ -467,11 +469,11 @@
         };
         form.appendChild(wi); form.appendChild(manual('Add', 'add', 'ok')); form.appendChild(manual('Remove', 'remove')); form.appendChild(note);
         main.appendChild(form);
-        main.appendChild(el('p', 'muted', 'Changes apply to live games immediately. Added words score as Uncommon. Undo returns a word to what the dictionary files say.'));
+        main.appendChild(el('p', 'muted', 'Changes apply to live games immediately. Added words score as Uncommon. Undo returns a word to what the dictionary files say. Remove is for words that are not real words; it does not hide them from past games.'));
         main.appendChild(table(['Word', 'Decision', 'When', ''], d.overrides || [], r => {
           const tr = el('tr');
           tr.appendChild(td(r.word.toUpperCase()));
-          tr.appendChild(td(r.action === 'add' ? 'Added' : 'Removed', 'muted'));
+          tr.appendChild(td(r.action === 'add' ? 'Added' : r.action === 'remove' ? 'Removed' : r.action, 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions'); a.appendChild(btn('Undo', () => api('/admin/api/word', { word: r.word, change: 'clear' })));
           tr.appendChild(td(a));

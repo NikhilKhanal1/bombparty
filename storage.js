@@ -775,7 +775,7 @@ function createPgBackend(url) {
         ORDER BY l.created_at DESC LIMIT 100`)).rows;
     },
     async getWordOverrides() {
-      return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 2000`)).rows;
+      return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
     },
     // action 'add' | 'remove' stores the decision; null clears it (back to the dictionary files).
     async setWordOverride(word, action, adminId) {

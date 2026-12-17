@@ -318,7 +318,9 @@ function generateDailyPrompts(dateInt) {
  */
 function generatePrompt(length) {
   const pool = wordsByMinLen[length];
-  const word = pool[Math.floor(Math.random() * pool.length)];
+  let word = pool[Math.floor(Math.random() * pool.length)];
+  // Batch 76: a word an admin removed stays in the pool array; never cut a prompt from one.
+  for (let i = 0; i < 20 && !validWords.has(word); i++) word = pool[Math.floor(Math.random() * pool.length)];
   const start = Math.floor(Math.random() * (word.length - length + 1));
   return word.slice(start, start + length);
 }
@@ -445,13 +447,16 @@ function isValidWord(word, prompt, usedWords) {
 // ── Admin word decisions (batch 76) ─────────────────────────────────────────
 // The files above are the base dictionary. An admin can add or remove single
 // words at runtime; those decisions live in the database and are re-applied on
-// boot. Only membership changes: prompt pools and Daily prompts are built from
-// the base files and never shift because of an override.
+// boot. Only membership changes: the Daily and Practice pools are built from the
+// base files and never shift because of an override. Admin removal means "not a
+// real word"; offensive words belong in data/removals.txt, which also hides them
+// from history.
 const overrideBase = new Map(); // word -> was it valid in the base dictionary
 const ADDED_TIER = 'UNCOMMON', ADDED_RARITY = 0.4; // a neutral grade for words with no frequency data
 function applyWordOverride(word, action) {
   const w = String(word || '').trim().toLowerCase();
-  if (!/^[a-z]{2,45}$/.test(w)) return false;
+  if (!/^[a-z]{3,45}$/.test(w)) return false;        // the game needs 3+ letters
+  if (action === 'add' && removedWords.has(w)) return false; // the blocked list always wins
   if (!overrideBase.has(w)) overrideBase.set(w, validWords.has(w));
   const base = overrideBase.get(w);
   const want = action === 'add' ? true : action === 'remove' ? false : base; // anything else = back to the base files
@@ -462,7 +467,11 @@ function applyWordOverride(word, action) {
       for (const len of [2, 3, 4]) if (w.length >= len && !wordsByMinLen[len].includes(w)) wordsByMinLen[len].push(w);
     }
   } else if (!want && validWords.has(w)) {
-    validWords.delete(w); // arrays keep it; every reader below checks validWords
+    validWords.delete(w); // base words stay in the arrays; every reader checks validWords
+    if (!base) { // an admin-added word going away again leaves no trace
+      for (const len of [2, 3, 4]) { const i = wordsByMinLen[len].indexOf(w); if (i >= 0) wordsByMinLen[len].splice(i, 1); }
+      if (tierV2.get(w) === ADDED_TIER && rarityV2.get(w) === ADDED_RARITY) { tierV2.delete(w); rarityV2.delete(w); }
+    }
   }
   return true;
 }
