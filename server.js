@@ -2685,6 +2685,24 @@ function buildRejoinState(game, seat) {
   return state;
 }
 
+// Batch 87: is the connection holding this seat still there? Only asked of pages
+// new enough to answer (they say so with bp_hello). Returns false when no check
+// could be started; otherwise calls done(dead) once, within about 3 s.
+function probeSeatConnection(seat, done) {
+  const old = io.sockets.sockets.get(seat.id);
+  if (!old || !old.data.canAck) return false;
+  if (old.data.probeWaiters) { old.data.probeWaiters.push(done); return true; } // one check at a time per connection
+  old.data.probeWaiters = [done];
+  old.timeout(3000).emit('bp_alive', (err) => {
+    const waiters = old.data.probeWaiters || [];
+    old.data.probeWaiters = null;
+    const dead = !!err;
+    if (dead && old.connected) old.disconnect(true); // runs the usual disconnect path: the seat is held in grace
+    for (const w of waiters) { try { w(dead); } catch (e) { console.error('seat check failed:', e.message); } }
+  });
+  return true;
+}
+
 // Rebind a held (graced) seat to a reconnecting socket. Re-keys every id-keyed
 // server structure so play continues seamlessly.
 function rebindSeat(code, seat, socket) {
@@ -3796,6 +3814,29 @@ io.on('connection', (socket) => {
     const heldLobby = room.players.find(p => p.lobbyGraceTimer &&
       ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
     if (heldLobby) { rebindLobbySeat(upper, heldLobby, socket); return; }
+    // Batch 87: this device already holds a live seat in the running game. That is
+    // either a second tab, or a phone that changed networks and whose old connection
+    // is dead but not yet noticed (which can take 45 s). Ask the old connection to
+    // answer; if it does not within 3 s it is closed, which frees the seat for this one.
+    const liveSeat = game && game.started && devId
+      ? game.players.find(p => !p.disconnectedAt && p.deviceId === devId && p.id !== socket.id) : null;
+    const full = room.settings.mode === 'sabotage' ? room.players.length >= 2
+      : room.players.length >= (room.quickplay ? QP_MAX_PLAYERS : ROOM_MAX_PLAYERS);
+    if (liveSeat) {
+      const probing = probeSeatConnection(liveSeat, dead => {
+        // In a full room this connection could not wait inside the room, so take the freed seat here.
+        if (!full) return; // not full: it joined as a watcher and the disconnect handler hands it the seat
+        const r = rooms[upper];
+        const stillThere = r && r.game === game && game.players.includes(liveSeat);
+        if (dead && stillThere && liveSeat.disconnectedAt && socket.connected && !socket.data.roomCode) {
+          if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // it may have queued for a duel while waiting
+          rebindSeat(upper, liveSeat, socket);
+        } else if (socket.connected && !socket.data.roomCode) {
+          socket.emit('join_error', !stillThere ? 'That game has ended.' : room.settings.mode === 'sabotage' ? 'This match is full.' : 'This room is full.');
+        }
+      });
+      if (probing && full) return; // answered when the check comes back
+    }
     if (!room.quickplay && room.settings.mode !== 'sabotage' && room.players.length >= ROOM_MAX_PLAYERS) {
       socket.emit('join_error', 'This room is full.');
       return;
@@ -4361,6 +4402,8 @@ io.on('connection', (socket) => {
     socket.data.roomCode = null;
   });
 
+  socket.on('bp_hello', (p) => { socket.data.canAck = !!(p && p.alive); }); // batch 87: this page answers bp_alive
+
   socket.on('disconnect', () => {
     presenceRemove(socket.data.uid, socket.id); // batch 63
     if (sabotageQueueRemove(socket.id)) broadcastSabotageOnline(); // drop from the search queue
@@ -4388,6 +4431,18 @@ io.on('connection', (socket) => {
         broadcastRoom(code);
         if (game.mode === 'sabotage') broadcastSabotageOnline(); // still in-match until expiry
         console.log(`user disconnected (grace held) ${seat.name}`);
+        // Batch 87: the same device may already be in this room on a newer
+        // connection (a phone that changed networks reconnects before the old
+        // connection is noticed dead, and so joined as a watcher). Hand it the seat now.
+        if (seat.deviceId) {
+          const twin = room.players.find(p => p.id !== socket.id && !p.disconnectedAt && p.deviceId === seat.deviceId
+            && !game.players.some(g => g.id === p.id));
+          const twinSocket = twin && io.sockets.sockets.get(twin.id);
+          if (twinSocket && twinSocket.data.roomCode === code) {
+            room.players = room.players.filter(p => p !== twin); // the seat's own entry is re-keyed to this connection
+            try { rebindSeat(code, seat, twinSocket); } catch (err) { console.error('seat handover failed:', err.message); }
+          }
+        }
         return;
       }
     }
