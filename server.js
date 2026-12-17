@@ -1466,6 +1466,9 @@ app.get('/me', async (req, res) => {
 // Batch 46: PATCH /me updates only the fields present in the body. Any invalid
 // field fails the whole request 400 before any write. displayName keeps its
 // existing 1..24 rule; the four personalization fields validate per spec.
+// Batch 85: characters nobody can see (control, zero-width, text-direction marks)
+// are dropped from a display name before it is measured or stored.
+const INVISIBLE_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
 app.patch('/me', async (req, res) => {
   const uid = requireUser(req, res);
   if (uid == null) return;
@@ -1477,16 +1480,20 @@ app.patch('/me', async (req, res) => {
     if (('displayName' in body || 'bio' in body || 'signatureWord' in body) && await storage.isLocked(uid)) {
       return res.status(403).json({ error: 'locked' });
     }
+    // Batch 85: every field is checked first and only then written, so a
+    // request with one bad field changes nothing.
+    const writes = [];
     if ('displayName' in body) {
-      const name = String(body.displayName || '').trim();
+      if (typeof body.displayName !== 'string') return res.status(400).json({ error: 'invalid name' });
+      const name = body.displayName.replace(INVISIBLE_CHARS, '').trim();
       if (name.length < 1 || name.length > 24) return res.status(400).json({ error: 'invalid name' });
       if (!isAllowedIdentityText(name)) return res.status(400).json({ error: 'not allowed' });
-      await storage.setDisplayName(uid, name);
+      writes.push(() => storage.setDisplayName(uid, name));
     }
     if ('avatarAnimal' in body) {
       const a = body.avatarAnimal;
       if (a !== null && !ANIMAL_IDS.includes(a)) return res.status(400).json({ error: 'invalid animal' });
-      await storage.setAvatarAnimal(uid, a);
+      writes.push(() => storage.setAvatarAnimal(uid, a));
     }
     if ('flairTitle' in body) {
       const t = body.flairTitle;
@@ -1494,7 +1501,7 @@ app.patch('/me', async (req, res) => {
         if (typeof t !== 'string' || !trophyIds.includes(t)) return res.status(400).json({ error: 'invalid title' });
         if (!(await storage.hasTrophy(uid, t))) return res.status(400).json({ error: 'title not earned' });
       }
-      await storage.setFlairTitle(uid, t);
+      writes.push(() => storage.setFlairTitle(uid, t));
     }
     if ('bio' in body) {
       const b = body.bio;
@@ -1502,7 +1509,7 @@ app.patch('/me', async (req, res) => {
       const trimmed = b === null ? null : b.trim();
       if (trimmed && trimmed.length > 80) return res.status(400).json({ error: 'bio too long' });
       if (trimmed && !isAllowedIdentityText(trimmed)) return res.status(400).json({ error: 'not allowed' });
-      await storage.setBio(uid, trimmed || null);
+      writes.push(() => storage.setBio(uid, trimmed || null));
     }
     if ('signatureWord' in body) {
       const w = body.signatureWord;
@@ -1512,11 +1519,12 @@ app.patch('/me', async (req, res) => {
         if (!word) return res.status(400).json({ error: 'invalid word' });
         if (removedWords.has(word)) return res.status(400).json({ error: 'invalid word' }); // batch 57
         if (!(await storage.hasPlayedWord({ userId: uid }, word))) return res.status(400).json({ error: 'word not played' });
-        await storage.setSignatureWord(uid, word);
+        writes.push(() => storage.setSignatureWord(uid, word));
       } else {
-        await storage.setSignatureWord(uid, null);
+        writes.push(() => storage.setSignatureWord(uid, null));
       }
     }
+    for (const write of writes) await write();
     // Batch 58: only a successful text edit moves the account up the admin Profiles list.
     if ('displayName' in body || 'bio' in body || 'signatureWord' in body) {
       storage.touchProfile(uid).catch(err => console.error('touchProfile failed:', err.message));
@@ -1578,6 +1586,7 @@ const FEEDBACK_IP_LIMIT = 120; // ceiling per address (the host's proxy may make
 const FEEDBACK_KINDS = ['word_add', 'word_remove', 'feature', 'bug', 'other'];
 const FEEDBACK_WINDOW_MS = 60 * 60 * 1000;
 const feedbackHits = new Map(); // key -> array of timestamps within the window
+let feedbackQueue = Promise.resolve(); // batch 85
 app.post('/feedback', (req, res) => {
   const body = req.body || {};
   const text = typeof body.text === 'string' ? body.text.trim() : '';
@@ -1606,8 +1615,12 @@ app.post('/feedback', (req, res) => {
   // A suggestion the dictionary already answers is told so at once and not stored.
   if (kind === 'word_add' && validWords.has(word)) return res.json({ ok: true, note: 'already_valid' });
   if (kind === 'word_remove' && !validWords.has(word)) return res.json({ ok: true, note: 'not_a_word' });
-  // Fire-and-forget, same discipline as recordWordEvent.
-  storage.saveFeedback({ deviceId, text, kind, word: word || null, userId }).catch(err => console.error('feedback save failed:', err.message));
+  // Fire-and-forget, same discipline as recordWordEvent. Batch 85: saves run one
+  // after another, so two copies of a suggestion sent milliseconds apart are
+  // kept once (the second insert sees the first).
+  feedbackQueue = feedbackQueue
+    .then(() => storage.saveFeedback({ deviceId, text, kind, word: word || null, userId }))
+    .catch(err => console.error('feedback save failed:', err.message));
   res.json({ ok: true });
 });
 
@@ -1744,12 +1757,13 @@ app.post('/admin/api/action', async (req, res) => {
 // cannot report the same target twice in 24 hours (enforced in SQL).
 const REPORT_REASONS = ['name', 'bio', 'other'];
 const REPORT_LIMIT = 5;
+const REPORT_IP_LIMIT = 60; // batch 85: ceiling per address (the host's proxy may make this one shared bucket)
 const REPORT_WINDOW_MS = 60 * 60 * 1000;
 const reportHits = new Map();
 app.post('/report', async (req, res) => {
   const body = req.body || {};
   const targetUserId = Number(body.targetUserId);
-  if (!Number.isInteger(targetUserId) || targetUserId <= 0) return res.status(400).json({ error: 'invalid target' });
+  if (!Number.isSafeInteger(targetUserId) || targetUserId <= 0 || targetUserId > 1e15) return res.status(400).json({ error: 'invalid target' });
   if (!REPORT_REASONS.includes(body.reason)) return res.status(400).json({ error: 'invalid reason' });
   const note = body.note == null ? null : String(body.note).trim().slice(0, 200) || null;
   const uid = readSession(req)?.uid ?? null;
@@ -1763,10 +1777,15 @@ app.post('/report', async (req, res) => {
     if (kept.length) reportHits.set(k, kept); else reportHits.delete(k);
   }
   const hits = (reportHits.get(reporterKey) || []).filter(t => now - t < REPORT_WINDOW_MS);
-  if (hits.length >= REPORT_LIMIT) return res.status(429).json({ error: 'rate limited' });
-  hits.push(now);
-  reportHits.set(reporterKey, hits);
+  // Batch 85: a ceiling per address too, since guest device ids are free to make up.
+  const ipKey = 'all:' + (req.ip || 'unknown');
+  const ipHits = (reportHits.get(ipKey) || []).filter(t => now - t < REPORT_WINDOW_MS);
+  if (hits.length >= REPORT_LIMIT || ipHits.length >= REPORT_IP_LIMIT) return res.status(429).json({ error: 'rate limited' });
+  hits.push(now); ipHits.push(now);
+  reportHits.set(reporterKey, hits); reportHits.set(ipKey, ipHits);
   try {
+    // Batch 85: only real accounts can be reported (nothing to check without a database).
+    if (storage.name === 'postgres' && !(await storage.getAccount(targetUserId))) return res.status(404).json({ error: 'not found' });
     await storage.saveReport({ reporterKey, targetUserId, reason: body.reason, note });
     res.json({ ok: true }); // a duplicate within 24h also answers ok: nothing to tell the reporter
   } catch (err) {
@@ -1901,6 +1920,7 @@ app.get('/career/summary', async (req, res) => {
 // Public career of an account (numeric id). No auth: this is a public page.
 app.get('/career/player/:id', async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'bad id' });
+  if (cleanId(req.params.id) == null) return res.status(404).json({ error: 'not found' }); // batch 85: no account has an id this size
   // Career data is postgres-only; the memory backend has no accounts to serve.
   if (storage.name !== 'postgres') return res.json({ available: false });
   const id = Number(req.params.id);
@@ -2022,6 +2042,11 @@ app.get('/landing/pulse', async (req, res) => {
 // Shareable room URLs: serve the app for any /<CODE> path (4 uppercase letters).
 // The client reads the path and auto-joins that room. Other paths fall through.
 app.get('/:code', (req, res, next) => {
+  // Batch 85: a lowercase or mixed-case room link goes to the real (uppercase) one.
+  if (/^[A-Za-z]{4}$/.test(req.params.code) && req.params.code !== req.params.code.toUpperCase()) {
+    const q = req.originalUrl.indexOf('?');
+    return res.redirect(302, '/' + req.params.code.toUpperCase() + (q === -1 ? '' : req.originalUrl.slice(q)));
+  }
   if (/^[A-Z]{4}$/.test(req.params.code)) {
     // Batch 82: the preview shows mode and player count only (no names, and not
     // whether the room is private). Hidden match rooms get the generic card.
@@ -2935,7 +2960,7 @@ function endGame(code, winner) {
       avatarUrl: p.avatarUrl || null,     // batch 47: postgame avatars + flair pill
       avatarAnimal: p.avatarAnimal || null,
       flairTitle: p.flairTitle || null,
-      livesRemaining: p.lives,
+      livesRemaining: departed.includes(p) ? 0 : p.lives, // batch 85: a player who left holds no lives (and wins no Survivor award)
       totalValid: valid.length,
       totalInvalid: p.stats.submissions.filter(s => !s.valid).length,
       longestWord: longest ? longest.word : null,
@@ -4309,6 +4334,30 @@ setInterval(() => {
   }
   if (changed) broadcastLobby();
 }, ZOMBIE_SWEEP_MS);
+
+// Batch 85: anything no route answered. A page request gets the app (the
+// client lands on the home screen and says "Page not found"); anything else gets
+// a small JSON 404 instead of Express's "Cannot GET".
+app.use((req, res) => {
+  if ((req.method === 'GET' || req.method === 'HEAD') && !/\.[a-z0-9]{1,8}$/i.test(req.path) && req.accepts('html')) {
+    res.status(404);
+    return sendPage(req, res, site.homeMeta());
+  }
+  res.status(404).json({ error: 'not found' });
+});
+// Batch 85: the last error handler. Bad JSON, oversized bodies and malformed
+// URLs answer with a short JSON error: never a stack trace or a file path.
+app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  if (res.headersSent) return next(err);
+  const status = Number(err && (err.status || err.statusCode));
+  const code = status >= 400 && status < 500 ? status : 500;
+  if (code === 500) console.error('request failed:', req.method, String(req.path).slice(0, 200), err && err.message);
+  const type = err && err.type;
+  const message = type === 'entity.too.large' ? 'request too large'
+    : type === 'entity.parse.failed' ? 'invalid json'
+    : code === 500 ? 'server error' : 'bad request';
+  res.status(code).json({ error: message });
+});
 
 httpServer.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);

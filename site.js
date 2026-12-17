@@ -47,7 +47,7 @@ function cleanText(value, max) {
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u061c\u2028-\u202f\u2066-\u2069\ufeff]/g, ' ')
     .replace(/\s+/g, ' ').trim();
   const chars = Array.from(s);
-  return chars.length > max ? chars.slice(0, max - 1).join('').trimEnd() + '\u2026' : s;
+  return chars.length > max ? chars.slice(0, Math.max(0, max - 3)).join('').trimEnd() + '...' : s; // batch 85: three dots, not the ellipsis character
 }
 
 function versioned(url) { return url + '?v=' + encodeURIComponent(SITE.assetVersion); }

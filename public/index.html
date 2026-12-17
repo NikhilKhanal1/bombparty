@@ -1755,7 +1755,7 @@
       outline: 1px solid color-mix(in srgb, var(--pink) 18%, transparent);
       outline-offset: 3px;
     }
-    #chat-log p { margin: 4px 0; }
+    #chat-log p { margin: 4px 0; overflow-wrap: anywhere; } /* batch 85: a long unbroken message wraps instead of widening the log */
     #chat-row { display: flex; gap: 8px; }
     #chat-input { flex: 1; margin-bottom: 0; }
 
@@ -3757,6 +3757,10 @@
     /* ── Mobile: stack the sidebar below the game area ── */
     @media (max-width: 640px) {
       #app { padding: 20px 16px; }
+      /* Batch 85: the results header and the winner card start below the corner logo. */
+      #stats-screen { padding-top: 34px; }
+      #winner-screen { margin-top: 34px; }
+      .po-table-wrap { max-width: 100%; -webkit-overflow-scrolling: touch; }
       /* On phones the chat drops into page flow, so reserve nothing and let the
          room column use the full width. */
       body.chat-open { padding-right: 0; }
@@ -6585,6 +6589,7 @@
     // next to whichever button opened them, closed on outside click. ──
     function togglePopover(pop, btn) {
       const wasHidden = pop.hidden;
+      if (BP.closeAccountMenu) BP.closeAccountMenu(); // batch 85: one menu at a time
       audioPopover.hidden = true;
       schemePopover.hidden = true;
       if (!wasHidden) return;
@@ -6647,7 +6652,10 @@
     // A usable display name: the saved one, or a generated guest handle.
     function resolveName() {
       const saved = (localStorage.getItem('bp-name') || '').trim();
-      return saved || ('Guest' + Math.floor(1000 + Math.random() * 9000));
+      // Batch 85: signed in with no saved name: the account's display name.
+      const u = (window.BP && BP.getUser) ? BP.getUser() : null;
+      const acct = (u && typeof u.displayName === 'string') ? u.displayName.trim().slice(0, 20).trim() : '';
+      return saved || acct || ('Guest' + Math.floor(1000 + Math.random() * 9000));
     }
     function roomUrl(code) {
       return window.location.origin + '/' + code;
@@ -6756,8 +6764,10 @@
         if (openMenuEl) { openMenuEl.remove(); openMenuEl = null; }
         if (openMenuCleanup) { openMenuCleanup(); openMenuCleanup = null; }
       }
+      BP.closeAccountMenu = closeMenu; // batch 85
       function openMenu(menu, anchor) {
         closeMenu();
+        for (const id of ['audio-popover', 'scheme-popover']) { const p = document.getElementById(id); if (p) p.hidden = true; } // batch 85: one menu at a time
         slot.appendChild(menu);
         openMenuEl = menu;
         const onDocClick = (e) => {
@@ -7029,6 +7039,12 @@
           currentUser = (await r.json()).user;
         } catch (e) { currentUser = null; }
         renderHeader();
+        // Batch 85: signed in and no name saved on this device: start the name box with the account's name.
+        try {
+          const box = document.getElementById('name-input');
+          const acctName = (currentUser && typeof currentUser.displayName === 'string') ? currentUser.displayName.trim().slice(0, 20).trim() : '';
+          if (box && acctName && !box.value.trim() && !(localStorage.getItem('bp-name') || '').trim()) box.value = acctName;
+        } catch (e) { /* storage blocked: the box stays empty */ }
         if (currentUser) {
           await refreshPreview();
           if (justSignedIn && claimCounts && claimCounts.words > 0 &&
@@ -7255,6 +7271,11 @@
         const ranks = avail ? data.ranks : null;
         const displayName = avail ? data.displayName : null;
         const empty = ov.words === 0;
+        // Batch 85: a profile link to an account that does not exist.
+        if (isPublic && data && (data.error === 'not found' || data.error === 'bad id')) {
+          inner.appendChild(el('div', 'cr-empty', 'Player not found'));
+          return;
+        }
 
         inner.appendChild(buildHeader(avail, isPublic, displayName));
         inner.appendChild(buildTabs());
@@ -8254,15 +8275,13 @@
     // Batch 59: Quick Play. The server routes to the fullest open Quick Play room
     // (or opens one); the room seats us automatically on room_joined.
     document.getElementById('quickplay-btn').addEventListener('click', () => {
-      const name = nameInput.value.trim();
-      if (!name) { nameInput.focus(); return; }
+      const name = nameInput.value.trim() || resolveName(); // batch 85: no name typed plays as a guest, like the other buttons
       cancelSabotageSearch();
       localStorage.setItem('bp-name', name);
       socket.emit('quick_play', { name, deviceId: deviceId(), mode: 'classic' });
     });
     createBtn.addEventListener('click', () => {
-      const name = nameInput.value.trim();
-      if (!name) return;
+      const name = nameInput.value.trim() || resolveName(); // batch 85
       cancelSabotageSearch(); // entering a room cancels any active search
       localStorage.setItem('bp-name', name);
       socket.emit('create_room', { name, isPublic: !privateCheckbox.checked, deviceId: deviceId(), mode: selectedMode });
@@ -8515,6 +8534,14 @@
     (function routeOnLoad() {
       if (window.location.pathname === '/daily') { enterDaily(); return; }
       const code = codeFromPath();
+      // Batch 85: an address that is no page of ours lands on the home screen with a notice.
+      if (!code) {
+        const lp = window.location.pathname.toLowerCase();
+        if (lp !== '/' && lp !== '/index.html' && lp !== '/daily' && lp !== '/career' && !/^\/player\/\d+/.test(lp)) {
+          history.replaceState({}, '', '/');
+          setTimeout(() => noticeAfterSplash('Page not found.', 6000), 0);
+        }
+      }
       if (!code) return;
       joinCodeInput.value = code; // prefill so a failed auto-join is easy to retry
       autoJoinPending = true;
@@ -8860,8 +8887,8 @@
       if (!t) return;
       if (tutHolding) { e.preventDefault(); e.stopImmediatePropagation(); return; }
       if (tutOpen || tutState() !== 'pending') return;
-      // With no name typed these two only ask for a name: let them.
-      if ((t.id === 'quickplay-btn' || t.id === 'create-btn') && !nameInput.value.trim()) return;
+      // Batch 85: Quick play and Create room now start a game with no name typed
+      // (as a guest), so they are offered the tutorial like every other button.
       e.preventDefault(); e.stopImmediatePropagation();
       const proceed = () => { tutBypass = true; try { t.click(); } finally { tutBypass = false; } };
       tutHolding = true; // hold further presses while the history check lands
@@ -10446,7 +10473,7 @@
     }
 
     async function fetchDailyLeaderboard(state) {
-      dailyLeaderboardEl.innerHTML = '<div class="dlb-empty">Loading…</div>';
+      dailyLeaderboardEl.innerHTML = '<div class="dlb-empty">Loading...</div>';
       // Self-rank by the run's sessionId (persisted in the cached daily state,
       // so it survives reloads).
       const myId = (state && state.sessionId) || dailySessionId || '';
@@ -10506,7 +10533,7 @@
           row.setAttribute('aria-expanded', String(open));
           if (!open || expand.dataset.state === 'loaded' || expand.dataset.state === 'loading') return;
           expand.dataset.state = 'loading';
-          expand.innerHTML = '<div class="dlb-expand-note">Loading run…</div>';
+          expand.innerHTML = '<div class="dlb-expand-note">Loading run...</div>';
           fetchDailyRun(e.id).then(run => {
             expand.innerHTML = '';
             const words = run.words || [];

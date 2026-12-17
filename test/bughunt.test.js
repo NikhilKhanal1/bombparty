@@ -332,3 +332,38 @@ test('daily and practice: a session the server no longer has answers session_not
   assert.equal(p.status, 404);
   assert.equal(p.body.error, 'session_not_found');
 });
+
+// ── HTTP edges ──
+test('errors and unknown paths answer cleanly: no stack traces, no "Cannot GET"', async () => {
+  const raw = async (u, opts) => { const r = await fetch(URL + u, { redirect: 'manual', ...opts }); return { status: r.status, text: await r.text(), headers: r.headers }; };
+  const jsonHdr = { 'content-type': 'application/json' };
+  const bad = await raw('/feedback', { method: 'POST', headers: jsonHdr, body: '{not json' });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(JSON.parse(bad.text), { error: 'invalid json' });
+  const big = await raw('/feedback', { method: 'POST', headers: jsonHdr, body: JSON.stringify({ text: 'x'.repeat(20000) }) });
+  assert.equal(big.status, 413);
+  assert.deepEqual(JSON.parse(big.text), { error: 'request too large' });
+  const url = await raw('/%E0%A4%A');
+  assert.equal(url.status, 400);
+  assert.deepEqual(JSON.parse(url.text), { error: 'bad request' });
+  for (const r of [bad, big, url]) assert.ok(!/\bat \w|node_modules|\/home\/|Error:/.test(r.text), 'no stack or path: ' + r.text.slice(0, 80));
+  // Unknown pages get the app (status 404), never Express's plain "Cannot GET".
+  for (const p of ['/ABCDE', '/player/abc', '/nope/deeper']) {
+    const r = await raw(p, { headers: { accept: 'text/html' } });
+    assert.equal(r.status, 404, p);
+    assert.ok(r.text.includes('<title>') && !r.text.includes('Cannot GET'), p + ' serves the app');
+  }
+  const post = await raw('/nope', { method: 'POST', headers: jsonHdr, body: '{}' });
+  assert.equal(post.status, 404);
+  assert.deepEqual(JSON.parse(post.text), { error: 'not found' });
+  assert.equal((await raw('/missing.png')).status, 404);
+  // Lowercase room links go to the uppercase address, query kept.
+  const low = await raw('/abcd?x=1');
+  assert.equal(low.status, 302);
+  assert.equal(low.headers.get('location'), '/ABCD?x=1');
+  assert.equal((await raw('/ABCD')).status, 200);
+  // A player id no account could have is a clean 404.
+  const huge = await raw('/career/player/' + '9'.repeat(30));
+  assert.equal(huge.status, 404);
+  assert.deepEqual(JSON.parse(huge.text), { error: 'not found' });
+});
