@@ -80,6 +80,11 @@ before(async () => {
   });
   const { Client } = require('pg');
   db = new Client(DB); await db.connect();
+  // Account 1 is the admin. On an empty database the first test account would
+  // otherwise get id 1 and the "not an admin" checks would be wrong, so make
+  // sure it exists first (removed again in after() only if this run made it).
+  await db.query(`INSERT INTO accounts (id, provider, provider_id, display_name) VALUES (1, 'test', $1, 'Admin') ON CONFLICT (id) DO NOTHING`, [RUN + '-admin']);
+  await db.query(`SELECT setval(pg_get_serial_sequence('accounts', 'id'), GREATEST((SELECT MAX(id) FROM accounts), 1))`);
   for (const name of ['ana', 'ben', 'cy', 'dee']) {
     const r = await db.query(`INSERT INTO accounts (provider, provider_id, display_name) VALUES ('test', $1, $2) RETURNING id`, [RUN + '-' + name, 'T' + name]);
     ids[name] = Number(r.rows[0].id);
@@ -244,8 +249,6 @@ test('locked accounts cannot send requests or messages', { skip }, async () => {
 
 test('admin word decisions: approve adds a word to live play, undo restores, guards hold', { skip }, async () => {
   const admin = 1; // the admin account id
-  const have = await db.query(`SELECT 1 FROM accounts WHERE id = 1`);
-  if (!have.rows.length) await db.query(`INSERT INTO accounts (id, provider, provider_id, display_name) VALUES (1, 'test', $1, 'Admin')`, [RUN + '-admin']);
   const word = 'zq' + RUN.replace(/[^a-z]/g, 'x') + 'word';
   await db.query(`DELETE FROM word_overrides WHERE word = $1`, [word]);
   const suggest = (body) => fetch(URL + '/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());

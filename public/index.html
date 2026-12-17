@@ -5167,7 +5167,6 @@
       }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
       new MutationObserver(() => { clear(); refresh(); announce(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-scheme'] });
 
-      console.log('[ambient] engine ready, budget ' + CAP);
       return { register, announce, _cap: CAP, get liveCount() { return totalLive(); } };
     })();
 
@@ -5961,6 +5960,19 @@
       b.className = 'daily-tier-badge tier-' + t.toLowerCase();
       b.innerHTML = '<span>' + t + '</span>';
       return b;
+    }
+
+    // Batch 81: living rarity tag on the newest row of a word log. Does nothing
+    // when `live` is null, which is always the case while the feature is off.
+    function addLiveTag(logEl, live) {
+      const meta = live && logEl && logEl.querySelector('.wl-meta');
+      if (!meta || (live.trend !== 'down' && live.trend !== 'fresh')) return;
+      const cap = t => { t = String(t || ''); return t.charAt(0) + t.slice(1).toLowerCase(); };
+      const tag = document.createElement('span');
+      tag.style.cssText = 'font-size:0.7rem;color:var(--text-muted);white-space:nowrap';
+      tag.textContent = live.trend === 'fresh' ? 'Fresh: +1 tier' : 'Overplayed: ' + cap(live.base) + ' to ' + cap(live.tier);
+      tag.title = live.trend === 'fresh' ? 'Hardly anyone plays this word, so it is worth more today.' : 'Lots of players use this word, so it is worth less today.';
+      meta.prepend(tag);
     }
 
     // Fill `el` with the word, gently highlighting the first occurrence of
@@ -10169,6 +10181,7 @@
         showFlairWord(dailyLastWord, '', dailyPendingWord, dailyCurrentPrompt, tier, true);
         const earned = resp.points != null ? resp.points : 0;
         addDailyLogRow(loggedWord, tier, earned, dailyCurrentPrompt); // prompt still the solved one here
+        addLiveTag(soloLog, resp.live);
         const grail = isGrailWord(tier, loggedWord, earned, dailyMaxWordScore);
         dailyMaxWordScore = Math.max(dailyMaxWordScore, earned);
         rarityEffects(tier, dailyInput, { grail });
@@ -10918,6 +10931,7 @@
         prFeedback.textContent = '';
         showFlairWord(prLastWord, '', prPendingWord, solvedPrompt, tier, true);
         soloLog.prepend(buildDailyWordRow(resp.word, tier, resp.points, solvedPrompt)); // newest on top
+        addLiveTag(soloLog, resp.live);
         soloLog.scrollTop = 0;
         rarityEffects(tier, prInput, {});
         prLastWordPlayed = resp.word.toLowerCase();
@@ -12364,7 +12378,7 @@
     });
 
     let lastAcceptedWordByMe = '';
-    socket.on('word_accepted', ({ playerId, playerName, word, tier, score, prompt, firstTimeThisGame }) => {
+    socket.on('word_accepted', ({ playerId, playerName, word, tier, score, prompt, firstTimeThisGame, live }) => {
       tier = tier || 'COMMON';
       setFuseDanger(false); // the turn resolved: end any red edge pulse at once
       collectWord(word, tier, 'multiplayer'); // Feature 6 hook (no-op until built)
@@ -12390,6 +12404,7 @@
 
       showAcceptedWord(playerName, word, tier, firstTimeThisGame);
       addWordRow(word, tier, score, playerId === mySocketId, prompt); // live word list + WotG vote
+      addLiveTag(wordsLog, live);
       const grail = isGrailWord(tier, word, score, gameMaxWordScore);
       if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
       rarityEffects(tier, wordInput, { grail }); // tier sound + particles (whole room sees these)
@@ -13748,6 +13763,8 @@
         el._t = setTimeout(() => { el.textContent = ''; }, 1400);
       }
       document.addEventListener('keydown', (e) => {
+        // Batch 79: off for players. Turn on in the console with localStorage.setItem('bp-fx-debug', '1').
+        try { if (localStorage.getItem('bp-fx-debug') !== '1') return; } catch (err) { return; }
         if (e.key !== '`' || e.target.tagName === 'INPUT') return;
         const cx = window.innerWidth / 2;
         const cy = window.innerHeight / 2;

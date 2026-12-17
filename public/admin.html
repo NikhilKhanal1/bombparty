@@ -82,7 +82,7 @@
 (() => {
   const main = document.getElementById('main');
   const nav = document.getElementById('nav');
-  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['log', 'Log']];
+  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['rarity', 'Rarity'], ['log', 'Log']];
   let tab = (location.hash || '#overview').slice(1);
   if (!TABS.some(t => t[0] === tab)) tab = 'overview';
   let counts = { reports: 0, feedback: 0 };
@@ -543,6 +543,35 @@
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           return tr;
         }));
+      } else if (tab === 'rarity') {
+        // Batch 81: living rarity. Biggest movers, applied today and as a dry run.
+        const d = await api('/admin/api/live-rarity'); if (stale()) return;
+        main.innerHTML = '';
+        const TN = { COMMON: 'Common', UNCOMMON: 'Uncommon', RARE: 'Rare', EPIC: 'Epic', LEGENDARY: 'Legendary' };
+        const moverTable = (rows, up) => table(up ? ['Word', 'Base tier', 'Live tier', 'Distinct players', 'Plays', 'Expected players'] : ['Word', 'Base tier', 'Live tier', 'Distinct players', 'Plays', 'Share of active players'], rows, r => {
+          const tr = el('tr');
+          tr.appendChild(td(r.word)); tr.appendChild(td(TN[r.base] || r.base, 'muted')); tr.appendChild(td(TN[r.live] || r.live));
+          tr.appendChild(td(num(r.players))); tr.appendChild(td(num(r.plays)));
+          tr.appendChild(td(up ? (r.expected == null ? '-' : Number(r.expected).toFixed(1)) : (r.share == null ? '-' : (r.share * 100).toFixed(1) + '%')));
+          return tr;
+        });
+        const block = (title, part, emptyText) => {
+          main.appendChild(el('h2', '', title));
+          if (!part) { main.appendChild(el('div', 'empty', emptyText)); return; }
+          const m = part.meta;
+          main.appendChild(el('div', 'muted', num(m.activePlayers) + ' active players and ' + num(m.events) + ' words in the last ' + m.params.windowDays + ' days. '
+            + (m.gated ? 'No changes: ' + m.reason + ' (needs ' + num(m.params.minActivePlayers) + ' players and ' + num(m.params.minEvents) + ' words).' : num(m.down) + ' words down, ' + num(m.up) + ' fresh.')));
+          if (m.gated) return;
+          main.appendChild(el('h2', '', 'Played a lot: graded lower'));
+          main.appendChild(moverTable(part.down, false));
+          main.appendChild(el('h2', '', 'Fresh: had chances, nobody plays them, graded one higher'));
+          main.appendChild(moverTable(part.up, true));
+        };
+        main.appendChild(el('div', 'muted', d.enabled
+          ? 'Living rarity is ON. Grades change once a day at 00:00 UTC from a table built the day before. Daily plays are not counted and guests count half.'
+          : 'Living rarity is OFF (set BP_LIVE_RARITY=1 to turn it on). Nothing below affects scores yet.'));
+        if (d.enabled) block('Applied today', d.applied, 'No table for today, so today uses base grades.');
+        block('Dry run from play up to now', d.preview, 'Nothing to show.');
       }
     }
   }

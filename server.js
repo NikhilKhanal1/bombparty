@@ -6,7 +6,8 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
-const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline } = require('./dictionary');
+const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
+const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -111,6 +112,25 @@ function previewLookup(id) {
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json({ limit: '8kb' }));
+// Batch 81: with living rarity on, nothing is scored until today's stored table
+// is loaded after a restart. The Daily answers 503 if that takes too long (it
+// must never be scored on the wrong table); other paths wait briefly, then go
+// on. With the flag off isReady() is always true and this is a plain next().
+const LIVE_READY_CAP_MS = 4000;
+const liveGate = (strict) => (req, res, next) => {
+  if (liveRarity.isReady()) return next();
+  liveRarity.waitReady(LIVE_READY_CAP_MS).then(ok => {
+    if (ok || !strict) return next();
+    res.status(503).json({ error: 'starting' });
+  });
+};
+app.use(['/daily/start', '/daily/submit'], liveGate(true));
+app.use(['/practice/start', '/practice/answer'], liveGate(false));
+// End-of-game summaries rank words by the grade they were played at (stored on
+// the word), never by a grade recomputed later. Same order as rarityScore
+// whenever nothing is shifted.
+const STORED_TIER_RANK = { COMMON: 0, UNCOMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
+const storedRarity = (w) => (STORED_TIER_RANK[w.tier] || 0) + baseRarityScore(w.word);
 // Batch 57: words removed from the dictionary (data/removals.txt) stop validating,
 // but past plays still sit in word_events. Every read route that shows words from
 // history is scrubbed here, at the boundary, so no single query can forget it.
@@ -425,8 +445,10 @@ app.post('/daily/submit', (req, res) => {
 
   // Valid answer: score it with the unified per-word score plus a speed bonus.
   session.usedWords.add(word);
-  const tier = getWordTier(word);
-  let points = getWordScore(word);
+  // Batch 81: graded with the table of the Daily's own UTC day, so every run of
+  // the same Daily uses the same grades.
+  const tier = getWordTier(word, session.date);
+  let points = getWordScore(word, session.date);
   if (elapsed < DAILY_FAST_MS) points += 5;
   session.score += points;
   session.streak += 1;
@@ -466,6 +488,7 @@ app.post('/daily/submit', (req, res) => {
   session.promptStartedAt = Date.now();
   res.json({
     valid: true, word, tier, points, score: session.score, streak: session.streak,
+    live: getWordLive(word, session.date), // batch 81: { base, tier, delta, trend } or null
     promptIndex: session.promptIndex, prompt: daily.prompts[session.promptIndex],
     total: DAILY_TOTAL,
     alphabet: [...session.alphabet],
@@ -672,7 +695,7 @@ function practiceSummary(s) {
     if (!longest || w.word.length > longest.word.length) longest = w;
     if (!hardest || w.solutionCount < hardest.solutionCount) hardest = w;
     if (!slowest || w.ms > slowest.ms) slowest = w;
-    const r = rarityScore(w.word);
+    const r = storedRarity(w); // batch 81: the grade it was played at
     if (!rarest || r > rarest.r) rarest = { w, r };
     if (w.word.startsWith(w.prompt)) placeStart += 1;
     else if (w.word.endsWith(w.prompt)) placeEnd += 1;
@@ -874,6 +897,7 @@ app.post('/practice/answer', (req, res) => {
   practiceNextPrompt(s);
   res.json({
     valid: true, word, tier, points, score: s.score, streak: s.streak,
+    live: getWordLive(word), // batch 81
     lives: s.lives, round: s.round, prompt: s.prompt, timerMs: s.effTimerMs,
     alphabet: [...s.alphabet], alphabetCleared, bonusLetter,
   });
@@ -1052,7 +1076,7 @@ function userPayload(acct) {
     id: acct.id, displayName: acct.displayName, provider: acct.provider,
     avatarUrl: acct.avatarUrl || null, avatarAnimal: acct.avatarAnimal || null,
     flairTitle: acct.flairTitle || null, bio: acct.bio || null, signatureWord: visibleSignature(acct.signatureWord),
-    signatureTier: visibleSignature(acct.signatureWord) ? getWordTier(acct.signatureWord) : null,
+    signatureTier: visibleSignature(acct.signatureWord) ? baseWordTier(acct.signatureWord) : null, // batch 81: profiles show the base grade
   };
 }
 
@@ -1574,6 +1598,7 @@ app.get('/admin/api/feedback', adminRead(async () => {
   return { feedback, overrides };
 }));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
+app.get('/admin/api/live-rarity', adminRead(async () => liveRarity.adminView(storage))); // batch 81
 // Batch 76: change one word by hand, or undo an earlier decision (change: 'add' | 'remove' | 'clear').
 app.post('/admin/api/word', async (req, res) => {
   const adminId = requireAdmin(req, res);
@@ -1772,7 +1797,7 @@ function acctFields(acct) {
     flairTitle: acct ? (acct.flairTitle || null) : null,
     bio: acct ? (acct.bio || null) : null,
     signatureWord: acct ? visibleSignature(acct.signatureWord) : null,
-    signatureTier: (acct && visibleSignature(acct.signatureWord)) ? getWordTier(acct.signatureWord) : null,
+    signatureTier: (acct && visibleSignature(acct.signatureWord)) ? baseWordTier(acct.signatureWord) : null, // batch 81: base grade
   };
 }
 // Award (idempotent) then assemble the trophy list + legendary wall for a career.
@@ -2026,10 +2051,13 @@ storage.init().then(async () => {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
     }
     startRankScheduler();
+    liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
+    liveRarity.markReady(); // batch 81: no database, living rarity is off
   }
 }).catch(err => {
+  liveRarity.markReady(); // batch 81: no stored table can be read, base grades
   console.error('persistence init failed (continuing without durable writes):', err.message);
 });
 
@@ -2812,9 +2840,10 @@ function endGame(code, winner) {
       const t = w.tier || 'COMMON';
       tierCounts[t]++;
       gameTiers[t]++;
-      const rs = rarityScore(w.word);
+      // Batch 81: the tier and points stored when the word was played.
+      const rs = storedRarity({ word: w.word, tier: t });
       if (rs > rarestScore) { rarestScore = rs; rarest = { word: w.word, tier: t }; }
-      const sc = getWordScore(w.word);
+      const sc = w.points != null ? w.points : getWordScore(w.word);
       if (sc > bestScore) { bestScore = sc; best = { word: w.word, tier: t, score: sc }; }
       if (!topWord || sc > topWord.score) topWord = { word: w.word, tier: t, score: sc, player: p.name };
     }
@@ -2851,6 +2880,10 @@ function endGame(code, winner) {
   }
   if (wordOfGame) {
     wordOfGame.tier = getWordTier(wordOfGame.word);
+    for (const p of game.players) { // batch 81: prefer the tier it was played at
+      const hit = p.stats.words.find(w => w.word === wordOfGame.word);
+      if (hit && hit.tier) { wordOfGame.tier = hit.tier; break; }
+    }
     const submitterId = game.wordSubmitters.get(wordOfGame.word);
     const submitterP = game.players.find(p => p.id === submitterId);
     wordOfGame.submitter = submitterP ? submitterP.name : null;
@@ -3110,7 +3143,7 @@ function handleScrambleSubmit(code, socket, word) {
   room.playedWords.add(normalized);
 
   // Same per-player stats classic updates on an accept.
-  player.stats.words.push({ word: normalized, length: normalized.length, timeMs: ms, prompt: game.prompt, tier });
+  player.stats.words.push({ word: normalized, length: normalized.length, timeMs: ms, prompt: game.prompt, tier, points });
   player.stats.answerTimes.push(ms);
   player.stats.submissions.push({ word: normalized, valid: true, timeToAnswer: ms, turnNumber: game.round });
   player.stats.currentStreak += 1;
@@ -3156,6 +3189,7 @@ function handleScrambleSubmit(code, socket, word) {
     playerName: player.name,
     word: normalized,
     tier,
+    live: getWordLive(normalized), // batch 81
     score: points,
     prompt: game.prompt,
     firstTimeThisGame,
@@ -3244,7 +3278,7 @@ function beginGame(code) {
       players: seats,
       round: 0,
       turnTimer: null,        // reused as the round / reveal timer, so clearTurnTimer catches it
-      wordVotes: {},          // word -> vote count (populated at reveal, then votes)
+      wordVotes: Object.create(null), // word -> vote count (no prototype: "constructor" is a real word) (populated at reveal, then votes)
       voters: new Set(),
       wordSubmitters: new Map(), // word -> submitter id (populated at reveal)
       overtimeAnnounced: false,
@@ -3281,7 +3315,7 @@ function beginGame(code) {
     round: 0,
     turnAttempts: 0,         // invalid attempts in the current turn (for "most contested")
     mostContested: null,     // { word, player, attempts }
-    wordVotes: {},           // word -> vote count ("Word of the Game")
+    wordVotes: Object.create(null), // word -> vote count ("Word of the Game")
     voters: new Set(),       // socket ids that have spent their one vote
     wordSubmitters: new Map(), // word -> submitting socket id (blocks self-votes)
     overtimeAnnounced: false, // has overtime:start fired this game?
@@ -3406,7 +3440,31 @@ function sabotageRunMatcher() {
   }
 }
 
+// Batch 81: a socket is admitted once living rarity is ready (instant when off).
+io.use((socket, next) => {
+  if (liveRarity.isReady()) return next();
+  liveRarity.waitReady(LIVE_READY_CAP_MS).then(() => next());
+});
+// Batch 79: nothing a client sends may take the server down. Every socket
+// handler runs inside a guard: a missing or null payload becomes {}, and any
+// error is logged and swallowed instead of crashing every room in memory.
+function guardSocket(socket) {
+  const rawOn = socket.on.bind(socket);
+  socket.on = (event, handler) => rawOn(event, (...args) => {
+    try {
+      if (args.length === 0 || args[0] == null) args[0] = {};
+      const out = handler(...args);
+      if (out && typeof out.catch === 'function') out.catch(err => console.error(`socket handler ${event} failed:`, err && err.message));
+    } catch (err) {
+      console.error(`socket handler ${event} failed:`, err && err.message);
+    }
+  });
+}
+process.on('uncaughtException', (err) => { console.error('uncaught exception (kept running):', err && err.stack || err); });
+process.on('unhandledRejection', (err) => { console.error('unhandled rejection (kept running):', err && err.stack || err); });
+
 io.on('connection', (socket) => {
+  guardSocket(socket);
   console.log('a user connected');
   // Batch 42: read the session once per connection from the handshake cookie.
   // Auth disabled or no cookie yields null; this never throws. Every player /
@@ -3676,6 +3734,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('submit_word', ({ word }) => {
+    if (typeof word !== 'string' || word.length > 64) return; // batch 79: no real word is longer; never relay or store a giant string
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     const game = rooms[code].game;
@@ -3746,14 +3805,16 @@ io.on('connection', (socket) => {
     const timeMs = Date.now() - game.turnStartedAt;
     // Rarity tier + first-time-in-this-room-session flag (Feature 5)
     const tier = getWordTier(normalized);
+    const points = getWordScore(normalized); // batch 81: graded once per accepted word
+    const live = getWordLive(normalized);
     const firstTimeThisGame = !rooms[code].playedWords.has(normalized);
     rooms[code].playedWords.add(normalized);
-    current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier });
+    current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier, points });
     // Persistence spine: one event per accepted word, fire-and-forget (rule:
     // gameplay never blocks on the database).
     storage.recordWordEvent({
       mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId, gameId: game.gameId,
-      round: game.round, word: normalized, tier, points: getWordScore(normalized), ms: timeMs, prompt: game.prompt,
+      round: game.round, word: normalized, tier, points, ms: timeMs, prompt: game.prompt,
     }).catch(err => console.error('word_event insert failed:', err.message));
     current.stats.answerTimes.push(timeMs);
     current.stats.submissions.push({ word: normalized, valid: true, timeToAnswer: timeMs, turnNumber: game.round });
@@ -3779,7 +3840,8 @@ io.on('connection', (socket) => {
       playerName: current.name,
       word: normalized,
       tier,
-      score: getWordScore(normalized), // lets clients spot a new game-high word
+      live, // batch 81
+      score: points, // lets clients spot a new game-high word
       prompt: game.prompt,             // so lists can highlight the substring
       firstTimeThisGame,
     });
@@ -3842,6 +3904,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('typing', ({ text }) => {
+    if (typeof text !== 'string') return;
+    if (text.length > 64) text = text.slice(0, 64); // batch 79
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     const game = rooms[code].game;
