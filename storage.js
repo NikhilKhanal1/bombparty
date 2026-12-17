@@ -155,6 +155,13 @@ const MIGRATIONS = [
     detail JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  // Batch 76: admin word decisions layered on top of the dictionary files.
+  `CREATE TABLE IF NOT EXISTS word_overrides (
+    word TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    admin_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
   `CREATE TABLE IF NOT EXISTS afk_games (
     game_id TEXT NOT NULL,
     identity_key TEXT NOT NULL,
@@ -766,6 +773,25 @@ function createPgBackend(url) {
         SELECT l.id, l.action, l.target_user_id, l.detail, l.created_at, a.display_name AS target_name
         FROM admin_log l LEFT JOIN accounts a ON a.id = l.target_user_id
         ORDER BY l.created_at DESC LIMIT 100`)).rows;
+    },
+    async getWordOverrides() {
+      return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
+    },
+    // action 'add' | 'remove' stores the decision; null clears it (back to the dictionary files).
+    async setWordOverride(word, action, adminId) {
+      if (action == null) return (await pool.query(`DELETE FROM word_overrides WHERE word = $1`, [word])).rowCount === 1;
+      await pool.query(
+        `INSERT INTO word_overrides (word, action, admin_id) VALUES ($1, $2, $3)
+         ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now()`, [word, action, adminId ?? null]);
+      return true;
+    },
+    async getFeedbackRow(id) {
+      return (await pool.query(`SELECT id, kind, word, handled_at FROM feedback WHERE id = $1`, [id])).rows[0] || null;
+    },
+    // Every unread suggestion about the same word is answered by one decision.
+    async adminHandleWordFeedback(word) {
+      const r = await pool.query(`UPDATE feedback SET handled_at = now() WHERE handled_at IS NULL AND word = $1 AND kind IN ('word_add', 'word_remove')`, [word]);
+      return r.rowCount;
     },
     async adminHandle(kind, id) {
       const table = kind === 'report' ? 'reports' : 'feedback';
@@ -1450,6 +1476,10 @@ function createMemoryBackend() {
     async adminFeedback() { return []; },
     async adminLog() { return []; },
     async adminHandle() { return false; },
+    async getWordOverrides() { return []; },
+    async setWordOverride() { return false; },
+    async getFeedbackRow() { return null; },
+    async adminHandleWordFeedback() { return 0; },
     async adminResetField() { return false; },
     async adminSetLocked() { return false; },
     async adminLogAction() {},
