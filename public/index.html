@@ -8674,7 +8674,20 @@
           const rm = mk('button', 'bp-btn-secondary inv-send', 'Remove'); rm.type = 'button';
           rm.addEventListener('click', async () => { if (!armed) { armed = true; rm.textContent = 'Sure?'; return; } rm.disabled = true; await friendPost('remove', p.id); render(); });
           btns.push(rm);
-          list.appendChild(friendRow(p, p.online ? 'Online' : 'Offline', btns));
+          // Batch 67: jump into a friend's public room.
+          let where = p.online ? 'Online' : 'Offline';
+          if (p.room && p.room.code && p.room.code !== currentRoomCode) {
+            where = `${p.room.playing ? 'Playing' : 'In a'} ${p.room.mode === 'scramble' ? 'Scramble' : 'Classic'}${p.room.playing ? '' : ' room'} · ${p.room.players} ${p.room.players === 1 ? 'player' : 'players'}`;
+            let armedJoin = false;
+            const join = mk('button', 'bp-btn-primary inv-send', 'Join'); join.type = 'button';
+            join.addEventListener('click', () => {
+              if (gameInProgress && currentRoomCode && !armedJoin) { armedJoin = true; join.textContent = 'Leave & join'; return; }
+              window.location.href = '/' + encodeURIComponent(p.room.code);
+            });
+            btns.unshift(join);
+          } else if (p.room && p.room.code) where = 'In your room';
+          else if (p.room && p.room.private) where = 'In a private game';
+          list.appendChild(friendRow(p, where, btns));
         }
         if (f.outgoing.length) {
           head('Sent requests');

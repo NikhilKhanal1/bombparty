@@ -912,6 +912,23 @@ function cleanId(v) {
 function friendsNudge(uid, payload) {
   for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('friends_changed', payload || {}); }
 }
+// Batch 67: where an accepted friend is playing. A public Classic or Scramble
+// room is joinable (it is already listed in the public lobby); a private room
+// or a Sabotage match only shows as busy, with no code.
+function friendRoom(uid) {
+  let busy = false;
+  for (const sid of onlineUsers.get(uid) || []) {
+    const s = io.sockets.sockets.get(sid);
+    const code = s && s.data.roomCode;
+    const room = code && rooms[code];
+    if (!room) continue;
+    if (room.isPublic && !room.hidden && room.settings.mode !== 'sabotage') {
+      return { code, mode: room.settings.mode, players: room.players.length, playing: !!(room.game && room.game.started) };
+    }
+    busy = true;
+  }
+  return busy ? { private: true } : null;
+}
 const friendView = p => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player', online: onlineUsers.has(p.id) });
 function friendAuth(req, res) {
   if (!authEnabled()) { res.status(401).json({ error: 'auth_required' }); return null; }
@@ -924,7 +941,7 @@ app.get('/me/friends', async (req, res) => {
   try {
     const f = await storage.getFriends(uid);
     const hidden = p => ({ ...friendView(p), online: false }); // presence is for accepted friends only
-    res.json({ friends: f.friends.map(friendView), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
+    res.json({ friends: f.friends.map(p => ({ ...friendView(p), room: friendRoom(p.id) })), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
   } catch (err) { console.error('GET /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 app.get('/me/friends/status', async (req, res) => {
