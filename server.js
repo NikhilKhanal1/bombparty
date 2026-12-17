@@ -921,7 +921,7 @@ function friendRoom(uid) {
     const s = io.sockets.sockets.get(sid);
     const code = s && s.data.roomCode;
     const room = code && rooms[code];
-    if (!room) continue;
+    if (!room || !room.players.some(p => p.id === sid)) continue; // must really be in it
     if (room.isPublic && !room.hidden && room.settings.mode !== 'sabotage') {
       return { code, mode: room.settings.mode, players: room.players.length, playing: !!(room.game && room.game.started) };
     }
@@ -941,7 +941,9 @@ app.get('/me/friends', async (req, res) => {
   try {
     const f = await storage.getFriends(uid);
     const hidden = p => ({ ...friendView(p), online: false }); // presence is for accepted friends only
-    res.json({ friends: f.friends.map(p => ({ ...friendView(p), room: friendRoom(p.id) })), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
+    // A locked account sees its friends but not where they are playing.
+    const locked = await storage.isLocked(uid);
+    res.json({ friends: f.friends.map(p => ({ ...friendView(p), room: locked ? null : friendRoom(p.id) })), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
   } catch (err) { console.error('GET /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 app.get('/me/friends/status', async (req, res) => {
@@ -3020,6 +3022,11 @@ io.on('connection', (socket) => {
     // Sabotage is a strict 1v1: a non-rebind third socket is rejected. (Batch 35
     // removed the old code-join guard on the assumption sabotage rooms are never
     // joined by code; reconnect now joins by code, so the guard is restored.)
+    // Quick Play rooms hold QP_MAX_PLAYERS however you arrive (link, invite, friend join).
+    if (room.quickplay && room.players.length >= QP_MAX_PLAYERS) {
+      socket.emit('join_error', 'This room is full.');
+      return;
+    }
     if (room.settings.mode === 'sabotage' && room.players.length >= 2) {
       socket.emit('join_error', 'This match is full.');
       return;
