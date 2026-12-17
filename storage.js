@@ -176,6 +176,17 @@ const MIGRATIONS = [
     CHECK (a < b)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_friends_b ON friends (b)`,
+  // Batch 66: direct messages between friends. pair_lo/pair_hi index a thread.
+  `CREATE TABLE IF NOT EXISTS direct_messages (
+    id BIGSERIAL PRIMARY KEY,
+    from_id BIGINT NOT NULL,
+    to_id BIGINT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    read_at TIMESTAMPTZ
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_dm_thread ON direct_messages (LEAST(from_id, to_id), GREATEST(from_id, to_id), id DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_dm_unread ON direct_messages (to_id) WHERE read_at IS NULL`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -507,6 +518,35 @@ function createPgBackend(url) {
       if (r.rows[0].status === 'accepted') return 'friends';
       if (r.rows[0].status === 'declined') return mine ? 'outgoing' : 'none'; // the requester is not told
       return mine ? 'outgoing' : 'incoming';
+    },
+    // Batch 66: direct messages.
+    async dmSend(from, to, body) {
+      const r = await pool.query(
+        `INSERT INTO direct_messages (from_id, to_id, body) VALUES ($1, $2, $3) RETURNING id, created_at`, [from, to, body]);
+      return { id: Number(r.rows[0].id), at: r.rows[0].created_at };
+    },
+    // Newest `limit` messages of the thread (older than beforeId when given), oldest first.
+    async dmThread(uid, other, beforeId, limit = 50) {
+      const [lo, hi] = uid < other ? [uid, other] : [other, uid];
+      const r = await pool.query(
+        `SELECT id, from_id, body, created_at FROM direct_messages
+         WHERE LEAST(from_id, to_id) = $1 AND GREATEST(from_id, to_id) = $2 AND id < COALESCE($3::bigint, 9223372036854775807)
+         ORDER BY id DESC LIMIT $4`, [lo, hi, beforeId || null, Math.max(1, Math.min(100, limit | 0))]);
+      return r.rows.reverse().map(x => ({ id: Number(x.id), fromId: Number(x.from_id), text: x.body, at: x.created_at }));
+    },
+    async dmPrune(days) {
+      await pool.query(`DELETE FROM direct_messages WHERE created_at < now() - ($1 || ' days')::interval`, [String(days | 0)]);
+    },
+    async dmMarkRead(uid, other) {
+      await pool.query(`UPDATE direct_messages SET read_at = now() WHERE to_id = $1 AND from_id = $2 AND read_at IS NULL`, [uid, other]);
+    },
+    // Unread counts per sender, accepted friends only (an unfriended sender's old messages stop nagging).
+    async dmUnread(uid) {
+      const r = await pool.query(
+        `SELECT m.from_id, COUNT(*)::int AS n FROM direct_messages m
+         JOIN friends f ON f.a = LEAST(m.from_id, m.to_id) AND f.b = GREATEST(m.from_id, m.to_id) AND f.status = 'accepted'
+         WHERE m.to_id = $1 AND m.read_at IS NULL GROUP BY m.from_id`, [uid]);
+      return r.rows.map(x => ({ fromId: Number(x.from_id), count: x.n }));
     },
     async getFriends(uid) {
       const r = await pool.query(
@@ -1263,6 +1303,11 @@ function createMemoryBackend() {
     async areFriends() { return false; },
     async friendStatus() { return 'none'; },
     async getFriends() { return { friends: [], incoming: [], outgoing: [] }; },
+    async dmSend() { throw new Error('no database'); },
+    async dmThread() { return []; },
+    async dmMarkRead() {},
+    async dmPrune() {},
+    async dmUnread() { return []; },
     async touchProfile() {},
     async isLocked() { return false; },
     async adminOverview() { return null; },
