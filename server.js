@@ -891,8 +891,8 @@ function tutorialDevice(body) {
 }
 app.post('/tutorial/check', (req, res) => {
   const b = req.body || {};
-  const step = Number(b.step);
-  if (!Number.isInteger(step) || step < 0 || step >= TUTORIAL_PROMPTS.length) return res.status(400).json({ error: 'bad step' });
+  const step = b.step;
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 0 || step >= TUTORIAL_PROMPTS.length) return res.status(400).json({ error: 'bad step' });
   if (typeof b.word !== 'string' || b.word.length > 45) return res.status(400).json({ error: 'bad word' });
   const dev = tutorialDevice(b);
   if (!tutorialAllow('c:all:' + (req.ip || 'unknown'), 1200, 60 * 1000) ||
@@ -910,7 +910,8 @@ app.post('/tutorial/event', (req, res) => {
   const b = req.body || {};
   if (!TUTORIAL_EVENTS.includes(b.event)) return res.status(400).json({ error: 'bad event' });
   const source = TUTORIAL_SOURCES.includes(b.source) ? b.source : 'first';
-  const step = Number.isInteger(b.step) && b.step >= 0 && b.step <= 9 ? b.step : null;
+  if (b.step != null && (typeof b.step !== 'number' || !Number.isInteger(b.step))) return res.status(400).json({ error: 'bad step' });
+  const step = b.step != null && b.step >= 0 && b.step <= 9 ? b.step : null;
   const dev = tutorialDevice(b);
   const userId = readSession(req)?.uid ?? null;
   if (!tutorialAllow('e:all:' + (req.ip || 'unknown'), 3000, 60 * 60 * 1000) ||

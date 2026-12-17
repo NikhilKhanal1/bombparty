@@ -748,10 +748,15 @@ function createPgBackend(url) {
         topWords: () => q(`SELECT word, COUNT(*)::int AS n FROM word_events WHERE played_at > now() - interval '7 days'
            GROUP BY 1 ORDER BY n DESC, word LIMIT 15`),
         // Batch 83: first-time tutorial funnel, last 30 days (replays from the menu are left out).
-        tutorial: () => q(`SELECT COUNT(*) FILTER (WHERE event = 'started')::int AS started,
-                  COUNT(*) FILTER (WHERE event = 'completed')::int AS completed,
-                  COUNT(*) FILTER (WHERE event = 'skipped')::int AS skipped
-           FROM tutorial_events WHERE source = 'first' AND created_at > now() - interval '30 days'`),
+        // Counted per person (account, else device), and only people with a "started" row can
+        // count as finished or skipped, so repeats and stray posts cannot inflate it.
+        tutorial: () => q(`SELECT COUNT(*) FILTER (WHERE st)::int AS started,
+                  COUNT(*) FILTER (WHERE st AND co)::int AS completed,
+                  COUNT(*) FILTER (WHERE st AND sk AND NOT co)::int AS skipped
+           FROM (SELECT bool_or(event = 'started') AS st, bool_or(event = 'completed') AS co, bool_or(event = 'skipped') AS sk
+                 FROM tutorial_events WHERE source = 'first' AND created_at > now() - interval '30 days'
+                   AND COALESCE('u:' || user_id::text, 'd:' || device_id) IS NOT NULL
+                 GROUP BY COALESCE('u:' || user_id::text, 'd:' || device_id)) t`),
       };
       const names = Object.keys(jobs), r = {};
       for (let i = 0; i < names.length; i += 2) {

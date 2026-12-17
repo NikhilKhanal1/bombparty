@@ -360,7 +360,7 @@
         tile('Daily runs ever', num(d.totals.daily_runs), null, 'Finished Daily runs, all time.');
         tile('Friendships', num(soc.friendships), count(soc.pending, 'request', 'requests') + ' waiting', 'Accepted friend pairs. Requests waiting are ones nobody has answered yet.');
         tile('Messages, 7 days', num(soc.messages7), count(soc.blocks, 'block', 'blocks') + ' in total', 'Direct messages sent between friends in the last 7 days. You cannot read them here; this is only a count.');
-        { const tu = d.tutorial || {}; tile('Tutorial finished', pct(tu.completed, tu.started), num(tu.completed) + ' of ' + num(tu.started) + ' finished, ' + num(tu.skipped) + ' skipped', 'New players who started the first-game tutorial in the last 30 days and how many finished it. Skipped means they pressed Skip or Escape. The rest closed the page or got pulled into a game part way. Replays from the Settings menu are not counted.'); }
+        { const tu = d.tutorial || {}; tile('Tutorial finished', pct(tu.completed, tu.started), num(tu.completed) + ' of ' + num(tu.started) + ' finished, ' + num(tu.skipped) + ' skipped', 'New players who started the first-game tutorial in the last 30 days and how many finished it, counted once per account or device. Skipped means they pressed Skip or Escape. The rest closed the page or got pulled into a game part way. Replays from the Settings menu are not counted.'); }
         tile('Needs you', num((d.totals.open_reports || 0) + (d.totals.open_feedback || 0)), count(d.totals.open_reports, 'report', 'reports') + ', ' + num(d.totals.open_feedback) + ' feedback', 'Open reports plus unread feedback. Open the Reports and Feedback tabs to clear them.');
         main.appendChild(tiles);
 

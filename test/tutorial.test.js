@@ -67,6 +67,9 @@ test('tutorial check: bad input is refused', async () => {
   assert.equal((await post('/tutorial/check', { step: 2, word: 'cat' })).status, 400);
   assert.equal((await post('/tutorial/check', { step: -1, word: 'cat' })).status, 400);
   assert.equal((await post('/tutorial/check', { step: '0; drop', word: 'cat' })).status, 400);
+  assert.equal((await post('/tutorial/check', { step: '0', word: 'cat' })).status, 400); // a number, not a numeric string
+  assert.equal((await post('/tutorial/check', { step: [0], word: 'cat' })).status, 400);
+  assert.equal((await post('/tutorial/check', { step: 0.5, word: 'cat' })).status, 400);
   assert.equal((await post('/tutorial/check', { step: 0, word: { a: 1 } })).status, 400);
   assert.equal((await post('/tutorial/check', { step: 0, word: 'a'.repeat(46) })).status, 400);
   assert.equal((await post('/tutorial/check', {})).status, 400);
@@ -85,6 +88,8 @@ test('tutorial events: only known events, capped per device', async () => {
   assert.equal((await post('/tutorial/event', { event: 'completed', source: 'first', step: 2, deviceId: dev('e') })).body.ok, true);
   assert.equal((await post('/tutorial/event', { event: 'hacked', deviceId: dev('e') })).status, 400);
   assert.equal((await post('/tutorial/event', {})).status, 400);
+  assert.equal((await post('/tutorial/event', { event: 'started', step: '1', deviceId: dev('e') })).status, 400);
+  assert.equal((await post('/tutorial/event', { event: 'started', step: [1], deviceId: dev('e') })).status, 400);
   let limited = 0;
   for (let i = 0; i < 14; i++) if ((await post('/tutorial/event', { event: 'skipped', source: 'replay', step: 1, deviceId: dev('flood') })).status === 429) limited++;
   assert.equal(limited, 2);
