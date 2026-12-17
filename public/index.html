@@ -8648,26 +8648,36 @@
         if (m.id && m.id <= lastId) return;                 // already shown
         if (m.id) lastId = m.id;
         const empty = list.querySelector('.bp-dm-empty'); if (empty) empty.remove();
+        // Stay put while the reader is scrolled up in history; follow only at the bottom or for my own message.
+        const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
         shown.push(m);
         drawMsg(m);
-        list.scrollTop = list.scrollHeight;
+        if (atBottom || m.fromId === myId || !m.live) list.scrollTop = list.scrollHeight;
       }
       // Batch 71: earlier history, 50 at a time, keeping your place in the scroll.
       function offerOlder() {
         if (older) return;
         older = mk('button', 'bp-dm-older', 'Load earlier messages'); older.type = 'button';
+        older.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
         older.addEventListener('click', loadOlder);
         list.insertBefore(older, list.firstChild);
       }
       async function loadOlder() {
         if (!shown.length || !older || older.disabled) return;
         older.disabled = true; older.textContent = 'Loading...';
-        let msgs = null;
+        let msgs = null, status = 0;
         try {
           const r = await fetch('/me/dm/thread?id=' + encodeURIComponent(friend.id) + '&before=' + encodeURIComponent(shown[0].id));
+          status = r.status;
           if (r.ok) msgs = (await r.json()).messages || [];
         } catch (e) { /* handled below */ }
-        if (!msgs) { older.disabled = false; older.textContent = 'Could not load. Try again'; return; }
+        if (!older || !older.isConnected) return; // the panel was rebuilt or closed meanwhile
+        const hadFocus = document.activeElement === older;
+        if (status === 403) { // no longer friends: there is nothing to retry
+          const gone = mk('div', 'bp-dm-day', 'You can only message friends.');
+          older.replaceWith(gone); older = null; if (hadFocus) input.focus(); return;
+        }
+        if (!msgs) { older.disabled = false; older.textContent = 'Retry loading earlier messages'; return; }
         const fromBottom = list.scrollHeight - list.scrollTop;
         const have = new Set(shown.map(m => m.id));
         shown.unshift(...msgs.filter(m => !have.has(m.id)));
@@ -8676,6 +8686,7 @@
         if (msgs.length >= 50) offerOlder();
         else list.insertBefore(mk('div', 'bp-dm-day', 'Start of your messages'), list.firstChild);
         list.scrollTop = list.scrollHeight - fromBottom;
+        if (hadFocus) (older || input).focus({ preventScroll: true });
       }
       const close = () => { box.remove(); document.body.classList.remove('dm-open'); if (dmPanel && dmPanel.id === friend.id) dmPanel = null; };
       x.addEventListener('click', close);
