@@ -735,12 +735,11 @@
     .fr-head:first-child { padding-top: 0; }
     .inv-row button.fr-name { background: none; border: none; box-shadow: none; border-radius: 0; text-align: left; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; padding: 0; height: auto; transform: none; }
     .fr-name:hover { text-decoration: underline; }
-    .fr-list .inv-send + .inv-send { margin-left: -4px; }
-    @media (max-width: 420px) { /* phones: name on its own line, buttons underneath */
-      .fr-list .inv-row { flex-wrap: wrap; }
-      .fr-list .inv-row .inv-name { flex: 1 1 calc(100% - 44px); }
-      .fr-list .inv-row .fr-name + .inv-send { margin-left: 40px; }
-    }
+    /* Friends rows at every width: name and status on their own line, buttons underneath. */
+    .fr-list .inv-row { flex-wrap: wrap; }
+    .fr-list .inv-row .inv-name { flex: 1 1 calc(100% - 44px); }
+    .fr-btns { flex-basis: 100%; margin-left: 40px; display: flex; flex-wrap: wrap; gap: 6px; }
+    .fr-btns .inv-send { margin-left: 0; }
     .fr-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: auto; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
     .cr-friend-btn { background: none; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; margin-right: 10px; font-size: 12px; color: var(--text); cursor: pointer; }
     .cr-friend-btn:disabled { color: var(--text-muted); cursor: default; }
@@ -8620,7 +8619,8 @@
       // In a room, a profile opens in a new tab so you keep your seat.
       name.addEventListener('click', () => { const u = '/player/' + encodeURIComponent(p.id); if (currentRoomCode) window.open(u, '_blank', 'noopener'); else window.location.href = u; });
       if (meta) name.appendChild(mk('span', 'inv-meta', meta));
-      r.append(av, name, ...buttons);
+      const bw = mk('div', 'fr-btns'); bw.append(...buttons);
+      r.append(av, name, bw);
       return r;
     }
     function fbtn(label, primary, fn) { const b = mk('button', (primary ? 'bp-btn-primary' : 'bp-btn-secondary') + ' inv-send', label); b.type = 'button'; b.addEventListener('click', () => { b.disabled = true; fn(b); }); return b; }
@@ -8665,7 +8665,8 @@
         f.friends.sort((x, y) => (y.online - x.online));
         for (const p of f.friends) {
           const btns = [];
-          if (p.online && currentRoomCode && currentRoomMode !== 'sabotage') btns.push(fbtn('Invite', true, (b) => { b.textContent = '...'; inviteButtons.set(p.id, b); socket.emit('invite', { toUserId: p.id }); }));
+          const here = !!(p.room && p.room.code && p.room.code === currentRoomCode);
+          if (p.online && !here && currentRoomCode && currentRoomMode !== 'sabotage') btns.push(fbtn('Invite', true, (b) => { b.textContent = '...'; inviteButtons.set(p.id, b); socket.emit('invite', { toUserId: p.id }); }));
           const un = dmUnread.get(p.id) || 0;
           const chat = mk('button', 'bp-btn-secondary inv-send', un ? `Chat (${un})` : 'Chat'); chat.type = 'button';
           chat.addEventListener('click', () => { close(); openDm(p); });
@@ -8674,7 +8675,20 @@
           const rm = mk('button', 'bp-btn-secondary inv-send', 'Remove'); rm.type = 'button';
           rm.addEventListener('click', async () => { if (!armed) { armed = true; rm.textContent = 'Sure?'; return; } rm.disabled = true; await friendPost('remove', p.id); render(); });
           btns.push(rm);
-          list.appendChild(friendRow(p, p.online ? 'Online' : 'Offline', btns));
+          // Batch 67: jump into a friend's public room.
+          let where = p.online ? 'Online' : 'Offline';
+          if (p.room && p.room.code && p.room.code !== currentRoomCode) {
+            where = `${p.room.playing ? 'Playing' : 'In a'} ${p.room.mode === 'scramble' ? 'Scramble' : 'Classic'}${p.room.playing ? '' : ' room'} · ${p.room.players} ${p.room.players === 1 ? 'player' : 'players'}`;
+            let armedJoin = false;
+            const join = mk('button', 'bp-btn-primary inv-send', 'Join'); join.type = 'button';
+            join.addEventListener('click', () => {
+              if (currentRoomCode && (gameInProgress || currentRoomMode === 'sabotage') && !armedJoin) { armedJoin = true; join.textContent = 'Leave & join'; return; }
+              window.location.href = '/' + encodeURIComponent(p.room.code);
+            });
+            btns.unshift(join);
+          } else if (p.room && p.room.code) where = 'In your room';
+          else if (p.room && p.room.private) where = 'In a game';
+          list.appendChild(friendRow(p, where, btns));
         }
         if (f.outgoing.length) {
           head('Sent requests');
