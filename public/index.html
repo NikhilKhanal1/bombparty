@@ -960,6 +960,10 @@
     .hc-actions { display: flex; gap: 10px; margin-top: 20px; }
     /* Batch 49e: center the multiplayer actions + the config text under them. */
     #mp-actions { justify-content: center; }
+    /* Batch 59: Quick Play countdown. Fixed so it reads on the room, results and
+       stats screens alike; shown only while a Quick Play room is counting down. */
+    .qp-pill { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; padding: 8px 16px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-size: 14px; font-weight: 600; box-shadow: 0 4px 16px var(--shadow); pointer-events: none; }
+    .qp-pill[hidden] { display: none; }
     #mp-config-line { justify-content: center; }
     /* Batch 49f: center everything on the daily + sabotage cards except the card
        title row (which keeps its title-left / meta-right layout via stretch). */
@@ -3784,6 +3788,7 @@
   <div id="canopy-rays-front" aria-hidden="true"></div>
   <!-- Ambient sprite engine container (batch 39 populates configs). -->
   <div id="ambient-layer" aria-hidden="true"></div>
+  <div id="qp-pill" class="qp-pill" role="status" aria-live="polite" hidden></div>
 
   <!-- ── Splash: big logo on first load, fades into the app ── -->
   <div id="splash" aria-hidden="true">
@@ -3855,7 +3860,8 @@
           <div id="mp-rooms-scramble" class="mp-rooms-col"></div>
         </div>
         <div id="mp-actions" class="hc-actions">
-          <button id="create-btn" class="hc-btn pri">Create room</button>
+          <button id="quickplay-btn" class="hc-btn pri">Quick play</button>
+          <button id="create-btn" class="hc-btn ghost">Create room</button>
           <button id="join-room-btn" class="hc-btn ghost">Join with code</button>
         </div>
         <div id="mp-config-line" class="hc-config">
@@ -7974,6 +7980,15 @@
     socket.on('lobby_update', renderPublicRooms);
 
     // ── Lobby actions ──
+    // Batch 59: Quick Play. The server routes to the fullest open Quick Play room
+    // (or opens one); the room seats us automatically on room_joined.
+    document.getElementById('quickplay-btn').addEventListener('click', () => {
+      const name = nameInput.value.trim();
+      if (!name) { nameInput.focus(); return; }
+      cancelSabotageSearch();
+      localStorage.setItem('bp-name', name);
+      socket.emit('quick_play', { name, deviceId: deviceId(), mode: 'classic' });
+    });
     createBtn.addEventListener('click', () => {
       const name = nameInput.value.trim();
       if (!name) return;
@@ -8264,6 +8279,7 @@
       if (!skipEmit) socket.emit('leave_room'); // drop our seat server-side, keep the socket
       mySocketId = null;
       currentRoomCode = null;
+      if (typeof setQp === 'function') setQp(null); // batch 59
       autoJoinPending = false;
       gameInProgress = false;
       overtimeActive = false;
@@ -9852,7 +9868,8 @@
     });
 
     // ── Socket events ──
-    socket.on('room_joined', ({ code, socketId, mode }) => {
+    socket.on('room_joined', ({ code, socketId, mode, quickplay }) => {
+      if (quickplay) setTimeout(() => socket.emit('join_game'), 0); // batch 59: Quick Play seats you
       mySocketId = socketId;
       currentRoomCode = code;
       currentRoomMode = mode || 'classic';
@@ -9882,7 +9899,28 @@
       if (codeFromPath() !== code) history.pushState({ room: code }, '', '/' + code);
     });
 
-    socket.on('room_updated', ({ players, hostId, settings }) => {
+    // Batch 59: Quick Play countdown pill ("Starting in 7").
+    const qpPill = document.getElementById('qp-pill');
+    let qpEndsAt = null, qpTick = null;
+    function renderQp() {
+      const left = qpEndsAt ? Math.ceil((qpEndsAt - Date.now()) / 1000) : 0;
+      if (!qpEndsAt || left <= 0 || !currentRoomCode || gameInProgress) {
+        qpPill.hidden = true;
+        if (qpTick) { clearInterval(qpTick); qpTick = null; }
+        return;
+      }
+      qpPill.textContent = `Next game in ${left}`;
+      qpPill.hidden = false;
+    }
+    function setQp(endsAt) {
+      qpEndsAt = endsAt || null;
+      if (qpEndsAt && !qpTick) qpTick = setInterval(renderQp, 250);
+      renderQp();
+    }
+    socket.on('qp_countdown', ({ endsAt }) => setQp(endsAt));
+
+    socket.on('room_updated', ({ players, hostId, settings, qpEndsAt: roomQpEndsAt }) => {
+      if (roomQpEndsAt !== undefined) setQp(roomQpEndsAt); // batch 59: late joiners see the countdown
       const isHost  = mySocketId === hostId;
       amHost = isHost;
       const me      = players.find(p => p.id === mySocketId);
@@ -9978,6 +10016,9 @@
     });
 
     socket.on('game_start', () => {
+      // Batch 59: a Quick Play rematch can start while the results timer is pending.
+      if (statsTransitionTimer) { clearTimeout(statsTransitionTimer); statsTransitionTimer = null; }
+      setQp(null);
       // Sabotage: the game is starting, so remove the ready/match-found overlays
       // (removed from the DOM, not hidden) before the existing logic runs.
       removeSabotageReadyOverlay();
