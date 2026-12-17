@@ -1092,8 +1092,8 @@ app.get('/me/dm/thread', async (req, res) => {
   try {
     if (!(await storage.areFriends(uid, other))) return res.status(403).json({ error: 'not_friends' });
     const messages = await storage.dmThread(uid, other, before, 50);
-    await storage.dmMarkRead(uid, other);
-    dmReadNudge(uid, other);
+    // Only opening the thread marks it read; paging back through history never does.
+    if (before == null) { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); }
     res.json({ messages });
   } catch (err) { console.error('GET /me/dm/thread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
