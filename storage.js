@@ -137,6 +137,10 @@ const MIGRATIONS = [
   // (no custom name/bio/signature) and carry a last-edited time; every admin
   // action is logged; AFK-retired games are recorded so vault stats skip them.
   `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ`,
+  // Batch 72: feedback types (word_add, word_remove, feature, bug, other), the word, and who sent it.
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS kind TEXT`,
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS word TEXT`,
+  `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS user_id BIGINT`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false`,
   // Batch 68: the player chose to appear offline to friends and co-players.
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS appear_offline BOOLEAN NOT NULL DEFAULT false`,
@@ -639,7 +643,9 @@ function createPgBackend(url) {
     },
     async adminFeedback() {
       return (await pool.query(`
-        SELECT id, device_id, text, created_at FROM feedback WHERE handled_at IS NULL ORDER BY created_at DESC LIMIT 200`)).rows;
+        SELECT f.id, f.device_id, f.text, f.kind, f.word, f.user_id, f.created_at, a.display_name AS from_name
+        FROM feedback f LEFT JOIN accounts a ON a.id = f.user_id
+        WHERE f.handled_at IS NULL ORDER BY f.created_at DESC LIMIT 200`)).rows;
     },
     async adminLog() {
       return (await pool.query(`
@@ -678,10 +684,10 @@ function createPgBackend(url) {
       const r = await pool.query(`UPDATE accounts SET signature_word = NULL WHERE signature_word = ANY($1)`, [words]);
       return r.rowCount;
     },
-    async saveFeedback({ deviceId, text }) {
+    async saveFeedback({ deviceId, text, kind, word, userId }) {
       await pool.query(
-        `INSERT INTO feedback (device_id, text) VALUES ($1, $2)`,
-        [deviceId || null, text]
+        `INSERT INTO feedback (device_id, text, kind, word, user_id) VALUES ($1, $2, $3, $4, $5)`,
+        [deviceId || null, text, kind || null, word || null, userId ?? null]
       );
     },
     // ── Career (batch 42) ──

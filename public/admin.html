@@ -250,9 +250,15 @@
       } else if (tab === 'feedback') {
         const d = await api('/admin/api/feedback');
         main.innerHTML = '';
-        main.appendChild(table(['Message', 'When', ''], d.feedback, r => {
+        const KIND = { word_add: 'Add a word', word_remove: 'Remove a word', feature: 'Feature idea', bug: 'Bug', other: 'Other' };
+        const tally = {}; for (const r of d.feedback) { const k = KIND[r.kind] || 'Other'; tally[k] = (tally[k] || 0) + 1; }
+        const sum = el('p', 'muted'); sum.textContent = Object.keys(tally).length ? Object.entries(tally).map(([k, n]) => k + ': ' + n).join('   ') : '';
+        main.appendChild(sum);
+        main.appendChild(table(['Type', 'Message', 'From', 'When', ''], d.feedback, r => {
           const tr = el('tr');
-          tr.appendChild(td(r.text, 'wrap'));
+          tr.appendChild(td(KIND[r.kind] || 'Other', 'muted'));
+          tr.appendChild(td((r.word ? r.word.toUpperCase() + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
+          tr.appendChild(td(r.from_name || 'Guest', 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions'); a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
           tr.appendChild(td(a));
