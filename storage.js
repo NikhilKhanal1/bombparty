@@ -478,7 +478,7 @@ function createPgBackend(url) {
       return r.rowCount === 1;
     },
     async adminSetLocked(userId, locked) {
-      const r = await pool.query(`UPDATE accounts SET locked = $2 WHERE id = $1`, [userId, !!locked]);
+      const r = await pool.query(`UPDATE accounts SET locked = $2 WHERE id = $1 AND locked IS DISTINCT FROM $2`, [userId, !!locked]);
       return r.rowCount === 1;
     },
     async adminLogAction({ adminId, action, targetUserId, detail }) {

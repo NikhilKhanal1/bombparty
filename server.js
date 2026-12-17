@@ -816,9 +816,6 @@ app.patch('/me', async (req, res) => {
     if (('displayName' in body || 'bio' in body || 'signatureWord' in body) && await storage.isLocked(uid)) {
       return res.status(403).json({ error: 'locked' });
     }
-    if ('displayName' in body || 'bio' in body || 'signatureWord' in body) {
-      storage.touchProfile(uid).catch(err => console.error('touchProfile failed:', err.message));
-    }
     if ('displayName' in body) {
       const name = String(body.displayName || '').trim();
       if (name.length < 1 || name.length > 24) return res.status(400).json({ error: 'invalid name' });
@@ -858,6 +855,10 @@ app.patch('/me', async (req, res) => {
       } else {
         await storage.setSignatureWord(uid, null);
       }
+    }
+    // Batch 58: only a successful text edit moves the account up the admin Profiles list.
+    if ('displayName' in body || 'bio' in body || 'signatureWord' in body) {
+      storage.touchProfile(uid).catch(err => console.error('touchProfile failed:', err.message));
     }
     const acct = await storage.getAccount(uid);
     if (!acct) return res.status(404).json({ error: 'not found' });
@@ -938,7 +939,8 @@ app.post('/feedback', (req, res) => {
 // One page for running the game: totals and activity, open reports, recent
 // profile edits, feedback, and an action log. Access is a server-side check on
 // the signed-in account id (ADMIN_USER_IDS, default "1"), never a hidden link.
-const ADMIN_USER_IDS = new Set(String(process.env.ADMIN_USER_IDS || '1').split(',').map(s => Number(s.trim())).filter(Number.isInteger));
+// Unset means the default (account 1); set to an empty string to turn admin off.
+const ADMIN_USER_IDS = new Set(String(process.env.ADMIN_USER_IDS ?? '1').split(',').map(s => Number(s.trim())).filter(n => Number.isInteger(n) && n > 0));
 function requireAdmin(req, res) {
   const uid = requireUser(req, res);
   if (uid == null) return null;
