@@ -403,17 +403,34 @@
       } else if (tab === 'reports') {
         const d = await api('/admin/api/reports'); if (stale()) return;
         main.innerHTML = '';
-        main.appendChild(table(['Reported', 'Reason', 'Current name and bio', 'When', 'Actions'], d.reports, r => {
+        // Batch 85: one row per reported player, with how many open reports and every reason given.
+        const groups = [];
+        const byTarget = new Map();
+        for (const r of d.reports) {
+          let g = byTarget.get(r.target_user_id);
+          if (!g) { g = { first: r, rows: [] }; byTarget.set(r.target_user_id, g); groups.push(g); }
+          g.rows.push(r);
+        }
+        main.appendChild(table(['Reported', 'Reports', 'Current name and bio', 'Latest', 'Actions'], groups, g => {
+          const r = g.first; // newest first from the server
           const tr = el('tr');
           tr.appendChild(td(profileCell(r.display_name, r.target_user_id, r.locked)));
-          const reason = el('div'); reason.appendChild(el('div', '', r.reason)); if (r.note) reason.appendChild(el('div', 'muted wrap', r.note));
-          if (r.open_for_target > 1) reason.appendChild(el('span', 'tag', r.open_for_target + ' open reports'));
+          const reason = el('div');
+          reason.appendChild(el('span', 'tag', g.rows.length === 1 ? '1 report' : g.rows.length + ' reports'));
+          g.rows.forEach(x => {
+            reason.appendChild(el('div', '', x.reason + ' (' + fmtDate(x.created_at) + ')'));
+            if (x.note) reason.appendChild(el('div', 'muted wrap', x.note));
+          });
           tr.appendChild(td(reason));
           const cur = el('div'); cur.appendChild(el('div', '', r.display_name || '')); if (r.bio) cur.appendChild(el('div', 'muted wrap', r.bio));
           tr.appendChild(td(cur));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = profileActions(r.target_user_id, r.locked);
-          a.appendChild(btn('Dismiss', () => act({ action: 'handle_report', id: r.id })));
+          a.appendChild(btn(g.rows.length === 1 ? 'Dismiss' : 'Dismiss all ' + g.rows.length, async () => {
+            let last = null;
+            for (const x of g.rows) last = await act({ action: 'handle_report', id: x.id });
+            return last;
+          }));
           tr.appendChild(td(a));
           return tr;
         }));

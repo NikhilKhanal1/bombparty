@@ -657,12 +657,14 @@ test('database: friends, an accepted invite, a word and a win all unlock live', 
   assert.deepEqual(rows.sort(), pub.achievements.earned.map(x => x.id).sort());
   Aa.emit('leave_room');
 
-  // One person in two tabs is not a contest: the game counts, the win does not.
-  const A2 = client(ana), A3 = client(ana);
+  // One person in two seats is not a contest: the game counts, the win does not.
+  // Batch 85 refuses a second seat to the same account, so the second seat here
+  // is a signed-out tab on the same device, which can still sit.
+  const A2 = client(ana), A3 = client(null);
   await Promise.all([A2, A3].map(connected));
   A2.emit('create_room', { name: 'Ana', isPublic: false, mode: 'classic', deviceId: 'ach-a-' + RUN });
   const solo = await once(A2, 'room_joined');
-  A3.emit('join_room', { code: solo.code, name: 'Ana2', deviceId: 'ach-a2-' + RUN });
+  A3.emit('join_room', { code: solo.code, name: 'Ana2', deviceId: 'ach-a-' + RUN });
   await once(A3, 'room_joined');
   A2.emit('join_game'); A3.emit('join_game');
   await once(A2, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
@@ -705,7 +707,10 @@ test('database: a signed-in Daily counts once per date; a guest earns nothing', 
   assert.equal((await db.query(`SELECT COUNT(*)::int n FROM achievements_earned`)).rows[0].n, before, 'guests do not earn');
   await play(ana, 'ach-a-' + RUN);
   await unlocked(Aa, ['first_daily']);
-  await play(ana, 'ach-a-' + RUN);
+  // Batch 85: a second run the same day is refused with the finished result, so nothing can count twice.
+  const replay = (await call(ana, '/daily/start', { name: 'Ana', deviceId: 'ach-a-' + RUN })).body;
+  assert.equal(replay.finished, true);
+  assert.ok(!replay.prompt);
   await sleep(300);
   const v = await mine(ana);
   assert.deepEqual(item(v, 'dailies_10').progress, { have: 1, need: 10 }, 'the replay did not count');

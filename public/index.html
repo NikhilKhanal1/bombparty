@@ -1766,7 +1766,7 @@
       outline: 1px solid color-mix(in srgb, var(--pink) 18%, transparent);
       outline-offset: 3px;
     }
-    #chat-log p { margin: 4px 0; }
+    #chat-log p { margin: 4px 0; overflow-wrap: anywhere; } /* batch 85: a long unbroken message wraps instead of widening the log */
     #chat-row { display: flex; gap: 8px; }
     #chat-input { flex: 1; margin-bottom: 0; }
 
@@ -3768,6 +3768,10 @@
     /* ── Mobile: stack the sidebar below the game area ── */
     @media (max-width: 640px) {
       #app { padding: 20px 16px; }
+      /* Batch 85: the results header and the winner card start below the corner logo. */
+      #stats-screen { padding-top: 34px; }
+      #winner-screen { margin-top: 34px; }
+      .po-table-wrap { max-width: 100%; -webkit-overflow-scrolling: touch; }
       /* On phones the chat drops into page flow, so reserve nothing and let the
          room column use the full width. */
       body.chat-open { padding-right: 0; }
@@ -6596,6 +6600,7 @@
     // next to whichever button opened them, closed on outside click. ──
     function togglePopover(pop, btn) {
       const wasHidden = pop.hidden;
+      if (BP.closeAccountMenu) BP.closeAccountMenu(); // batch 85: one menu at a time
       audioPopover.hidden = true;
       schemePopover.hidden = true;
       if (!wasHidden) return;
@@ -6658,7 +6663,10 @@
     // A usable display name: the saved one, or a generated guest handle.
     function resolveName() {
       const saved = (localStorage.getItem('bp-name') || '').trim();
-      return saved || ('Guest' + Math.floor(1000 + Math.random() * 9000));
+      // Batch 85: signed in with no saved name: the account's display name.
+      const u = (window.BP && BP.getUser) ? BP.getUser() : null;
+      const acct = (u && typeof u.displayName === 'string') ? u.displayName.trim().slice(0, 20).trim() : '';
+      return saved || acct || ('Guest' + Math.floor(1000 + Math.random() * 9000));
     }
     function roomUrl(code) {
       return window.location.origin + '/' + code;
@@ -6767,8 +6775,10 @@
         if (openMenuEl) { openMenuEl.remove(); openMenuEl = null; }
         if (openMenuCleanup) { openMenuCleanup(); openMenuCleanup = null; }
       }
+      BP.closeAccountMenu = closeMenu; // batch 85
       function openMenu(menu, anchor) {
         closeMenu();
+        for (const id of ['audio-popover', 'scheme-popover']) { const p = document.getElementById(id); if (p) p.hidden = true; } // batch 85: one menu at a time
         slot.appendChild(menu);
         openMenuEl = menu;
         const onDocClick = (e) => {
@@ -7040,6 +7050,12 @@
           currentUser = (await r.json()).user;
         } catch (e) { currentUser = null; }
         renderHeader();
+        // Batch 85: signed in and no name saved on this device: start the name box with the account's name.
+        try {
+          const box = document.getElementById('name-input');
+          const acctName = (currentUser && typeof currentUser.displayName === 'string') ? currentUser.displayName.trim().slice(0, 20).trim() : '';
+          if (box && acctName && !box.value.trim() && !(localStorage.getItem('bp-name') || '').trim()) box.value = acctName;
+        } catch (e) { /* storage blocked: the box stays empty */ }
         if (currentUser) {
           await refreshPreview();
           if (justSignedIn && claimCounts && claimCounts.words > 0 &&
@@ -7167,10 +7183,10 @@
         return false;
       }
       // Batch 57: a small transient notice, bottom center. Text only, never HTML.
-      function bpNotice(text) {
+      function bpNotice(text, ms) { // batch 85: optional time on screen
         const n = el('div', 'bp-notice', text);
         document.body.appendChild(n);
-        setTimeout(() => n.remove(), 2600);
+        setTimeout(() => n.remove(), ms > 0 ? ms : 2600);
       }
       // Batch 57: report another player's public profile.
       function openReport(targetId) {
@@ -7266,6 +7282,11 @@
         const ranks = avail ? data.ranks : null;
         const displayName = avail ? data.displayName : null;
         const empty = ov.words === 0;
+        // Batch 85: a profile link to an account that does not exist.
+        if (isPublic && data && (data.error === 'not found' || data.error === 'bad id')) {
+          inner.appendChild(el('div', 'cr-empty', 'Player not found'));
+          return;
+        }
 
         inner.appendChild(buildHeader(avail, isPublic, displayName));
         inner.appendChild(buildTabs());
@@ -8248,7 +8269,7 @@
     // One click joins a public room: use the typed name or a generated guest one.
     function joinPublicRoom(code) {
       const name = nameInput.value.trim() || resolveName();
-      localStorage.setItem('bp-name', name);
+      if (nameInput.value.trim()) localStorage.setItem('bp-name', nameInput.value.trim());
       joinError.textContent = '';
       socket.emit('join_room', { code, name, deviceId: deviceId() });
     }
@@ -8318,17 +8339,17 @@
     // Batch 59: Quick Play. The server routes to the fullest open Quick Play room
     // (or opens one); the room seats us automatically on room_joined.
     document.getElementById('quickplay-btn').addEventListener('click', () => {
-      const name = nameInput.value.trim();
-      if (!name) { nameInput.focus(); return; }
+      const typed = nameInput.value.trim();
+      const name = typed || resolveName(); // batch 85: no name typed plays as a guest, like the other buttons
       cancelSabotageSearch();
-      localStorage.setItem('bp-name', name);
+      if (typed) localStorage.setItem('bp-name', typed); // a generated guest name is not remembered
       socket.emit('quick_play', { name, deviceId: deviceId(), mode: 'classic' });
     });
     createBtn.addEventListener('click', () => {
-      const name = nameInput.value.trim();
-      if (!name) return;
+      const typed = nameInput.value.trim();
+      const name = typed || resolveName(); // batch 85
       cancelSabotageSearch(); // entering a room cancels any active search
-      localStorage.setItem('bp-name', name);
+      if (typed) localStorage.setItem('bp-name', typed);
       socket.emit('create_room', { name, isPublic: !privateCheckbox.checked, deviceId: deviceId(), mode: selectedMode });
     });
 
@@ -8369,7 +8390,7 @@
     sabotageCasualBtn.addEventListener('click', () => {
       const name = nameInput.value.trim() || resolveName();
       if (!name) return;
-      localStorage.setItem('bp-name', name);
+      if (nameInput.value.trim()) localStorage.setItem('bp-name', nameInput.value.trim());
       socket.emit('sabotage_queue_join', { name, deviceId: deviceId() });
       setSabotageSearching(true);
     });
@@ -8557,7 +8578,7 @@
       const name = nameInput.value.trim() || resolveName();
       const code = joinCodeInput.value.trim().toUpperCase();
       if (!code) return;
-      localStorage.setItem('bp-name', name);
+      if (nameInput.value.trim()) localStorage.setItem('bp-name', nameInput.value.trim());
       joinScreenError.textContent = '';
       socket.emit('join_room', { code, name, deviceId: deviceId() });
     }
@@ -8579,6 +8600,14 @@
     (function routeOnLoad() {
       if (window.location.pathname === '/daily') { enterDaily(); return; }
       const code = codeFromPath();
+      // Batch 85: an address that is no page of ours lands on the home screen with a notice.
+      if (!code) {
+        const lp = window.location.pathname.toLowerCase();
+        if (lp !== '/' && lp !== '/index.html' && lp !== '/daily' && lp !== '/career' && !/^\/player\/\d+/.test(lp)) {
+          history.replaceState({}, '', '/');
+          setTimeout(() => noticeAfterSplash('Page not found.', 6000), 0);
+        }
+      }
       if (!code) return;
       joinCodeInput.value = code; // prefill so a failed auto-join is easy to retry
       autoJoinPending = true;
@@ -8924,8 +8953,8 @@
       if (!t) return;
       if (tutHolding) { e.preventDefault(); e.stopImmediatePropagation(); return; }
       if (tutOpen || tutState() !== 'pending') return;
-      // With no name typed these two only ask for a name: let them.
-      if ((t.id === 'quickplay-btn' || t.id === 'create-btn') && !nameInput.value.trim()) return;
+      // Batch 85: Quick play and Create room now start a game with no name typed
+      // (as a guest), so they are offered the tutorial like every other button.
       e.preventDefault(); e.stopImmediatePropagation();
       const proceed = () => { tutBypass = true; try { t.click(); } finally { tutBypass = false; } };
       tutHolding = true; // hold further presses while the history check lands
@@ -9741,6 +9770,7 @@
           sessionId: dailySessionId, timeout: true, promptIndex: dailyPromptIndex,
         });
         if (resp && resp.gameOver) finishDaily(resp); // saves state + posts score
+        else if (resp && resp.error) clearDailyPartial(); // batch 85: the run is gone, do not try to resume it
       } catch (e) { /* connection lost: nothing to save, the day stays open */ }
       history.pushState({}, '', '/');
       exitDailyToLanding();
@@ -9880,6 +9910,9 @@
         showDailyResults(st, true); // already played today: straight to results
       } else {
         showDailyStartScreen();
+        // Batch 85: an unfinished run of today's (a refresh mid-run) carries on.
+        const part = loadDailyState();
+        if (part && part.date === clientUtcIso() && part.sessionId && !part.finished) startDailyRun(true);
       }
       requestAnimationFrame(() => {
         dailyScreen.style.display = 'block';
@@ -10024,10 +10057,10 @@
 
     // The daily bomb counts down the 15s timer just like multiplayer: the fuse
     // burns, the body reddens, it shakes in the last 3s, and detonates at zero.
-    function startDailyTimer() {
+    function startDailyTimer(elapsedMs) {
       stopDailyTimer();
       dailyTimeoutQueued = false; // fresh prompt → fresh timer
-      dailyTimerStart = performance.now();
+      dailyTimerStart = performance.now() - (elapsedMs > 0 ? elapsedMs : 0); // batch 85: a resumed run keeps its burnt fuse
       const totalSec = dailyTimerMs / 1000;
       dailyBomb.dataset.urgency = '';
       dailyBomb.classList.remove('danger', 'boom');
@@ -10075,13 +10108,49 @@
       setFuseDanger(false); // never leave the pulse on when the timer stops
     }
 
-    async function startDailyRun() {
+    // Batch 85: the run no longer exists on the server (restart, or the UTC day
+    // rolled over). End it here, say why, and leave the day open to play.
+    function clearDailyPartial() {
+      const prev = loadDailyState() || {};
+      if (prev.finished || prev.completed) return;
+      saveDailyState({ streak: prev.streak || 0, lastCompletedDate: prev.lastCompletedDate || null });
+    }
+    function dailyRunLost(newDay) {
+      stopDailyTimer();
+      dailyFinished = true;
+      dailyTimeoutQueued = false;
+      clearDailyPartial();
+      showDailyStartScreen();
+      dailyDateEl.textContent = prettyDate(clientUtcIso());
+      dailyStartError.textContent = newDay
+        ? 'A new day started, so that run ended. You can play the new Daily.'
+        : 'This run was lost when the server restarted. You can start again.';
+      updateDailyButton();
+    }
+    function dailyLostError(resp) {
+      if (!resp || (resp.error !== 'session_not_found' && resp.error !== 'stale_day')) return false;
+      const st = loadDailyState() || {};
+      dailyRunLost(resp.error === 'stale_day' || (!!st.date && st.date !== clientUtcIso()));
+      return true;
+    }
+
+    // resumeOnly (batch 85): a page load that finds an unfinished run asks the
+    // server to carry on with it, and never starts a new one by itself.
+    async function startDailyRun(resumeOnly) {
+      resumeOnly = resumeOnly === true;
       const name = dailyNameInput.value.trim();
-      localStorage.setItem('bp-daily-name', name);
+      if (!resumeOnly) localStorage.setItem('bp-daily-name', name);
       dailyPlayBtn.disabled = true;
       dailyStartError.textContent = '';
       try {
-        const resp = await postDaily('/daily/start', { name, deviceId: deviceId() });
+        const resp = await postDaily('/daily/start', { name, deviceId: deviceId(), resumeOnly });
+        if (resp && resp.none) { clearDailyPartial(); return; } // nothing to resume: stay on the start screen
+        if (resp && resp.finished && resp.result) { // today's run is already done (this or another tab or device)
+          dailySessionId = resp.sessionId;
+          finishDaily(resp.result);
+          return;
+        }
+        if (!resp || !resp.sessionId) throw new Error('bad start');
         dailySessionId = resp.sessionId;
         // Remember the live run's id so the self-rank lookup and the self-row
         // highlight survive a mid-run reload (finishDaily saves it again).
@@ -10101,11 +10170,15 @@
         dailyMaxWordScore = 0; // fresh grail bar each run
         lastDailyWord = '';
         resetDailyAlphabet();
-        updateDailyHud(0, 0, dailyPromptIndex);
+        updateDailyHud(resp.score || 0, resp.streak || 0, dailyPromptIndex);
         dailyFeedback.textContent = '';
         dailyLastWord.innerHTML = '';
         dailyLastWord.className = 'flair-word';
         soloLog.innerHTML = ''; // fresh word log for this run
+        if (resp.resumed) { // batch 85: carry on where the run stood
+          (resp.words || []).forEach(w => { addDailyLogRow(w.word, w.tier, w.points, w.prompt); dailyMaxWordScore = Math.max(dailyMaxWordScore, w.points || 0); });
+          (resp.alphabet || []).forEach(ch => { if (dailyAlphaTiles[ch]) dailyAlphaTiles[ch].classList.add('lit'); });
+        }
         dailyStart.style.display = 'none';
         dailyResults.style.display = 'none';
         dailyGame.style.display = 'flex';
@@ -10115,9 +10188,9 @@
         renderDailyPrompt(dailyCurrentPrompt);
         dailyInput.value = '';
         dailyInput.focus();
-        startDailyTimer();
+        startDailyTimer(resp.resumed ? resp.elapsedMs : 0);
       } catch (e) {
-        dailyStartError.textContent = 'Could not start the daily. Check your connection and try again.';
+        if (!resumeOnly) dailyStartError.textContent = 'Could not start the daily. Check your connection and try again.';
       } finally {
         dailyPlayBtn.disabled = false;
       }
@@ -10156,6 +10229,7 @@
     }
 
     function handleDailyResponse(resp) {
+      if (dailyLostError(resp)) return; // batch 85
       if (!resp || resp.error) { dailyFeedback.textContent = 'Something went wrong.'; return; }
       if (resp.ignored) return;                 // raced/duplicate submit, server kept its state
       if (resp.gameOver) { finishDaily(resp); return; }
@@ -10490,7 +10564,7 @@
     }
 
     async function fetchDailyLeaderboard(state) {
-      dailyLeaderboardEl.innerHTML = '<div class="dlb-empty">Loading…</div>';
+      dailyLeaderboardEl.innerHTML = '<div class="dlb-empty">Loading...</div>';
       // Self-rank by the run's sessionId (persisted in the cached daily state,
       // so it survives reloads).
       const myId = (state && state.sessionId) || dailySessionId || '';
@@ -10550,7 +10624,7 @@
           row.setAttribute('aria-expanded', String(open));
           if (!open || expand.dataset.state === 'loaded' || expand.dataset.state === 'loading') return;
           expand.dataset.state = 'loading';
-          expand.innerHTML = '<div class="dlb-expand-note">Loading run…</div>';
+          expand.innerHTML = '<div class="dlb-expand-note">Loading run...</div>';
           fetchDailyRun(e.id).then(run => {
             expand.innerHTML = '';
             const words = run.words || [];
@@ -10582,7 +10656,7 @@
     dailyResultsLink.addEventListener('click', () => { history.pushState({}, '', '/daily'); enterDaily(); });
     dailyBackBtn.addEventListener('click', () => { history.pushState({}, '', '/'); exitDailyToLanding(); });
     dailyHomeBtn.addEventListener('click', () => { history.pushState({}, '', '/'); exitDailyToLanding(); });
-    dailyPlayBtn.addEventListener('click', startDailyRun);
+    dailyPlayBtn.addEventListener('click', () => startDailyRun(false));
     // Enter commits an in-progress name edit; otherwise it starts the run.
     dailyNameInput.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
@@ -10897,7 +10971,17 @@
       prRevealTimer = setTimeout(() => { prFeedback.innerHTML = ''; }, 5000);
     }
 
+    // Batch 85: the practice session is gone on the server (a restart). End the
+    // run here and say why, instead of sitting on an error forever.
+    function practiceRunLost() {
+      stopPrTimer();
+      prFinished = true;
+      prTimeoutQueued = false;
+      showPracticePregame();
+      prError.textContent = 'This run was lost when the server restarted. You can start again.';
+    }
     function handlePrResponse(resp) {
+      if (resp && resp.error === 'session_not_found') { practiceRunLost(); return; }
       if (!resp || resp.error) { prFeedback.textContent = 'Something went wrong.'; return; }
       if (resp.finished) { showPracticeResults(resp); return; }
       if (resp.timeout) {
@@ -10989,6 +11073,7 @@
       prFinished = true;
       try {
         const summary = await postPractice('/practice/finish', { sessionId: prSessionId });
+        if (summary && summary.error) { practiceRunLost(); return; } // batch 85
         showPracticeResults(summary);
       } catch (e) {
         exitPracticeToLanding();
@@ -11234,10 +11319,12 @@
     // local player's own inGame flag from the latest room_updated. A spectator
     // (not in the game) sees only Join Game; a joined player sees Leave Game,
     // plus Start Game if they are the host and 2+ players have joined.
+    let roomQuickplay = false, roomGamesPlayed = 0; // batch 85: from room_updated
+    socket.on('seat_refused', (message) => { if (BP.notice) BP.notice(String(message || ''), 5000); }); // batch 85
     function applyLobbyButtons() {
       joinGameBtn.style.display  = myInGame ? 'none' : 'inline-block';
       leaveGameBtn.style.display = myInGame ? 'inline-block' : 'none';
-      startGameBtn.style.display = amHost ? 'inline-block' : 'none';
+      startGameBtn.style.display = (amHost && !roomQuickplay) ? 'inline-block' : 'none'; // batch 85: Quick Play starts itself
       startGameBtn.disabled = lastGamePlayerCount < 2;
       // Helper line for spectators: explain what Join Game does, and make clear
       // that a join during a live game queues them for the NEXT game.
@@ -11277,9 +11364,10 @@
       // area is hidden (the pre-game body is already hidden on join; this also
       // covers a postgame rematch screen where it could be shown).
       const zoneEls = ['mode-zone-head', 'mode-settings-divider', 'settings-zone-head', 'settings-panel'];
-      zoneEls.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = sabotage ? 'none' : ''; });
+      const fixed = sabotage || roomQuickplay; // batch 85: Quick Play rooms have a fixed setup too
+      zoneEls.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = fixed ? 'none' : ''; });
       if (createModePicker) {
-        createModePicker.hidden = sabotage;
+        createModePicker.hidden = fixed;
         createModePicker.classList.toggle('readonly', !amHost);
         createModePicker.querySelectorAll('.mode-tile').forEach(t =>
           t.classList.toggle('active', t.dataset.mode === selectedMode));
@@ -11406,6 +11494,7 @@
       currentRoomMode = mode || 'classic';
       if (BP.syncInviteBtn) BP.syncInviteBtn(); // batch 63
       autoJoinPending = false;
+      rejoinPending = false;
       setSabotageSearching(false); // matched: leave the searching state
       unsubscribeLobby(); // no public feed while inside a room
       lobbyScreen.style.display = 'none';
@@ -11441,7 +11530,7 @@
         if (qpTick) { clearInterval(qpTick); qpTick = null; }
         return;
       }
-      qpPill.textContent = `Next game in ${left}`;
+      qpPill.textContent = roomGamesPlayed > 0 ? `Next game in ${left}` : `Game starts in ${left}`; // batch 85
       qpPill.hidden = false;
     }
     function setQp(endsAt) {
@@ -11451,7 +11540,8 @@
     }
     socket.on('qp_countdown', ({ endsAt }) => setQp(endsAt));
 
-    socket.on('room_updated', ({ players, hostId, settings, qpEndsAt: roomQpEndsAt }) => {
+    socket.on('room_updated', ({ players, hostId, settings, qpEndsAt: roomQpEndsAt, quickplay, gamesPlayed }) => {
+      roomQuickplay = !!quickplay; roomGamesPlayed = gamesPlayed || 0; // batch 85
       if (roomQpEndsAt !== undefined) setQp(roomQpEndsAt); // batch 59: late joiners see the countdown
       const isHost  = mySocketId === hostId;
       amHost = isHost;
@@ -11626,10 +11716,12 @@
     // (not the first connect) while we hold a room code, re-emit join_room so the
     // server rebinds our held seat; the URL already carries the code too.
     let sawFirstConnect = false;
+    let rejoinPending = false;
     socket.on('connect', () => {
       if (!sawFirstConnect) { sawFirstConnect = true; return; }
       hideReconnectBanner();
       if (currentRoomCode) {
+        rejoinPending = true; // batch 85: a refused re-join means the room is gone
         socket.emit('join_room', { code: currentRoomCode, name: resolveName(), deviceId: deviceId() });
       }
     });
@@ -11752,6 +11844,21 @@
           disabledLetters: data.disabledLetters || [],
         });
         setAlphabet(data.myAlphabet || []); // relight my tiles (classic; sabotage skips)
+      }
+      // Batch 85: rebuild "Words this game" from the server's record, so a
+      // refresh mid-game does not lose it. Oldest first (rows prepend).
+      if (Array.isArray(data.words)) {
+        wordsLog.innerHTML = '';
+        wordVoteRows = {};
+        hasVotedThisGame = !!data.voted;
+        data.words.forEach(e => {
+          if (e && Array.isArray(e.subs)) scRevealSidebar(e.round, e.subs, e.loserId, e.prompt);
+          else if (e && e.word) addWordRow(e.word, e.tier, e.score, !!e.own, e.prompt);
+        });
+        Object.keys(data.votes || {}).forEach(w => {
+          const btn = wordVoteRows[w];
+          if (btn) btn.querySelector('.wl-vote-count').textContent = data.votes[w];
+        });
       }
       // Reconnecting tags for any peer still disconnected.
       (data.players || []).forEach(() => {}); // roster carries no connection flag; tags arrive via player_connection
@@ -13595,6 +13702,7 @@
       // ── This Game: winner first, then by lives, then by valid words ──
       const players = d.players.slice().sort((a, b) => {
         if (d.winner) { if (a.id === d.winner.id) return -1; if (b.id === d.winner.id) return 1; }
+        if (!!a.left !== !!b.left) return a.left ? 1 : -1; // batch 85: players who left go last
         if (b.livesRemaining !== a.livesRemaining) return b.livesRemaining - a.livesRemaining;
         return b.totalValid - a.totalValid;
       });
@@ -13637,7 +13745,7 @@
           stat('Fastest', [fmtMs(p.fastestMs)]);
           stat('Average', [fmtMs(p.avgMs)]);
           stat('Best streak', [String(p.longestStreak)]);
-          stat('Lives left', [String(p.livesRemaining)]);
+          stat('Lives left', [p.left ? 'Left' : String(p.livesRemaining)]); // batch 85
           poPlayers.appendChild(card);
         });
       } else {
@@ -13655,7 +13763,7 @@
           const cells = [
             p.name, String(p.totalValid),
             p.bestWord ? `${p.bestWord.word.toUpperCase()} (${p.bestWord.score})` : '-',
-            fmtMs(p.fastestMs), fmtMs(p.avgMs), String(p.longestStreak), String(p.livesRemaining),
+            fmtMs(p.fastestMs), fmtMs(p.avgMs), String(p.longestStreak), p.left ? 'Left' : String(p.livesRemaining), // batch 85
           ];
           cells.forEach((val, i) => {
             const td = document.createElement('td');
@@ -13727,18 +13835,33 @@
 
     backToLobbyBtn.addEventListener('click', dismissStatsToLobby);
 
+    // Batch 85: a notice that waits for the opening splash to clear, so it is not hidden behind it.
+    function noticeAfterSplash(text, ms) {
+      const sp = document.getElementById('splash');
+      if (sp && !sp.classList.contains('done')) { setTimeout(() => noticeAfterSplash(text, ms), 200); return; }
+      if (BP.notice) BP.notice(text, ms);
+    }
     socket.on('join_error', (message) => {
-      // A failed auto-join from a shared link: show the error on the landing
-      // page, then clean the URL back to "/" after 3 seconds.
+      // Batch 85: the re-join after a reconnect was refused while we sit on a room
+      // screen. The room is gone (usually a server restart): back to the landing.
+      if (rejoinPending) {
+        rejoinPending = false;
+        if (currentRoomCode && roomScreen.style.display === 'block') {
+          const gone = /not found/i.test(String(message || ''));
+          if (codeFromPath()) history.replaceState({}, '', '/');
+          leaveRoomToLobby(true);
+          noticeAfterSplash(gone ? 'That room closed. The server restarted.' : String(message || 'Could not rejoin the room.'), 6000);
+          return;
+        }
+      }
+      // A failed auto-join from a shared link: back to the landing page with the
+      // server's own reason, and clean the URL back to "/".
       if (autoJoinPending) {
         autoJoinPending = false;
         lobbyScreen.style.display = 'block';
         roomScreen.style.display = 'none';
-        joinError.textContent = 'Room not found. Returning to the lobby...';
-        setTimeout(() => {
-          if (codeFromPath()) history.replaceState({}, '', '/');
-          joinError.textContent = '';
-        }, 3000);
+        if (codeFromPath()) history.replaceState({}, '', '/');
+        noticeAfterSplash(String(message || 'Room not found.'), 6000);
         return;
       }
       // Manual joins report inline on whichever screen asked: the Join Room

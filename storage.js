@@ -368,6 +368,34 @@ function createPgBackend(url) {
       );
       return res.rows.map(runFromRow);
     },
+    // Batch 85: the day's runs with an identity key and save order, so the
+    // leaderboard can show one row per identity (their first finished run).
+    // The key and the order are for the server only.
+    async getDailyBoardRuns(dateInt) {
+      const res = await pool.query(
+        `SELECT r.id AS rid, r.session_id, r.name, r.score, r.round_reached, r.words, r.user_id,
+                COALESCE('u:' || r.user_id::text, 'd:' || r.device_id, 's:' || r.session_id) AS ik,
+                a.avatar_url, a.avatar_animal
+         FROM daily_runs r LEFT JOIN accounts a ON r.user_id = a.id
+         WHERE r.date_int = $1
+         ORDER BY r.score DESC, r.round_reached DESC, r.id ASC`,
+        [dateInt]
+      );
+      return res.rows.map(row => ({ ...runFromRow(row), ik: row.ik, seq: Number(row.rid) }));
+    },
+    // Batch 85: this identity's first finished run of the day, or null. A
+    // signed-in player is matched by account, a guest by device id.
+    async getDailyRunFor(dateInt, who) {
+      if (!who || (who.userId == null && !who.deviceId)) return null;
+      const res = who.userId != null
+        ? await pool.query(
+          `SELECT session_id, name, score, round_reached, words FROM daily_runs
+           WHERE date_int = $1 AND user_id = $2 ORDER BY id ASC LIMIT 1`, [dateInt, who.userId])
+        : await pool.query(
+          `SELECT session_id, name, score, round_reached, words FROM daily_runs
+           WHERE date_int = $1 AND device_id = $2 ORDER BY id ASC LIMIT 1`, [dateInt, who.deviceId]);
+      return res.rows.length ? runFromRow(res.rows[0]) : null;
+    },
     async getDailyRun(sessionId) {
       const res = await pool.query(
         `SELECT session_id, name, score, round_reached, words, date_int, device_id
@@ -1793,6 +1821,18 @@ function createMemoryBackend() {
     async getDailyBoard(dateInt) {
       return [...forDay(dateInt).entries.values()]
         .sort((a, b) => b.score - a.score || b.round - a.round);
+    },
+    async getDailyBoardRuns(dateInt) { // batch 85: see the postgres backend
+      return [...forDay(dateInt).entries.values()]
+        .map((r, i) => ({ ...r, seq: i, ik: r.userId != null ? 'u:' + r.userId : (r.deviceId ? 'd:' + r.deviceId : 's:' + r.sessionId) }))
+        .sort((a, b) => b.score - a.score || b.round - a.round || a.seq - b.seq);
+    },
+    async getDailyRunFor(dateInt, who) {
+      if (!who || (who.userId == null && !who.deviceId)) return null;
+      for (const r of forDay(dateInt).entries.values()) {
+        if (who.userId != null ? r.userId === who.userId : r.deviceId === who.deviceId) return r;
+      }
+      return null;
     },
     async getDailyRun(sessionId) {
       return board.entries.get(sessionId) || null;
