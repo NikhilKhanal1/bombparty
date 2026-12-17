@@ -138,6 +138,8 @@ const MIGRATIONS = [
   // action is logged; AFK-retired games are recorded so vault stats skip them.
   `ALTER TABLE feedback ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false`,
+  // Batch 68: the player chose to appear offline to friends and co-players.
+  `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS appear_offline BOOLEAN NOT NULL DEFAULT false`,
   `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS profile_updated_at TIMESTAMPTZ`,
   `CREATE TABLE IF NOT EXISTS admin_log (
     id BIGSERIAL PRIMARY KEY,
@@ -325,7 +327,7 @@ function createPgBackend(url) {
     },
     async getAccount(id) {
       const res = await pool.query(
-        `SELECT id, provider, display_name, avatar_url, avatar_animal, flair_title, bio, signature_word, locked FROM accounts WHERE id = $1`,
+        `SELECT id, provider, display_name, avatar_url, avatar_animal, flair_title, bio, signature_word, locked, appear_offline FROM accounts WHERE id = $1`,
         [id]
       );
       if (!res.rows.length) return null;
@@ -333,7 +335,7 @@ function createPgBackend(url) {
       return {
         id: Number(r.id), provider: r.provider, displayName: r.display_name, avatarUrl: r.avatar_url || null,
         avatarAnimal: r.avatar_animal || null, flairTitle: r.flair_title || null,
-        bio: r.bio || null, signatureWord: r.signature_word || null, locked: !!r.locked,
+        bio: r.bio || null, signatureWord: r.signature_word || null, locked: !!r.locked, appearOffline: !!r.appear_offline,
       };
     },
     async setDisplayName(id, name) {
@@ -550,13 +552,13 @@ function createPgBackend(url) {
     },
     async getFriends(uid) {
       const r = await pool.query(
-        `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal, f.status, f.requester, f.created_at, f.accepted_at
+        `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal, x.appear_offline, f.status, f.requester, f.created_at, f.accepted_at
          FROM friends f JOIN accounts x ON x.id = CASE WHEN f.a = $1 THEN f.b ELSE f.a END
          WHERE (f.a = $1 OR f.b = $1) AND NOT x.locked AND (f.status <> 'declined' OR f.requester = $1)
          ORDER BY lower(x.display_name), x.id`, [uid]);
       const out = { friends: [], incoming: [], outgoing: [] };
       for (const x of r.rows) {
-        const p = { id: Number(x.id), name: x.display_name, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null };
+        const p = { id: Number(x.id), name: x.display_name, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null, appearOffline: !!x.appear_offline };
         if (x.status === 'accepted') out.friends.push(p);
         else if (Number(x.requester) === uid) out.outgoing.push(p);
         else out.incoming.push(p);
@@ -570,16 +572,19 @@ function createPgBackend(url) {
          WHERE p.user_id = $1 AND p.other_id = $2 AND NOT a.locked`, [userId, otherId]);
       return r.rows.length > 0;
     },
+    async setAppearOffline(userId, on) {
+      await pool.query(`UPDATE accounts SET appear_offline = $2 WHERE id = $1`, [userId, !!on]);
+    },
     async getPlayedWith(userId, limit = 20) {
       const r = await pool.query(
-        `SELECT p.other_id, p.games, p.last_at, a.display_name, a.avatar_url, a.avatar_animal
+        `SELECT p.other_id, p.games, p.last_at, a.display_name, a.avatar_url, a.avatar_animal, a.appear_offline
          FROM played_with p JOIN accounts a ON a.id = p.other_id
          WHERE p.user_id = $1 AND NOT a.locked
          ORDER BY p.last_at DESC, p.games DESC, p.other_id LIMIT $2`,
         [userId, Math.max(1, Math.min(50, limit | 0))]
       );
       return r.rows.map(x => ({ id: Number(x.other_id), name: x.display_name, games: x.games,
-        lastAt: x.last_at, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null }));
+        lastAt: x.last_at, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null, appearOffline: !!x.appear_offline }));
     },
     async touchProfile(id) {
       await pool.query(`UPDATE accounts SET profile_updated_at = now() WHERE id = $1`, [id]);
@@ -1296,6 +1301,7 @@ function createMemoryBackend() {
     async recordAfkGame() {},
     async recordPlayedWith() {},
     async getPlayedWith() { return []; },
+    async setAppearOffline() {},
     async hasPlayedWith() { return false; },
     async friendRequest() { return 'unavailable'; },
     async friendRespond() { return false; },

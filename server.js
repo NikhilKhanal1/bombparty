@@ -929,7 +929,10 @@ function friendRoom(uid) {
   }
   return busy ? { private: true } : null;
 }
-const friendView = p => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player', online: onlineUsers.has(p.id) });
+// Batch 68: someone who chose to appear offline looks exactly like someone who
+// is offline: no green dot, no room. The flag itself never leaves the server.
+const friendView = ({ appearOffline, ...p }) => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player', online: !appearOffline && onlineUsers.has(p.id) });
+const hiddenIds = list => new Set(list.filter(p => p.appearOffline).map(p => p.id));
 function friendAuth(req, res) {
   if (!authEnabled()) { res.status(401).json({ error: 'auth_required' }); return null; }
   const sess = readSession(req);
@@ -942,9 +945,24 @@ app.get('/me/friends', async (req, res) => {
     const f = await storage.getFriends(uid);
     const hidden = p => ({ ...friendView(p), online: false }); // presence is for accepted friends only
     // A locked account sees its friends but not where they are playing.
-    const locked = await storage.isLocked(uid);
-    res.json({ friends: f.friends.map(p => ({ ...friendView(p), room: locked ? null : friendRoom(p.id) })), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
+    const me = await storage.getAccount(uid);
+    const locked = !!(me && me.locked);
+    const hide = hiddenIds(f.friends);
+    res.json({ me: { appearOffline: !!(me && me.appearOffline) },
+      friends: f.friends.map(p => ({ ...friendView(p), room: (locked || hide.has(p.id)) ? null : friendRoom(p.id) })), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
   } catch (err) { console.error('GET /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.post('/me/appear-offline', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  if (!req.body || typeof req.body.on !== 'boolean') return res.status(400).json({ error: 'invalid' });
+  try {
+    await storage.setAppearOffline(uid, req.body.on);
+    // Friends' open lists refresh so the change shows at once.
+    const f = await storage.getFriends(uid);
+    for (const p of f.friends) friendsNudge(p.id);
+    friendsNudge(uid);
+    res.json({ appearOffline: req.body.on });
+  } catch (err) { console.error('POST /me/appear-offline failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 app.get('/me/friends/status', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
@@ -1058,7 +1076,7 @@ app.get('/me/played-with', async (req, res) => {
     const players = await storage.getPlayedWith(sess.uid, 20);
     // Blocked names show as "Player" (as the seeding code does) so the list never comes back short.
     // Batch 63: online = has a connected tab right now (presence is in-memory).
-    res.json({ players: players.map(p => ({ ...(isAllowedIdentityText(p.name) ? p : { ...p, name: 'Player' }), online: onlineUsers.has(p.id) })) });
+    res.json({ players: players.map(friendView) });
   } catch (err) {
     console.error('GET /me/played-with failed:', err.message);
     res.status(503).json({ error: 'unavailable' });
@@ -3349,6 +3367,9 @@ io.on('connection', (socket) => {
       if (!(await storage.areFriends(from, to)) && !(await storage.hasPlayedWith(from, to))) return reply(false, 'unavailable');
       const acct = await storage.getAccount(from);
       if (!acct || acct.locked) return reply(false, 'not_allowed');
+      // Batch 68: someone appearing offline gets no invites, same answer as offline.
+      const target = await storage.getAccount(to);
+      if (!target || target.appearOffline) return reply(false, 'unavailable');
       // Re-check after the awaits: the sender may have left or the room closed.
       if (socket.data.uid !== from || socket.data.roomCode !== code || rooms[code] !== room) return reply(false, 'no_room');
       const targets = onlineUsers.get(to);
