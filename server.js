@@ -14,6 +14,68 @@ const httpServer = createServer(app);
 const io = new Server(httpServer);
 const PORT = process.env.PORT || 3000;
 
+// ── Batch 82: link previews + installable site ────────────────────────────────
+// The app page is index.html with its <title> swapped for a per-URL head block
+// (title, description, Open Graph/Twitter tags, manifest and icon links) built
+// in site.js. Crawlers do not run JS, so this happens here. The template is read
+// once and split around <title>; a request costs two string concatenations. The
+// file's mtime is rechecked at most once a second so an edited index.html shows
+// up without a restart. These routes sit before express.static so "/" gets the
+// injected page instead of the raw file.
+const fs = require('fs');
+const site = require('./site');
+const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+let pageTpl = null, pageTplMtime = 0, pageTplChecked = 0;
+function pageTemplate() {
+  const now = Date.now();
+  if (pageTpl && now - pageTplChecked < 1000) return pageTpl;
+  pageTplChecked = now;
+  try {
+    const mtime = fs.statSync(INDEX_PATH).mtimeMs;
+    if (!pageTpl || mtime !== pageTplMtime) {
+      pageTpl = site.compileTemplate(fs.readFileSync(INDEX_PATH, 'utf8'));
+      pageTplMtime = mtime;
+    }
+  } catch (err) {
+    if (!pageTpl) throw err; // nothing cached to fall back on
+  }
+  return pageTpl;
+}
+function sendPage(req, res, meta) {
+  const origin = site.originFor(process.env.BASE_URL, req.protocol, req.get('host'));
+  // no-cache = always revalidate; express adds an ETag, so repeat loads are 304s.
+  res.set('Cache-Control', 'no-cache');
+  res.type('html').send(site.renderPage(pageTemplate(), meta, origin));
+}
+app.get(['/', '/index.html'], (req, res) => sendPage(req, res, site.homeMeta()));
+app.get('/manifest.webmanifest', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('application/manifest+json').send(JSON.stringify(site.manifest()));
+});
+// Icons and the preview image carry ?v=<assetVersion>, so they can cache for a week.
+app.use('/icons', express.static(path.join(__dirname, 'public', 'icons'), { maxAge: '7d' }));
+app.get('/og.png', (req, res) => res.sendFile(path.join(__dirname, 'public', 'og.png'), { maxAge: '7d' }));
+// Display name for a profile preview, or null for the generic card: missing or
+// locked accounts, names the slur filter rejects, no database, or a slow lookup
+// (the page never waits more than 250 ms for this). Cached for a minute so a
+// crawler burst is one query per profile.
+const previewNameCache = new Map(); // id -> { at, name }
+async function previewAccount(id) {
+  const hit = previewNameCache.get(id);
+  if (hit && Date.now() - hit.at < 60000) return hit.name ? { displayName: hit.name } : null;
+  if (storage.name !== 'postgres') return null;
+  let timer;
+  const lookup = storage.getAccount(id).then(acct => {
+    const ok = acct && !acct.locked && acct.displayName && isAllowedIdentityText(acct.displayName)
+      && !removedWords.has(String(acct.displayName).trim().toLowerCase()); // same scrub as every other read surface
+    if (previewNameCache.size >= 2000) previewNameCache.clear();
+    previewNameCache.set(id, { at: Date.now(), name: ok ? String(acct.displayName) : null });
+    return ok ? { displayName: String(acct.displayName) } : null;
+  }).catch(() => null);
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); });
+  try { return await Promise.race([lookup, timeout]); } finally { clearTimeout(timer); }
+}
+
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json({ limit: '8kb' }));
 // Batch 57: words removed from the dictionary (data/removals.txt) stop validating,
@@ -256,7 +318,7 @@ function endDaily(session, daily, req, reason) {
 
 // Serve the SPA for the daily route; the client renders the daily screen.
 app.get('/daily', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendPage(req, res, site.dailyMeta(ensureDaily().iso)); // batch 82
 });
 
 app.post('/daily/start', (req, res) => {
@@ -1545,9 +1607,11 @@ app.get('/career/player/:id', async (req, res) => {
 
 // Serve the SPA for a public career URL; the client opens the career screen for
 // that account on boot. Numeric ids only; placed before the /:code catch-all.
-app.get('/player/:id', (req, res, next) => {
+app.get('/player/:id', async (req, res, next) => {
   if (/^\d+$/.test(req.params.id)) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    // Batch 82: the preview names the player unless the account is locked or hidden.
+    const acct = req.params.id.length <= 15 ? await previewAccount(Number(req.params.id)) : null;
+    sendPage(req, res, site.playerMeta(req.params.id, acct));
   } else {
     next();
   }
@@ -1555,7 +1619,7 @@ app.get('/player/:id', (req, res, next) => {
 
 // Batch 47: own-career deep link. The client opens the own career on boot.
 app.get('/career', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendPage(req, res, site.careerMeta()); // batch 82
 });
 
 // ── Batch 49: landing pulse ───────────────────────────────────────────────────
@@ -1647,7 +1711,12 @@ app.get('/landing/pulse', async (req, res) => {
 // The client reads the path and auto-joins that room. Other paths fall through.
 app.get('/:code', (req, res, next) => {
   if (/^[A-Z]{4}$/.test(req.params.code)) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    // Batch 82: the preview shows mode and player count only (no names, and not
+    // whether the room is private). Hidden match rooms get the generic card.
+    const room = rooms[req.params.code];
+    const live = room && !room.hidden && room.players.length
+      ? { mode: room.settings.mode, players: room.players.length, playing: !!(room.game && room.game.started) } : null;
+    sendPage(req, res, site.roomMeta(req.params.code, live));
   } else {
     next();
   }
