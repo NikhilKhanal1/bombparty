@@ -1237,21 +1237,23 @@ const chatHidden = (socket, msg) => !!(msg.uid != null && socket.data.blocked &&
 const chatJoinKeys = (uid, devId) => [uid != null ? 'u:' + uid : null, devId ? 'd:' + devId : null].filter(Boolean);
 function noteFirstJoin(room, uid, devId) {
   if (!room.firstJoin) room.firstJoin = new Map();
-  const now = Date.now();
-  for (const k of chatJoinKeys(uid, devId)) if (!room.firstJoin.has(k) && room.firstJoin.size < 1000) room.firstJoin.set(k, now);
+  // Remember the id of the last line said BEFORE this player arrived. Counting
+  // lines, not clock time: two things in the same millisecond still have an order.
+  const seen = room.chatSeq || 0;
+  for (const k of chatJoinKeys(uid, devId)) if (!room.firstJoin.has(k) && room.firstJoin.size < 1000) room.firstJoin.set(k, seen);
 }
 // Public rooms replay the recent lines to anyone. A private room only replays
 // what was said since this player first entered it, so a refresh keeps the
 // conversation but someone arriving later (or guessing the code) never sees the past.
 function sendChatHistory(socket, room, devId) {
-  let cutoff = Date.now() - CHAT_HISTORY_MS;
+  const cutoff = Date.now() - CHAT_HISTORY_MS;
+  let afterId = 0; // public rooms: any recent line
   if (!room.isPublic) {
-    let first = Infinity;
-    for (const k of chatJoinKeys(socket.data.uid, devId)) { const t = room.firstJoin && room.firstJoin.get(k); if (t != null && t < first) first = t; }
-    cutoff = Math.max(cutoff, first);
+    afterId = Infinity; // unknown player: nothing
+    for (const k of chatJoinKeys(socket.data.uid, devId)) { const t = room.firstJoin && room.firstJoin.get(k); if (t != null && t < afterId) afterId = t; }
   }
   const here = new Set(room.players.map(p => p.userId).filter(id => id != null));
-  const messages = (room.chatLog || []).filter(m => m.at >= cutoff && !chatHidden(socket, m))
+  const messages = (room.chatLog || []).filter(m => m.at >= cutoff && m.id > afterId && !chatHidden(socket, m))
     .map(m => (m.uid != null && !here.has(m.uid)) ? { ...m, uid: null } : m); // no account id for someone who has left
   socket.emit('chat_history', { messages });
 }
