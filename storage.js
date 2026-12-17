@@ -750,7 +750,10 @@ function createPgBackend(url) {
     },
     async saveFeedback({ deviceId, text, kind, word, userId }) {
       await pool.query(
-        `INSERT INTO feedback (device_id, text, kind, word, user_id) VALUES ($1, $2, $3, $4, $5)`,
+        // The same word suggestion from the same sender is kept once while it is unread.
+        `INSERT INTO feedback (device_id, text, kind, word, user_id) SELECT $1, $2, $3, $4, $5
+         WHERE $4::text IS NULL OR NOT EXISTS (SELECT 1 FROM feedback f WHERE f.handled_at IS NULL AND f.kind = $3 AND f.word = $4
+           AND (f.device_id = $1 OR f.user_id = $5::bigint))`,
         [deviceId || null, text, kind || null, word || null, userId ?? null]
       );
     },

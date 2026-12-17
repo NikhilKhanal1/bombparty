@@ -1243,22 +1243,26 @@ app.post('/claim', async (req, res) => {
 
 // ── Feedback (batch 41) ───────────────────────────────────────────────────────
 // Works in both backends (memory saveFeedback is a no-op, route still returns
-// ok). Rate limited to 5 per rolling hour per deviceId (falling back to req.ip).
+// ok). Rate limited per rolling hour: per account or device, and per address
+// as a ceiling so rotating device ids cannot flood it.
 const FEEDBACK_LIMIT = 10; // batch 72: several word suggestions in one sitting is normal
+const FEEDBACK_IP_LIMIT = 120; // ceiling per address (the host's proxy may make this one shared bucket)
 const FEEDBACK_KINDS = ['word_add', 'word_remove', 'feature', 'bug', 'other'];
 const FEEDBACK_WINDOW_MS = 60 * 60 * 1000;
 const feedbackHits = new Map(); // key -> array of timestamps within the window
 app.post('/feedback', (req, res) => {
   const body = req.body || {};
-  const text = String(body.text || '').trim();
+  const text = typeof body.text === 'string' ? body.text.trim() : '';
   // Batch 72: typed feedback. Word suggestions carry the word; the message is then optional.
   const kind = FEEDBACK_KINDS.includes(body.kind) ? body.kind : 'other';
   const wordKind = kind === 'word_add' || kind === 'word_remove';
-  const word = wordKind ? String(body.word || '').trim().toLowerCase() : '';
+  const word = wordKind && typeof body.word === 'string' ? body.word.trim().toLowerCase() : '';
   if (wordKind && !/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'invalid word' });
   if (text.length > 2000 || (!wordKind && text.length < 1)) return res.status(400).json({ error: 'invalid text' });
-  const deviceId = body.deviceId == null ? null : String(body.deviceId).trim().slice(0, 64) || null;
-  const key = deviceId || req.ip || 'unknown';
+  const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) || null : null;
+  const userId = readSession(req)?.uid ?? null;
+  const key = userId != null ? 'u:' + userId : (deviceId ? 'd:' + deviceId : 'ip:' + (req.ip || 'unknown'));
+  const ipKey = 'all:' + (req.ip || 'unknown');
   const now = Date.now();
   // Opportunistic prune: drop keys whose newest hit fell out of the window.
   for (const [k, arr] of feedbackHits) {
@@ -1266,13 +1270,13 @@ app.post('/feedback', (req, res) => {
     if (kept.length) feedbackHits.set(k, kept); else feedbackHits.delete(k);
   }
   const hits = (feedbackHits.get(key) || []).filter(t => now - t < FEEDBACK_WINDOW_MS);
-  if (hits.length >= FEEDBACK_LIMIT) return res.status(429).json({ error: 'rate limited' });
-  hits.push(now);
-  feedbackHits.set(key, hits);
+  const ipHits = (feedbackHits.get(ipKey) || []).filter(t => now - t < FEEDBACK_WINDOW_MS);
+  if (hits.length >= FEEDBACK_LIMIT || ipHits.length >= FEEDBACK_IP_LIMIT) return res.status(429).json({ error: 'rate limited' });
+  hits.push(now); ipHits.push(now);
+  feedbackHits.set(key, hits); feedbackHits.set(ipKey, ipHits);
   // A suggestion the dictionary already answers is told so at once and not stored.
   if (kind === 'word_add' && validWords.has(word)) return res.json({ ok: true, note: 'already_valid' });
   if (kind === 'word_remove' && !validWords.has(word)) return res.json({ ok: true, note: 'not_a_word' });
-  const userId = readSession(req)?.uid ?? null;
   // Fire-and-forget, same discipline as recordWordEvent.
   storage.saveFeedback({ deviceId, text, kind, word: word || null, userId }).catch(err => console.error('feedback save failed:', err.message));
   res.json({ ok: true });

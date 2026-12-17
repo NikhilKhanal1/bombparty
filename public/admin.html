@@ -258,7 +258,7 @@
           const tr = el('tr');
           tr.appendChild(td(KIND[r.kind] || 'Other', 'muted'));
           tr.appendChild(td((r.word ? r.word.toUpperCase() + (r.text ? ': ' : '') : '') + (r.text || ''), 'wrap'));
-          tr.appendChild(td(r.from_name || 'Guest', 'muted'));
+          tr.appendChild(td(r.from_name || (r.user_id ? 'Account #' + r.user_id : 'Guest'), 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions'); a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
           tr.appendChild(td(a));

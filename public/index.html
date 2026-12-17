@@ -739,6 +739,8 @@
     button.fr-chip { display: inline-block; vertical-align: middle; height: auto; padding: 0 8px; margin: -2px 0 -2px 4px; border-radius: 999px; border: 1px solid var(--border); background: transparent; box-shadow: none; color: var(--text-muted); font: inherit; font-size: 11px; font-weight: 600; line-height: 16px; cursor: pointer; text-decoration: none; }
     button.fr-chip:hover:not(:disabled) { color: var(--text); border-color: var(--text-muted); }
     button.fr-chip:disabled { cursor: default; opacity: 0.7; }
+    /* In a room the header docks into a narrow rail: feedback lives on the home screen only. */
+    #header-controls.docked #hc-feedback-btn { display: none; }
     .fb-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0 12px; }
     .fb-kinds .cr-pick-opt:last-child { grid-column: 1 / -1; }
     .fb-text { resize: vertical; min-height: 84px; font-family: inherit; }
@@ -8508,11 +8510,18 @@
     inviteBtn.addEventListener('click', openInviteModal);
 
     // ── Batch 72: feedback (suggest a word, flag a word, feature idea, bug, anything else) ──
+    let fbOpen = null; // { card, hint } while the feedback window is open
+    // Typing feedback is never pulled into the word box when a turn starts (same rule as private messages).
+    BP.fbTyping = () => !!(fbOpen && fbOpen.card.contains(document.activeElement));
+    BP.fbTurnHint = () => { if (fbOpen) fbOpen.hint.textContent = 'It is your turn. Close this to play.'; };
     function openFeedback() {
+      if (fbOpen) return;
+      const opener = document.activeElement;
       const backdrop = mk('div', 'bp-modal-backdrop');
       const card = mk('div', 'bp-modal-card inv-card');
+      card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', 'Send feedback');
       backdrop.appendChild(card);
-      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
+      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); fbOpen = null; if (opener && opener.isConnected && opener.focus) opener.focus(); };
       const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
       backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
       document.addEventListener('keydown', onKey);
@@ -8538,7 +8547,24 @@
         });
         btns.push(b); picks.appendChild(b);
       }
-      for (const inp of [wordIn, text]) { inp.addEventListener('input', ready); inp.addEventListener('keydown', (e) => e.stopPropagation()); }
+      const wordWhy = () => { const w = wordIn.value.trim(); if (isWord() && w && !/^[a-zA-Z]{2,45}$/.test(w)) hint.textContent = 'One word, letters only.'; else if (hint.textContent === 'One word, letters only.') hint.textContent = ''; };
+      for (const inp of [wordIn, text]) {
+        inp.addEventListener('input', () => { ready(); wordWhy(); });
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation(); // typing here never reaches game shortcuts
+          if (e.key === 'Escape') { e.preventDefault(); close(); }
+          else if (e.key === 'Enter' && inp === wordIn) { e.preventDefault(); if (!send.disabled) send.click(); }
+        });
+      }
+      // Keep Tab inside the window.
+      card.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        const f = [...card.querySelectorAll('button, input, textarea')].filter(n => !n.disabled && n.offsetParent);
+        if (!f.length) return;
+        const first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      });
       send.addEventListener('click', async () => {
         send.disabled = true; hint.textContent = '';
         try {
@@ -8555,6 +8581,8 @@
       row.append(cancel, send);
       card.append(picks, wordIn, text, hint, row);
       document.body.appendChild(backdrop);
+      fbOpen = { card, hint };
+      btns[0].focus();
     }
     document.getElementById('hc-feedback-btn').addEventListener('click', openFeedback);
 
@@ -11724,7 +11752,7 @@
       liveTyping.classList.remove('active');
       if (feedbackTimeout) { clearTimeout(feedbackTimeout); feedbackTimeout = null; }
       if (isMyTurn) {
-        if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else wordInput.focus(); // batch 66: never pull focus out of a private message
+        if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else if (BP.fbTyping && BP.fbTyping()) BP.fbTurnHint(); else wordInput.focus(); // batch 66: never pull focus out of a private message
         Sound.yourTurn(); // only the new active player hears this
       }
 
@@ -12488,7 +12516,7 @@
       liveTyping.textContent = '';
       liveTyping.classList.remove('active');
       if (feedbackTimeout) { clearTimeout(feedbackTimeout); feedbackTimeout = null; }
-      if (iAmAlive) { if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else wordInput.focus(); Sound.yourTurn(); }
+      if (iAmAlive) { if (BP.dmTyping && BP.dmTyping()) BP.dmTurnHint(); else if (BP.fbTyping && BP.fbTyping()) BP.fbTurnHint(); else wordInput.focus(); Sound.yourTurn(); }
 
       const iAmInThisGame = !!me;
       alphabetTracker.style.display = iAmInThisGame ? 'block' : 'none';
