@@ -1,0 +1,274 @@
+// Batch 85: tests for the bug-hunt fixes. Same shape as game.test.js: the real
+// server on a free port with the memory backend, driven by sockets and fetch.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { io } = require('socket.io-client');
+const { validWords } = require('../dictionary.js');
+
+const ROOT = path.join(__dirname, '..');
+const PORT = 7300 + Math.floor(Math.random() * 400);
+const URL = `http://localhost:${PORT}`;
+let server;
+let serverDied = null;
+const clients = [];
+
+before(async () => {
+  const env = { ...process.env, PORT: String(PORT), BP_GRACE_MS: '800', BP_LOBBY_GRACE_MS: '700',
+    BP_QP_COUNTDOWN_MS: '700', BP_QP_EXTEND_MS: '400', BP_QP_REMATCH_MS: '600' };
+  delete env.DATABASE_URL;
+  server = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  server.log = '';
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('server did not start:\n' + server.log)), 20000);
+    const on = d => { server.log += d; if (server.log.includes('Server running')) { clearTimeout(t); resolve(); } };
+    server.stdout.on('data', on); server.stderr.on('data', on);
+    server.on('exit', c => { serverDied = 'server exited ' + c + '\n' + server.log.slice(-2000); reject(new Error(serverDied)); });
+  });
+});
+after(() => { for (const c of clients) c.close(); if (server) server.kill(); });
+
+function client() {
+  const c = io(URL, { transports: ['websocket'], forceNew: true, reconnection: false });
+  clients.push(c);
+  c.on('room_updated', r => { c.room = r; });
+  return c;
+}
+function once(c, event, pred = () => true, ms = 4000) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => { c.off(event, h); reject(new Error(serverDied || `timeout waiting for ${event}`)); }, ms);
+    const h = (...args) => { if (pred(...args)) { clearTimeout(t); c.off(event, h); resolve(args[0]); } };
+    c.on(event, h);
+  });
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const words = [...validWords];
+function wordFor(prompt, avoid = new Set()) {
+  const p = String(prompt).toLowerCase();
+  return words.find(w => w.length >= 3 && w.includes(p) && !avoid.has(w));
+}
+async function json(u, opts) { const r = await fetch(URL + u, opts); return { status: r.status, body: await r.json().catch(() => null), text: null }; }
+const post = (u, b) => json(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+let seq = 0;
+const dev = () => 'bh-' + process.pid + '-' + (++seq);
+
+// A room with `n` seated players; returns { code, P } (P[0] is the host).
+async function seatedRoom(n, names) {
+  const P = [];
+  for (let i = 0; i < n; i++) P.push(client());
+  P[0].emit('create_room', { name: (names && names[0]) || 'P0', deviceId: dev() });
+  const { code } = await once(P[0], 'room_joined');
+  for (let i = 1; i < n; i++) {
+    P[i].emit('join_room', { code, name: (names && names[i]) || 'P' + i, deviceId: dev() });
+    await once(P[i], 'room_joined');
+  }
+  for (let i = 0; i < n; i++) {
+    const seated = once(P[0], 'room_updated', r => r.players.filter(p => p.inGame).length === i + 1);
+    P[i].emit('join_game');
+    await seated;
+  }
+  return { code, P };
+}
+// Start the game and return the first turn.
+async function start(P) {
+  const turn = once(P[0], 'turn_start');
+  P[0].emit('start_game');
+  return turn;
+}
+
+test('host handoff skips a disconnected seat and prefers a connected seated player', async () => {
+  const { P } = await seatedRoom(3, ['Hal', 'Ivy', 'Jon']);
+  await start(P);
+  // Ivy drops mid-game (held in grace), then the host leaves: Jon must be host, not Ivy's held seat.
+  P[1].disconnect();
+  await once(P[2], 'room_updated', r => r.players.some(p => p.disconnectedAt));
+  const upd = once(P[2], 'room_updated', r => !r.players.some(p => p.name === 'Hal'));
+  P[0].emit('leave_room');
+  const r = await upd;
+  assert.equal(r.hostId, P[2].id, 'the connected player is host');
+  P[2].emit('leave_room');
+});
+
+test('after a game ends, a seat whose socket dropped is gone in a normal room too', async () => {
+  const { P } = await seatedRoom(3, ['Ada', 'Bo', 'Cy']);
+  await start(P);
+  P[2].disconnect(); // held in grace while the game runs
+  await once(P[0], 'room_updated', r => r.players.some(p => p.disconnectedAt));
+  const over = once(P[0], 'game_over');
+  const clean = once(P[0], 'room_updated', r => r.players.length === 1, 5000);
+  P[1].emit('leave_room'); // one connected player left alive plus a ghost
+  // The game goes on against the held seat until its grace runs out or it loses; either way it ends.
+  await over;
+  const r = await clean;
+  assert.deepEqual(r.players.map(p => p.name), ['Ada']);
+  assert.ok(!r.players.some(p => p.disconnectedAt), 'no ghost left behind');
+  P[0].emit('leave_room');
+});
+
+test('lobby blip: a seated host keeps seat and host role when they rejoin within the grace', async () => {
+  const A = client(), B = client();
+  const devA = dev();
+  A.emit('create_room', { name: 'Hosty', deviceId: devA });
+  const { code } = await once(A, 'room_joined');
+  B.emit('join_room', { code, name: 'Guesty', deviceId: dev() });
+  await once(B, 'room_joined');
+  A.emit('join_game');
+  await once(B, 'room_updated', r => r.players.some(p => p.inGame));
+  const held = once(B, 'room_updated', r => r.players.some(p => p.name === 'Hosty' && p.disconnectedAt));
+  A.disconnect();
+  const h = await held;
+  assert.equal(h.players.length, 2, 'the seat is held, not removed');
+  assert.ok(!JSON.stringify(h).includes('lobbyGraceTimer') && !JSON.stringify(h).includes(devA), 'no server-only fields leak');
+  const A2 = client();
+  const back = once(B, 'room_updated', r => r.players.length === 2 && !r.players.some(p => p.disconnectedAt));
+  A2.emit('join_room', { code, name: 'Other', deviceId: devA });
+  await once(A2, 'room_joined');
+  const r = await back;
+  const me = r.players.find(p => p.id === A2.id);
+  assert.ok(me && me.inGame, 'seat kept');
+  assert.equal(me.name, 'Hosty', 'the seat keeps its name');
+  assert.equal(r.hostId, A2.id, 'host role kept');
+  // A blip that never comes back: removed after the grace, host handed on.
+  const gone = once(B, 'room_updated', r2 => r2.players.length === 1, 3000);
+  A2.disconnect();
+  const g = await gone;
+  assert.equal(g.hostId, B.id);
+  B.emit('leave_room');
+});
+
+test('a lobby seat held in grace is not seated when a game starts', async () => {
+  const { P } = await seatedRoom(3, ['Uma', 'Vic', 'Wes']);
+  P[2].disconnect();
+  await once(P[0], 'room_updated', r => r.players.some(p => p.disconnectedAt));
+  const turn = await start(P);
+  assert.equal(turn.players.length, 2);
+  assert.ok(!turn.players.some(p => p.name === 'Wes'));
+  for (const c of P.slice(0, 2)) c.emit('leave_room');
+});
+
+test('a normal room holds 16 players and refuses the 17th', async () => {
+  const host = client();
+  host.emit('create_room', { name: 'Cap', deviceId: dev() });
+  const { code } = await once(host, 'room_joined');
+  for (let i = 1; i < 16; i++) {
+    const c = client();
+    c.emit('join_room', { code, name: 'N' + i, deviceId: dev() });
+    await once(c, 'room_joined');
+  }
+  const X = client();
+  X.emit('join_room', { code, name: 'Late', deviceId: dev() });
+  assert.equal(await once(X, 'join_error'), 'This room is full.');
+  assert.equal(host.room.players.length, 16);
+  host.emit('leave_room');
+  for (const c of clients.slice(-17)) c.emit('leave_room');
+});
+
+test('one seat per person: a second tab on the same device can watch but not sit', async () => {
+  const A = client(), A2 = client(), B = client();
+  const d = dev();
+  A.emit('create_room', { name: 'Tab1', deviceId: d });
+  const { code } = await once(A, 'room_joined');
+  A2.emit('join_room', { code, name: 'Tab2', deviceId: d });
+  await once(A2, 'room_joined');
+  B.emit('join_room', { code, name: 'Bea', deviceId: dev() });
+  await once(B, 'room_joined');
+  A.emit('join_game');
+  await once(B, 'room_updated', r => r.players.filter(p => p.inGame).length === 1);
+  A2.emit('join_game');
+  assert.equal(await once(A2, 'seat_refused'), 'You are already playing in this room from another tab.');
+  const two = once(A, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  B.emit('join_game');
+  const r = await two;
+  assert.deepEqual(r.players.filter(p => p.inGame).map(p => p.name).sort(), ['Bea', 'Tab1']);
+  // Once the first tab stands up, the second may sit.
+  A.emit('leave_game');
+  const sat = once(A, 'room_updated', x => x.players.some(p => p.name === 'Tab2' && p.inGame));
+  await sleep(50);
+  A2.emit('join_game');
+  await sat;
+  for (const c of [A, A2, B]) c.emit('leave_room');
+});
+
+test('quick play rooms ignore update_settings; the room says how many games it has played', async () => {
+  const A = client(), B = client();
+  for (const c of [A, B]) c.on('room_joined', ({ quickplay }) => { if (quickplay) c.emit('join_game'); });
+  A.emit('quick_play', { name: 'Qa', deviceId: dev(), mode: 'scramble' });
+  await once(A, 'room_joined');
+  await once(A, 'room_updated', r => r.players.some(p => p.inGame));
+  assert.equal(A.room.gamesPlayed, 0, 'no game yet: the pill says "Game starts in"');
+  const before = JSON.stringify(A.room.settings);
+  A.emit('update_settings', { timerDuration: 30, startingLives: 5, stringLength: 4, mode: 'classic' });
+  await sleep(200);
+  assert.equal(JSON.stringify(A.room.settings), before, 'settings unchanged');
+  const started = once(A, 'game_start', undefined, 4000);
+  B.emit('quick_play', { name: 'Qb', deviceId: dev(), mode: 'scramble' });
+  await started;
+  await sleep(50);
+  A.emit('leave_room');
+  await once(B, 'room_updated', r => r.players.length === 1);
+  assert.equal(B.room.gamesPlayed, 1);
+  B.emit('leave_room');
+});
+
+test('a player who leaves mid-game stays in the results, marked as left, with their words', async () => {
+  const { P } = await seatedRoom(3, ['Lea', 'Max', 'Noa']);
+  let turn = await start(P);
+  const used = new Set();
+  // Play until Noa (P[2]) has played a word.
+  let noaWord = null;
+  for (let i = 0; i < 6 && !noaWord; i++) {
+    const cur = P.find(c => c.id === turn.currentId);
+    const w = wordFor(turn.prompt, used); used.add(w);
+    const next = once(P[0], 'turn_start');
+    cur.emit('submit_word', { word: w });
+    if (cur === P[2]) noaWord = w;
+    turn = await next;
+  }
+  assert.ok(noaWord, 'Noa played a word');
+  const stats = once(P[0], 'stats:end', undefined, 5000);
+  P[2].emit('leave_room');
+  await sleep(100);
+  P[1].emit('leave_room'); // one player left: the game ends
+  const s = await stats;
+  const noa = s.players.find(p => p.name === 'Noa');
+  assert.ok(noa, 'Noa is in the results');
+  assert.equal(noa.left, true);
+  assert.equal(noa.totalValid, 1);
+  assert.equal(noa.bestWord.word, noaWord);
+  assert.equal(s.players.find(p => p.name === 'Lea').left, false);
+  assert.equal(s.players.length, 3);
+  P[0].emit('leave_room');
+});
+
+test('rejoin_state carries the words played so far', async () => {
+  const A = client(), B = client();
+  const devB = dev();
+  A.emit('create_room', { name: 'Rae', deviceId: dev() });
+  const { code } = await once(A, 'room_joined');
+  B.emit('join_room', { code, name: 'Sol', deviceId: devB });
+  await once(B, 'room_joined');
+  A.emit('join_game'); B.emit('join_game');
+  await once(A, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  let turn = await start([A, B]);
+  const used = new Set(); const played = [];
+  for (let i = 0; i < 3; i++) {
+    const cur = turn.currentId === A.id ? A : B;
+    const w = wordFor(turn.prompt, used); used.add(w);
+    const next = once(A, 'turn_start');
+    cur.emit('submit_word', { word: w });
+    played.push({ w, by: cur === B ? 'B' : 'A' });
+    turn = await next;
+  }
+  B.disconnect();
+  await once(A, 'player_connection', e => e.connected === false);
+  const B2 = client();
+  const rs = once(B2, 'rejoin_state');
+  B2.emit('join_room', { code, name: 'Sol', deviceId: devB });
+  const state = await rs;
+  assert.deepEqual(state.words.map(x => x.word), played.map(x => x.w), 'every word, oldest first');
+  assert.deepEqual(state.words.map(x => x.own), played.map(x => x.by === 'B'), 'own words are flagged for the rejoining seat');
+  assert.ok(state.words.every(x => x.tier && x.prompt && typeof x.score === 'number'));
+  assert.equal(state.voted, false);
+  A.emit('leave_room'); B2.emit('leave_room');
+});

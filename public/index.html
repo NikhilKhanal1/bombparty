@@ -11201,10 +11201,12 @@
     // local player's own inGame flag from the latest room_updated. A spectator
     // (not in the game) sees only Join Game; a joined player sees Leave Game,
     // plus Start Game if they are the host and 2+ players have joined.
+    let roomQuickplay = false, roomGamesPlayed = 0; // batch 85: from room_updated
+    socket.on('seat_refused', (message) => { if (BP.notice) BP.notice(String(message || ''), 5000); }); // batch 85
     function applyLobbyButtons() {
       joinGameBtn.style.display  = myInGame ? 'none' : 'inline-block';
       leaveGameBtn.style.display = myInGame ? 'inline-block' : 'none';
-      startGameBtn.style.display = amHost ? 'inline-block' : 'none';
+      startGameBtn.style.display = (amHost && !roomQuickplay) ? 'inline-block' : 'none'; // batch 85: Quick Play starts itself
       startGameBtn.disabled = lastGamePlayerCount < 2;
       // Helper line for spectators: explain what Join Game does, and make clear
       // that a join during a live game queues them for the NEXT game.
@@ -11244,9 +11246,10 @@
       // area is hidden (the pre-game body is already hidden on join; this also
       // covers a postgame rematch screen where it could be shown).
       const zoneEls = ['mode-zone-head', 'mode-settings-divider', 'settings-zone-head', 'settings-panel'];
-      zoneEls.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = sabotage ? 'none' : ''; });
+      const fixed = sabotage || roomQuickplay; // batch 85: Quick Play rooms have a fixed setup too
+      zoneEls.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = fixed ? 'none' : ''; });
       if (createModePicker) {
-        createModePicker.hidden = sabotage;
+        createModePicker.hidden = fixed;
         createModePicker.classList.toggle('readonly', !amHost);
         createModePicker.querySelectorAll('.mode-tile').forEach(t =>
           t.classList.toggle('active', t.dataset.mode === selectedMode));
@@ -11409,7 +11412,7 @@
         if (qpTick) { clearInterval(qpTick); qpTick = null; }
         return;
       }
-      qpPill.textContent = `Next game in ${left}`;
+      qpPill.textContent = roomGamesPlayed > 0 ? `Next game in ${left}` : `Game starts in ${left}`; // batch 85
       qpPill.hidden = false;
     }
     function setQp(endsAt) {
@@ -11419,7 +11422,8 @@
     }
     socket.on('qp_countdown', ({ endsAt }) => setQp(endsAt));
 
-    socket.on('room_updated', ({ players, hostId, settings, qpEndsAt: roomQpEndsAt }) => {
+    socket.on('room_updated', ({ players, hostId, settings, qpEndsAt: roomQpEndsAt, quickplay, gamesPlayed }) => {
+      roomQuickplay = !!quickplay; roomGamesPlayed = gamesPlayed || 0; // batch 85
       if (roomQpEndsAt !== undefined) setQp(roomQpEndsAt); // batch 59: late joiners see the countdown
       const isHost  = mySocketId === hostId;
       amHost = isHost;
@@ -11722,6 +11726,21 @@
           disabledLetters: data.disabledLetters || [],
         });
         setAlphabet(data.myAlphabet || []); // relight my tiles (classic; sabotage skips)
+      }
+      // Batch 85: rebuild "Words this game" from the server's record, so a
+      // refresh mid-game does not lose it. Oldest first (rows prepend).
+      if (Array.isArray(data.words)) {
+        wordsLog.innerHTML = '';
+        wordVoteRows = {};
+        hasVotedThisGame = !!data.voted;
+        data.words.forEach(e => {
+          if (e && Array.isArray(e.subs)) scRevealSidebar(e.round, e.subs, e.loserId, e.prompt);
+          else if (e && e.word) addWordRow(e.word, e.tier, e.score, !!e.own, e.prompt);
+        });
+        Object.keys(data.votes || {}).forEach(w => {
+          const btn = wordVoteRows[w];
+          if (btn) btn.querySelector('.wl-vote-count').textContent = data.votes[w];
+        });
       }
       // Reconnecting tags for any peer still disconnected.
       (data.players || []).forEach(() => {}); // roster carries no connection flag; tags arrive via player_connection
@@ -13565,6 +13584,7 @@
       // ── This Game: winner first, then by lives, then by valid words ──
       const players = d.players.slice().sort((a, b) => {
         if (d.winner) { if (a.id === d.winner.id) return -1; if (b.id === d.winner.id) return 1; }
+        if (!!a.left !== !!b.left) return a.left ? 1 : -1; // batch 85: players who left go last
         if (b.livesRemaining !== a.livesRemaining) return b.livesRemaining - a.livesRemaining;
         return b.totalValid - a.totalValid;
       });
@@ -13607,7 +13627,7 @@
           stat('Fastest', [fmtMs(p.fastestMs)]);
           stat('Average', [fmtMs(p.avgMs)]);
           stat('Best streak', [String(p.longestStreak)]);
-          stat('Lives left', [String(p.livesRemaining)]);
+          stat('Lives left', [p.left ? 'Left' : String(p.livesRemaining)]); // batch 85
           poPlayers.appendChild(card);
         });
       } else {
@@ -13625,7 +13645,7 @@
           const cells = [
             p.name, String(p.totalValid),
             p.bestWord ? `${p.bestWord.word.toUpperCase()} (${p.bestWord.score})` : '-',
-            fmtMs(p.fastestMs), fmtMs(p.avgMs), String(p.longestStreak), String(p.livesRemaining),
+            fmtMs(p.fastestMs), fmtMs(p.avgMs), String(p.longestStreak), p.left ? 'Left' : String(p.livesRemaining), // batch 85
           ];
           cells.forEach((val, i) => {
             const td = document.createElement('td');

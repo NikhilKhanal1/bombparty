@@ -2131,14 +2131,15 @@ function guestAnimal(key) {
   return ROOM_ANIMALS[(h >>> 0) % 20];
 }
 function roomPlayer(p) {
-  const { deviceId, ...rest } = p;
+  const { deviceId, lobbyGraceTimer, ...rest } = p; // the timer handle is server-only
   if (!rest.avatarAnimal && rest.userId == null && deviceId) rest.avatarAnimal = guestAnimal(deviceId);
   return rest;
 }
 function getRoomState(code) {
   const room = rooms[code];
   return { players: room.players.map(roomPlayer), hostId: room.hostId, settings: room.settings,
-    quickplay: !!room.quickplay, qpEndsAt: room.qpEndsAt || null }; // batch 59
+    quickplay: !!room.quickplay, qpEndsAt: room.qpEndsAt || null, // batch 59
+    gamesPlayed: room.gamesPlayed || 0 }; // batch 85: Quick Play says "Game starts" before the first game
 }
 
 function broadcastRoom(code) {
@@ -2155,6 +2156,7 @@ function publicLobbyList() {
     // Private rooms are already excluded by !room.isPublic; hidden sabotage
     // match rooms are excluded explicitly too (they are also isPublic:false).
     if (room.hidden || !room.isPublic || !room.players.length) continue;
+    if (!room.players.some(p => !p.disconnectedAt)) continue; // batch 85: nobody connected (seats held in grace only)
     const host = room.players.find(p => p.id === room.hostId);
     list.push({
       code,
@@ -2186,6 +2188,53 @@ function publicLobbyList() {
 // room when none exists. Quick Play rooms seat everyone automatically, start
 // themselves once 2+ are seated, and rematch on their own after each game.
 const QP_MAX_PLAYERS = 8;
+const ROOM_MAX_PLAYERS = 16; // batch 85: everyone in a normal room, seated or watching
+// Batch 85: a seated lobby player (or the host) whose socket drops between games
+// keeps the seat this long, so a network blip does not cost the seat or the host role.
+const LOBBY_GRACE_MS = Number(process.env.BP_LOBBY_GRACE_MS) || 10000;
+// Batch 85: the host is always someone who is connected when anyone is:
+// a connected seated player first, then any connected player.
+function pickHost(room) {
+  return room.players.find(p => p.inGame && !p.disconnectedAt)
+    || room.players.find(p => !p.disconnectedAt)
+    || room.players[0];
+}
+// Batch 85: one seat per person per room. Signed-in players are matched by
+// account, guests by device id. Returns the other seated entry, if any.
+function otherSeatOf(room, player) {
+  return room.players.find(p => p !== player && p.inGame && (
+    player.userId != null ? p.userId === player.userId
+      : (p.userId == null && !!player.deviceId && p.deviceId === player.deviceId))) || null;
+}
+// Batch 85: a lobby seat's grace ran out with no rejoin: remove it for real.
+function expireLobbyGrace(code, socketId) {
+  const room = rooms[code];
+  const rp = room && room.players.find(p => p.id === socketId);
+  if (!rp || !rp.lobbyGraceTimer) return; // rebound or already gone
+  rp.lobbyGraceTimer = null;
+  finalizeRemoval(code, socketId);
+}
+// Batch 85: rebind a lobby seat held in grace to the returning socket.
+function rebindLobbySeat(code, rp, socket) {
+  const room = rooms[code];
+  const oldId = rp.id;
+  clearTimeout(rp.lobbyGraceTimer); rp.lobbyGraceTimer = null;
+  rp.disconnectedAt = null;
+  rp.id = socket.id;
+  rp.userId = socket.data.uid ?? null;
+  if (room.hostId === oldId) room.hostId = socket.id;
+  socket.join(code);
+  socket.data.roomCode = code;
+  socket.data.name = rp.name; // the seat's name wins, as in a mid-game rebind
+  for (const m of room.chatLog || []) if (m.playerId === oldId) m.playerId = socket.id;
+  socket.emit('room_joined', { code, socketId: socket.id, mode: room.settings.mode, quickplay: !!room.quickplay });
+  touch(code);
+  broadcastRoom(code);
+  sendChatHistory(socket, room, rp.deviceId);
+  qpSync(code, { joined: true });
+  broadcastLobby();
+  console.log(`${rp.name} reconnected to room ${code} (lobby seat)`);
+}
 // Env overrides exist only so the automated tests can run these flows in seconds.
 const QP_COUNTDOWN_MS = Math.max(0, Number(process.env.BP_QP_COUNTDOWN_MS) || 0) || 10000;   // seated >= 2 and idle -> start in 10s
 const QP_JOIN_EXTEND_MS = Math.max(0, Number(process.env.BP_QP_EXTEND_MS) || 0) || 5000;     // someone sits down late -> at least 5s left
@@ -2252,7 +2301,8 @@ function qpScheduleRematch(code) {
     // an idle tab should not keep costing the table fuses (or loop games with
     // another idle tab). They can take a seat again themselves.
     const skip = r.qpAfk || new Set();
-    for (const p of r.players) p.inGame = !p.disconnectedAt && !skip.has(p.id);
+    for (const p of r.players) p.inGame = false;
+    for (const p of r.players) p.inGame = !p.disconnectedAt && !skip.has(p.id) && !otherSeatOf(r, p); // batch 85: one seat per person
     r.qpAfk = null;
     broadcastRoom(code);
     qpSync(code);
@@ -2287,6 +2337,7 @@ function removePlayerFromRoom(code, socketId) {
     // them before the pending advance starts the next round.
     const gi = game.players.findIndex(p => p.id === socketId);
     if (gi !== -1) {
+      (game.departed || (game.departed = [])).push(game.players[gi]); // batch 85: kept for the results
       game.players.splice(gi, 1);
       game.roundSubs.delete(socketId);
       const alive = game.players.filter(p => p.lives > 0);
@@ -2296,6 +2347,7 @@ function removePlayerFromRoom(code, socketId) {
     const gi = game.players.findIndex(p => p.id === socketId);
     if (gi !== -1) {
       const wasCurrent = gi === game.currentIndex;
+      (game.departed || (game.departed = [])).push(game.players[gi]); // batch 85: kept for the results
       game.players.splice(gi, 1);
       if (gi < game.currentIndex) game.currentIndex--;
 
@@ -2310,6 +2362,7 @@ function removePlayerFromRoom(code, socketId) {
     }
   }
 
+  for (const p of room.players) if (p.id === socketId && p.lobbyGraceTimer) { clearTimeout(p.lobbyGraceTimer); p.lobbyGraceTimer = null; } // batch 85
   room.players = room.players.filter(p => p.id !== socketId);
   if (room.players.length === 0) {
     if (room.game) clearTurnTimer(room.game);
@@ -2319,8 +2372,9 @@ function removePlayerFromRoom(code, socketId) {
     return false;
   }
   if (wasHost) {
-    room.hostId = room.players[0].id;
-    console.log(`Host transferred in room ${code} to ${room.players[0].name}`);
+    const next = pickHost(room); // batch 85: never a disconnected seat while someone is connected
+    room.hostId = next.id;
+    console.log(`Host transferred in room ${code} to ${next.name}`);
   }
   return true;
 }
@@ -2400,6 +2454,16 @@ function buildRejoinState(game, seat) {
     state.remainingMs = Math.max(0, effTimer * 1000 - elapsed);
     state.disabledLetters = mode === 'sabotage' ? [...(game.currentRestriction || [])].sort() : [];
   }
+  // Batch 85: the words played so far, so "Words this game" is whole after a
+  // refresh. Only words already public: classic words as accepted, scramble
+  // rounds as revealed (the round in progress is never included).
+  const curId = (w, fallback) => (game.wordSubmitters && game.wordSubmitters.get(w)) || fallback || null;
+  state.words = (game.wordLog || []).map(e => e.subs
+    ? { round: e.round, prompt: e.prompt, loserId: e.loserWord ? curId(e.loserWord) : null,
+        subs: e.subs.map(x => ({ id: curId(x.word, x.id), name: x.name, word: x.word, points: x.points, tier: x.tier })) }
+    : { word: e.word, tier: e.tier, score: e.score, prompt: e.prompt, own: curId(e.word) === seat.id });
+  state.votes = { ...game.wordVotes };
+  state.voted = !!(game.voters && game.voters.has(seat.id));
   return state;
 }
 
@@ -2680,8 +2744,11 @@ function endGame(code, winner) {
     game.persist = null;
   }
 
+  // Batch 85: players who left mid-game keep their place in the results.
+  const departed = game.departed || [];
+  const everyone = [...game.players, ...departed];
   const allWords = [];
-  for (const p of game.players) {
+  for (const p of everyone) {
     for (const w of p.stats.words) allWords.push({ ...w, player: p.name });
   }
   const totalWords = allWords.length;
@@ -2694,7 +2761,7 @@ function endGame(code, winner) {
     ? Number((allWords.reduce((s, w) => s + w.length, 0) / totalWords).toFixed(1))
     : null;
   let mostExtraLives = null;
-  for (const p of game.players) {
+  for (const p of everyone) {
     if (p.stats.extraLives > 0 && (!mostExtraLives || p.stats.extraLives > mostExtraLives.count)) {
       mostExtraLives = { player: p.name, count: p.stats.extraLives };
     }
@@ -2705,7 +2772,7 @@ function endGame(code, winner) {
 
   // Per-player stats so each client can show its own numbers on the end screen
   const statsByPlayer = {};
-  for (const p of game.players) {
+  for (const p of everyone) {
     const words = p.stats.words;
     const longest = words.reduce((a, b) => (!a || b.length > a.length ? b : a), null);
     const fastest = words.reduce((a, b) => (!a || b.timeMs < a.timeMs ? b : a), null);
@@ -2744,7 +2811,7 @@ function endGame(code, winner) {
   // ── Detailed end-of-game stats (Feature 2) + word of the game (Feature 3) ──
   let topWord = null; // single highest-scoring word of the whole game
   const gameTiers = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 }; // for the [tiers] log
-  const endPlayers = game.players.map(p => {
+  const endPlayers = everyone.map(p => {
     const valid = p.stats.words;
     const times = valid.map(w => w.timeMs);
     const longest = valid.reduce((a, b) => (!a || b.length > a.length ? b : a), null);
@@ -2769,6 +2836,7 @@ function endGame(code, winner) {
     return {
       id: p.id,
       name: p.name,
+      left: departed.includes(p), // batch 85: left before the end
       accountId: p.userId ?? null, // batch 42: clickable public-career name
       avatarUrl: p.avatarUrl || null,     // batch 47: postgame avatars + flair pill
       avatarAnimal: p.avatarAnimal || null,
@@ -2799,12 +2867,12 @@ function endGame(code, winner) {
   }
   if (wordOfGame) {
     wordOfGame.tier = getWordTier(wordOfGame.word);
-    for (const p of game.players) { // batch 81: prefer the tier it was played at
+    for (const p of everyone) { // batch 81: prefer the tier it was played at
       const hit = p.stats.words.find(w => w.word === wordOfGame.word);
       if (hit && hit.tier) { wordOfGame.tier = hit.tier; break; }
     }
     const submitterId = game.wordSubmitters.get(wordOfGame.word);
-    const submitterP = game.players.find(p => p.id === submitterId);
+    const submitterP = everyone.find(p => p.id === submitterId);
     wordOfGame.submitter = submitterP ? submitterP.name : null;
   }
   io.to(code).emit('stats:end', {
@@ -2844,10 +2912,12 @@ function endGame(code, winner) {
   // cancelled above, so nothing would ever remove it. In Quick Play that ghost
   // would be matched against and even made host. Drop those seats now
   // (room.game is null, so this cannot re-enter endGame).
-  if (room.quickplay) {
+  // Batch 85: the same in every room, so the next game never seats a ghost.
+  {
     for (const p of room.players.filter(x => x.disconnectedAt)) removePlayerFromRoom(code, p.id);
     if (!rooms[code]) {
       broadcastLobby();
+      if (wasSabotage) broadcastSabotageOnline();
       console.log(`Game over in room ${code}. Winner: ${winner ? winner.name : 'none'} (room emptied)`);
       return;
     }
@@ -2978,6 +3048,10 @@ function onScrambleTimeout(code) {
     submissions.push({ id: pid, name: p.name, word: sub.word, points: sub.points, tier: sub.tier, ms: sub.ms });
   }
   submissions.sort((a, b) => b.points - a.points || a.ms - b.ms);
+  // Batch 85: revealed rounds are replayed to a rejoining player (public from here on).
+  if (submissions.length) (game.wordLog || (game.wordLog = [])).push({ round: game.round, prompt: game.prompt,
+    loserWord: (nonSubmitters.length === 0 && losers[0]) ? ((submissions.find(x => x.id === losers[0].id) || {}).word || null) : null,
+    subs: submissions.map(x => ({ ...x })) });
 
   io.to(code).emit('round_reveal', {
     round: game.round,
@@ -3144,7 +3218,8 @@ function beginGame(code) {
     qpClearCountdown(room);
     if (room.qpRematchTimer) { clearTimeout(room.qpRematchTimer); room.qpRematchTimer = null; }
   }
-  const gamePlayers = room.players.filter(p => p.inGame);
+  const gamePlayers = room.players.filter(p => p.inGame && !p.disconnectedAt); // batch 85: a seat held in lobby grace sits this one out
+  room.gamesPlayed = (room.gamesPlayed || 0) + 1; // batch 85
 
   // Per-player game seats: identical shape for both modes (same stats object,
   // alphabet Set, deviceId) so all shared postgame/stats code reads them the
@@ -3486,6 +3561,14 @@ io.on('connection', (socket) => {
       const seat = game.players.find(p => p.disconnectedAt && p.deviceId === devId);
       if (seat) { rebindSeat(upper, seat, socket); return; }
     }
+    // Batch 85: a lobby seat held through a short disconnect goes back to its owner.
+    const heldLobby = room.players.find(p => p.lobbyGraceTimer &&
+      ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
+    if (heldLobby) { rebindLobbySeat(upper, heldLobby, socket); return; }
+    if (!room.quickplay && room.settings.mode !== 'sabotage' && room.players.length >= ROOM_MAX_PLAYERS) {
+      socket.emit('join_error', 'This room is full.');
+      return;
+    }
     // Sabotage is a strict 1v1: a non-rebind third socket is rejected. (Batch 35
     // removed the old code-join guard on the assumption sabotage rooms are never
     // joined by code; reconnect now joins by code, so the guard is restored.)
@@ -3541,12 +3624,26 @@ io.on('connection', (socket) => {
     // Batch 84: already seated in this very room (a repeated join): nothing to do.
     if (socket.data.roomCode === upper && rooms[upper].players.some(p => p.id === socket.id)) return;
     const devId = String(deviceId || '').trim().slice(0, 64) || null;
+    // Batch 85: between games, a room whose only members are seats held in lobby
+    // grace is closed to everyone but those members (it is about to close, or
+    // its owner is about to come back).
+    {
+      const t = rooms[upper];
+      if (!(t.game && t.game.started) && t.players.length && t.players.every(p => p.lobbyGraceTimer) &&
+          !t.players.some(p => (devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid))) {
+        socket.emit('join_error', 'Room not found. Check the code and try again.');
+        return;
+      }
+    }
     // A join that would be refused as full must not cost the player the seat they
     // already have somewhere else (a held seat of theirs in the target still rebinds).
     if (socket.data.roomCode && socket.data.roomCode !== upper) {
       const target = rooms[upper];
-      const held = target.game && target.game.started && target.game.players.some(p => p.disconnectedAt &&
-        ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
+      const held = (target.game && target.game.started && target.game.players.some(p => p.disconnectedAt &&
+        ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid))))
+        || target.players.some(p => p.lobbyGraceTimer && // batch 85
+          ((devId && p.deviceId === devId) || (socket.data.uid != null && p.userId === socket.data.uid)));
+      if (!held && !target.quickplay && target.settings.mode !== 'sabotage' && target.players.length >= ROOM_MAX_PLAYERS) { socket.emit('join_error', 'This room is full.'); return; }
       if (!held && target.quickplay && target.players.length >= QP_MAX_PLAYERS) { socket.emit('join_error', 'This room is full.'); return; }
       if (!held && target.settings.mode === 'sabotage' && target.players.length >= 2) { socket.emit('join_error', 'This match is full.'); return; }
     }
@@ -3573,6 +3670,10 @@ io.on('connection', (socket) => {
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     const player = rooms[code].players.find(p => p.id === socket.id);
+    if (player && !player.inGame && otherSeatOf(rooms[code], player)) { // batch 85: the second tab watches
+      socket.emit('seat_refused', 'You are already playing in this room from another tab.');
+      return;
+    }
     if (player) {
       player.inGame = true;
       // Batch 47: snapshot the account's identity ONCE at the lobby phase (a
@@ -3607,6 +3708,8 @@ io.on('connection', (socket) => {
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     if (rooms[code].hostId !== socket.id) return;
+    // Batch 85: Quick Play and duel rooms have a server-owned setup.
+    if (rooms[code].quickplay || rooms[code].hidden || rooms[code].settings.mode === 'sabotage') return;
     // Lobby-only in effect: a running game snapshots settings at start, so
     // changes here only ever apply to the NEXT game. Mode is whitelisted; an
     // omitted or invalid mode preserves the current one.
@@ -3633,7 +3736,7 @@ io.on('connection', (socket) => {
     const room = rooms[code];
     if (room.hostId !== socket.id) return;
     if (room.game && room.game.started) return;
-    const gamePlayers = room.players.filter(p => p.inGame);
+    const gamePlayers = room.players.filter(p => p.inGame && !p.disconnectedAt); // batch 85
     if (gamePlayers.length < 2) return; // scramble and classic share the 2+ gate
     beginGame(code);
   });
@@ -3715,6 +3818,7 @@ io.on('connection', (socket) => {
     const firstTimeThisGame = !rooms[code].playedWords.has(normalized);
     rooms[code].playedWords.add(normalized);
     current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier, points });
+    (game.wordLog || (game.wordLog = [])).push({ word: normalized, tier, score: points, prompt: game.prompt }); // batch 85: replayed to a rejoining player
     // Persistence spine: one event per accepted word, fire-and-forget (rule:
     // gameplay never blocks on the database).
     storage.recordWordEvent({
@@ -4046,6 +4150,20 @@ io.on('connection', (socket) => {
         return;
       }
     }
+    // Batch 85: between games, a seated player (or the host) keeps the seat for a
+    // short grace, so a network blip does not unseat them or move the host role.
+    if (room && !(game && game.started) && room.settings.mode !== 'sabotage') {
+      const rp = room.players.find(p => p.id === socket.id);
+      if (rp && !rp.disconnectedAt && (rp.inGame || room.hostId === socket.id) && (rp.deviceId || rp.userId != null)) {
+        rp.disconnectedAt = Date.now();
+        const sid = socket.id;
+        rp.lobbyGraceTimer = setTimeout(() => expireLobbyGrace(code, sid), LOBBY_GRACE_MS);
+        broadcastRoom(code);
+        qpSync(code);
+        console.log(`user disconnected (lobby seat held) ${rp.name}`);
+        return;
+      }
+    }
     // Lobby member / spectator / already-graced: the existing removal path.
     finalizeRemoval(code, socket.id);
     console.log('user disconnected');
@@ -4071,7 +4189,7 @@ setInterval(() => {
       // is over, a held seat with no socket is a ghost like any other.
       const live = !!(rooms[code].game && rooms[code].game.started);
       const zombieIds = rooms[code].players
-        .filter(p => !io.sockets.sockets.has(p.id) && (!p.disconnectedAt || !live))
+        .filter(p => !io.sockets.sockets.has(p.id) && (!p.disconnectedAt || !live) && !p.lobbyGraceTimer) // batch 85: a lobby seat in grace has its own timer
         .map(p => p.id);
       for (const id of zombieIds) {
         if (!rooms[code]) break; // a removal may have deleted the room
