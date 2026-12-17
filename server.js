@@ -12,6 +12,22 @@ const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
 const httpServer = createServer(app);
 const io = new Server(httpServer);
+
+// Batch 80: achievements. Tracked silently for signed-in accounts; every call
+// into `ach` is fire-and-forget and never throws (see achievement-tracker.js).
+// Accepted words are picked up at the one place every mode already reports
+// them, the word event write, so no game path needs its own hook.
+const achievements = require('./achievements');
+const ach = require('./achievement-tracker').createTracker({
+  storage,
+  emit: (uid, payload) => {
+    for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('achievement_unlocked', payload); }
+  },
+});
+{
+  const recordWordEvent = storage.recordWordEvent.bind(storage);
+  storage.recordWordEvent = (evt) => { ach.onWord(evt); return recordWordEvent(evt); };
+}
 const PORT = process.env.PORT || 3000;
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -246,6 +262,10 @@ function endDaily(session, daily, req, reason) {
     completed: session.completed, bestWord: session.bestWord,
     words: session.words, tiles: session.tiles,
   }).catch(err => console.error('daily run save failed:', err.message));
+  ach.onDaily(session.userId, { // batch 80
+    dateInt: session.date, score: session.score, round, completed: session.completed,
+    maxStreak: session.maxStreak, alphabetClears: session.alphabetClears, total: DAILY_TOTAL,
+  });
   insightsOnFinish(session); // batch 60: count the run in the live insights now
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
@@ -656,6 +676,7 @@ function finishPractice(s) {
     const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
     for (const w of s.words) tc[w.tier] = (tc[w.tier] || 0) + 1;
     console.log(`[tiers] practice rounds=${s.words.length + s.timeouts.length} score=${s.score} C=${tc.COMMON} U=${tc.UNCOMMON} R=${tc.RARE} E=${tc.EPIC} L=${tc.LEGENDARY}`);
+    ach.onPractice(s.achUid, { words: s.words.length }); // batch 80
   }
   return practiceSummary(s);
 }
@@ -686,6 +707,7 @@ app.post('/practice/start', (req, res) => {
     alphabet: new Set(), alphabetClears: 0, // multiplayer-parity tracker: 26 letters = +1 life
     lastActivity: now, finished: false,
   };
+  s.achUid = readSession(req)?.uid ?? null; // batch 80: achievements only; Practice still writes no stats
   practiceNextPrompt(s);
   practiceSessions.set(id, s);
   res.json({ sessionId: id, prompt: s.prompt, settings, timerMs: s.effTimerMs, round: s.round, lives: s.lives, score: 0, alphabet: [] });
@@ -1031,6 +1053,7 @@ app.post('/me/friends/:action', async (req, res) => {
         if (quiet) friendsNudge(other);
         else { if (result === 'sent') friendNudgeAt.set(key, now); friendsNudge(other, { kind: result === 'sent' ? 'request' : 'accepted', fromId: uid, fromName: await myName() }); }
         friendsNudge(uid);
+        if (result === 'accepted') { ach.onFriends(uid); ach.onFriends(other); } // batch 80
       }
       // 'unavailable' covers missing and locked accounts alike.
       return res.json({ result });
@@ -1041,6 +1064,7 @@ app.post('/me/friends/:action', async (req, res) => {
       const ok = await storage.friendRespond(uid, other, accept);
       // A decline is silent for the requester: their list is not even refreshed.
       if (ok) { friendsNudge(uid); if (accept) friendsNudge(other, { kind: 'accepted', fromId: uid, fromName: await myName() }); }
+      if (ok && accept) { ach.onFriends(uid); ach.onFriends(other); } // batch 80
       return res.json({ ok });
     }
     if (action === 'remove') {
@@ -1234,6 +1258,7 @@ app.post('/claim', async (req, res) => {
   if (!deviceId) return res.json({ claimed: 0 });
   try {
     const r = await storage.claimDevice(deviceId, uid);
+    if (r.words > 0) ach.refresh(uid); // batch 80: claimed history counts toward achievements
     res.json({ claimed: r.words });
   } catch (err) {
     console.error('POST /claim failed:', err.message);
@@ -1401,6 +1426,50 @@ app.post('/report', async (req, res) => {
   }
 });
 
+// ── Achievements (batch 80) ───────────────────────────────────────────────────
+// The caller's own list: the whole catalogue with earned state and progress.
+// Hidden achievements stay masked until earned. Accounts only.
+app.get('/me/achievements', async (req, res) => {
+  const uid = requireUser(req, res);
+  if (uid == null) return;
+  try {
+    const view = await ach.view(uid);
+    if (!view) return res.json({ available: false });
+    res.json({ available: true, ...view });
+  } catch (err) {
+    console.error('GET /me/achievements failed:', err.message);
+    res.json({ available: false });
+  }
+});
+// Admin: unlock counts per achievement, and a manual history backfill (safe to
+// repeat; one run at a time; paced so it never crowds the game's queries).
+app.get('/admin/api/achievements', adminRead(async () => {
+  const d = await storage.achAdminCounts();
+  const n = new Map(d.counts.map(r => [r.id, r.n]));
+  return {
+    accounts: d.accounts, earners: d.earners, unlocks: d.unlocks, backfill: achBackfillState,
+    achievements: achievements.CATALOGUE.map(c => ({ id: c.id, name: c.name, category: c.category, tier: c.tier, hidden: c.hidden, count: n.get(c.id) || 0 })),
+  };
+}));
+let achBackfillState = { running: false, last: null };
+app.post('/admin/api/achievements/backfill', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+  if (achBackfillState.running) return res.json({ ok: false, running: true });
+  achBackfillState = { running: true, last: achBackfillState.last };
+  res.json({ ok: true, running: true });
+  try {
+    const r = await ach.backfillAll();
+    achBackfillState = { running: false, last: { at: new Date().toISOString(), ...r } };
+    console.log(`achievements backfill: ${r.accounts} accounts, ${r.awarded} awarded, ${r.failed} failed`);
+    storage.adminLogAction({ adminId, action: 'achievements_backfill', targetUserId: null, detail: r }).catch(() => {});
+  } catch (err) {
+    achBackfillState = { running: false, last: { at: new Date().toISOString(), error: true } };
+    console.error('achievements backfill failed:', err.message);
+  }
+});
+
 // ── Career (batch 42) ─────────────────────────────────────────────────────────
 // Own career. A valid session makes the identity the account (the deviceId param
 // is then used only for the unclaimed-words banner); otherwise it is the guest
@@ -1536,7 +1605,10 @@ app.get('/career/player/:id', async (req, res) => {
     const payload = await storage.careerStats({ userId: id });
     if (!payload) return res.json({ available: false });
     const { trophies, legendaries } = await trophiesAndWall({ userId: id }, payload);
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries });
+    // Batch 80: earned achievements are public (earned ones only, never progress).
+    let earnedAchievements = { total: achievements.CATALOGUE.length, earned: [] };
+    try { earnedAchievements = achievements.publicView(await storage.achEarned(id)); } catch (e) { console.error('achievements read failed:', e.message); }
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -2512,6 +2584,16 @@ function endGame(code, winner) {
     const uids = [...(game.seatUserIds || []), ...game.players.map(p => p.userId)].filter(u => u != null);
     if (uids.length >= 2) storage.recordPlayedWith(uids).catch(err => console.error('played_with insert failed:', err.message));
   }
+  // Batch 80: achievements for the signed-in seats still in the game.
+  ach.onGameEnd({
+    mode: game.mode, quickplay: !!room.quickplay, seats: Math.max(game.players.length, game.seatCount || 0),
+    real: !!(game.usedWords && game.usedWords.size > 0),
+    seatUids: [...(game.seatUserIds || [])], // everyone signed in who started, for games with friends
+    players: game.players.filter(p => p.userId != null).map(p => ({
+      uid: p.userId, won: !!winner && p.id === winner.id, lives: p.lives, words: p.stats.words.length,
+      livesLost: p.stats.livesLost, extraLives: p.stats.extraLives, longestStreak: p.stats.longestStreak,
+    })),
+  });
 
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
@@ -2853,6 +2935,7 @@ function beginGame(code) {
       started: true,
       gameId: randomUUID(),
       seatUserIds: new Set(seats.map(x => x.userId).filter(u => u != null)), // batch 62
+      seatCount: seats.length, // batch 80: players at the start (leavers are spliced out later)
       mode: 'scramble',
       settings: { ...room.settings },
       usedWords: new Set(),   // every claimed word this game (prior rounds + this one)
@@ -2884,6 +2967,7 @@ function beginGame(code) {
     started: true,
     gameId: randomUUID(), // one id per game instance, for word events
     seatUserIds: new Set(seats.map(x => x.userId).filter(u => u != null)), // batch 62
+    seatCount: seats.length, // batch 80: players at the start (leavers are spliced out later)
     mode, // 'classic' | 'sabotage' (scramble returned above)
     settings: { ...room.settings },
     usedWords: new Set(),
@@ -3028,6 +3112,7 @@ io.on('connection', (socket) => {
   socket.data.uid = readSessionFromCookieHeader(socket.handshake.headers.cookie || '')?.uid ?? null;
   if (socket.data.uid != null) socket.data.uid = Number(socket.data.uid);
   presenceAdd(socket.data.uid, socket.id); // batch 63
+  ach.warm(socket.data.uid); // batch 80
   socket.emit('sabotage_online', { count: sabotageOnlineCount() }); // correct landing card at once
 
   // Clients on the landing page subscribe to the public lobby feed.
@@ -3136,6 +3221,7 @@ io.on('connection', (socket) => {
     socket.data.roomCode = upper;
     socket.data.name = name;
     socket.emit('room_joined', { code: upper, socketId: socket.id, mode: room.settings.mode, quickplay: !!room.quickplay });
+    ach.onJoin(socket.data.uid, upper); // batch 80: an accepted room invite
     touch(upper);
     broadcastRoom(upper);
     broadcastLobby();
@@ -3470,7 +3556,7 @@ io.on('connection', (socket) => {
         s.emit('room_invite', { fromId: from, fromName, code, mode: room.settings.mode });
         delivered++;
       }
-      if (delivered) { inbox.push(now); inviteInbox.set(to, inbox); }
+      if (delivered) { inbox.push(now); inviteInbox.set(to, inbox); ach.noteInvite(from, to, code); } // batch 80: credited if they join
       reply(delivered > 0, delivered > 0 ? null : (busy ? 'busy' : 'already_here'));
     } catch (err) {
       console.error('invite failed:', err.message);

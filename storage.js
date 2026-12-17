@@ -204,6 +204,22 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, blocked_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks (blocked_id)`,
+  // Batch 80: achievements (accounts only). One row per earned achievement, and
+  // one row per progress counter. The catalogue itself lives in achievements.js.
+  `CREATE TABLE IF NOT EXISTS achievements_earned (
+    user_id BIGINT NOT NULL,
+    achievement_id TEXT NOT NULL,
+    earned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, achievement_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ach_earned_id ON achievements_earned (achievement_id)`,
+  `CREATE TABLE IF NOT EXISTS achievement_progress (
+    user_id BIGINT NOT NULL,
+    stat TEXT NOT NULL,
+    value BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, stat)
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -1348,6 +1364,147 @@ function createPgBackend(url) {
         date: r.day ? new Date(r.day).toISOString().slice(0, 10) : null,
       }));
     },
+    // ── Achievements (batch 80) ── accounts only. achievements.js decides what
+    // the numbers mean; these methods only read and write them.
+    // Everything stored for one account, or null when the account is missing.
+    async achLoad(uid) {
+      const acct = (await pool.query(`SELECT 1 FROM accounts WHERE id = $1`, [uid])).rowCount;
+      if (!acct) return null;
+      const [c, e] = await Promise.all([
+        pool.query(`SELECT stat, value FROM achievement_progress WHERE user_id = $1`, [uid]),
+        pool.query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]),
+      ]);
+      const counters = {};
+      for (const r of c.rows) counters[r.stat] = Number(r.value);
+      return { counters, earned: e.rows.map(r => ({ id: r.achievement_id, earned_at: r.earned_at })) };
+    },
+    // Write changed counters (absolute values) and award ids. Returns only the
+    // ids that were not already earned: [{ id, earned_at }].
+    async achSave(uid, counters, earnedIds) {
+      const stats = Object.keys(counters || {});
+      if (stats.length) {
+        await pool.query(
+          `INSERT INTO achievement_progress (user_id, stat, value)
+           SELECT $1, s, v FROM unnest($2::text[], $3::bigint[]) AS t(s, v)
+           ON CONFLICT (user_id, stat) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+          [uid, stats, stats.map(k => Math.floor(Number(counters[k]) || 0))]
+        );
+      }
+      if (!earnedIds || !earnedIds.length) return [];
+      const r = await pool.query(
+        `INSERT INTO achievements_earned (user_id, achievement_id)
+         SELECT $1, unnest($2::text[])
+         ON CONFLICT (user_id, achievement_id) DO NOTHING
+         RETURNING achievement_id, earned_at`,
+        [uid, earnedIds]
+      );
+      return r.rows.map(x => ({ id: x.achievement_id, earned_at: x.earned_at }));
+    },
+    async achEarned(uid) {
+      const r = await pool.query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]);
+      return r.rows.map(x => ({ id: x.achievement_id, earned_at: x.earned_at }));
+    },
+    // Friend and co-player numbers for one account; `others` are the accounts
+    // in the game that just ended (friendsHere = how many of them are friends).
+    async achSocial(uid, others) {
+      const ids = (others || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+      const r = (await pool.query(
+        `SELECT
+           (SELECT COUNT(*) FROM friends WHERE status = 'accepted' AND (a = $1 OR b = $1))::int AS friends,
+           (SELECT COUNT(*) FROM played_with WHERE user_id = $1)::int AS co_players,
+           (SELECT COUNT(*) FROM friends WHERE status = 'accepted'
+              AND ((a = $1 AND b = ANY($2::bigint[])) OR (b = $1 AND a = ANY($2::bigint[]))))::int AS friends_here`,
+        [uid, ids]
+      )).rows[0];
+      return { friends: r.friends, coPlayers: r.co_players, friendsHere: r.friends_here };
+    },
+    // What the older tables already know about one account, in the counter
+    // names achievements.js uses. Read-only. Wins, lives, alphabet clears,
+    // invites, Practice and Quick Play were never recorded, so they are absent.
+    // Only rows from before `before` count: anything later is tracked live, so
+    // a row written while this runs is never counted twice.
+    async achHistory(uid, before) {
+      const p = [uid, before || new Date()];
+      const w = (await pool.query(`
+        SELECT COUNT(*)::int AS words,
+               COALESCE(SUM(points), 0)::bigint AS points,
+               COALESCE(MAX(points), 0)::int AS best_word_points,
+               COALESCE(MAX(length(word)), 0)::int AS longest_word,
+               COUNT(*) FILTER (WHERE length(word) >= 12)::int AS long_words,
+               COUNT(*) FILTER (WHERE tier = 'RARE')::int AS rare_words,
+               COUNT(*) FILTER (WHERE tier = 'EPIC')::int AS epic_words,
+               COUNT(*) FILTER (WHERE tier = 'LEGENDARY')::int AS legendary_words,
+               COUNT(*) FILTER (WHERE word LIKE '%q%')::int AS q_words,
+               COUNT(*) FILTER (WHERE word LIKE '%z%')::int AS z_words,
+               COUNT(*) FILTER (WHERE word LIKE '%x%')::int AS x_words,
+               COUNT(*) FILTER (WHERE word LIKE '%j%')::int AS j_words,
+               COUNT(*) FILTER (WHERE word LIKE '%q%' AND word LIKE '%z%')::int AS qz_words,
+               COUNT(*) FILTER (WHERE word LIKE '%a%' AND word LIKE '%e%' AND word LIKE '%i%' AND word LIKE '%o%' AND word LIKE '%u%')::int AS vowel_words,
+               COUNT(*) FILTER (WHERE word !~ '[aeiou]')::int AS novowel_words,
+               COUNT(*) FILTER (WHERE length(word) >= 5 AND word = reverse(word))::int AS palindromes,
+               COUNT(*) FILTER (WHERE ms >= 0 AND ms < 2000)::int AS quick_words,
+               COUNT(*) FILTER (WHERE ms >= 0 AND ms < 500)::int AS blink_words,
+               COUNT(*) FILTER (WHERE ms >= 0 AND ms < 3000 AND length(word) >= 12)::int AS speed_long,
+               COUNT(*) FILTER (WHERE word = 'bomb')::int AS w_bomb,
+               COUNT(*) FILTER (WHERE word LIKE '%party%')::int AS w_party,
+               COUNT(*) FILTER (WHERE prompt IS NOT NULL AND word = lower(prompt))::int AS w_literal,
+               COUNT(DISTINCT game_id) FILTER (WHERE mode = 'multiplayer')::int AS classic_games,
+               COUNT(DISTINCT game_id) FILTER (WHERE mode = 'scramble')::int AS scramble_games,
+               COUNT(DISTINCT game_id) FILTER (WHERE mode = 'sabotage')::int AS duel_games
+        FROM word_events WHERE user_id = $1 AND played_at < $2
+      `, p)).rows[0];
+      const d = (await pool.query(`
+        WITH d AS (SELECT DISTINCT (played_at AT TIME ZONE 'UTC')::date AS day FROM word_events WHERE user_id = $1 AND played_at < $2),
+        g AS (SELECT day, day - (ROW_NUMBER() OVER (ORDER BY day))::int AS grp FROM d),
+        isl AS (SELECT grp, MAX(day) AS e, COUNT(*)::int AS len FROM g GROUP BY grp)
+        SELECT (SELECT COUNT(*) FROM d)::int AS days_played,
+               (SELECT COALESCE(MAX(len), 0) FROM isl)::int AS day_streak_best,
+               (SELECT (e - DATE '1970-01-01') FROM isl ORDER BY e DESC LIMIT 1)::int AS last_day,
+               (SELECT len FROM isl ORDER BY e DESC LIMIT 1)::int AS day_streak
+      `, p)).rows[0];
+      // Only the first scoring run of each date counts (same rule as live).
+      const r = (await pool.query(`
+        WITH f AS (SELECT DISTINCT ON (date_int) date_int, score, round_reached, jsonb_array_length(words) AS n
+                   FROM daily_runs WHERE user_id = $1 AND created_at < $2 AND score > 0 AND date_int BETWEEN 20200101 AND 99991231
+                   ORDER BY date_int, created_at, id),
+        dd AS (SELECT to_date(date_int::text, 'YYYYMMDD') AS day, score, round_reached, n FROM f),
+        g AS (SELECT day, day - (ROW_NUMBER() OVER (ORDER BY day))::int AS grp FROM dd),
+        isl AS (SELECT grp, MAX(day) AS e, COUNT(*)::int AS len FROM g GROUP BY grp)
+        SELECT (SELECT COUNT(*) FROM dd)::int AS dailies,
+               (SELECT COALESCE(MAX(score), 0) FROM dd)::int AS daily_best_score,
+               (SELECT COALESCE(MAX(round_reached), 0) FROM dd)::int AS daily_best_round,
+               (SELECT COUNT(*) FROM dd WHERE n >= 30)::int AS daily_perfects,
+               (SELECT COUNT(*) FROM dd WHERE score > 0 AND score % 100 = 0)::int AS daily_round_score,
+               (SELECT COALESCE(MAX(len), 0) FROM isl)::int AS daily_streak_best,
+               (SELECT (e - DATE '1970-01-01') FROM isl ORDER BY e DESC LIMIT 1)::int AS daily_last_day,
+               (SELECT len FROM isl ORDER BY e DESC LIMIT 1)::int AS daily_streak
+      `, p)).rows[0];
+      const s = (await pool.query(`
+        SELECT
+          (SELECT COUNT(*) FROM friends WHERE status = 'accepted' AND COALESCE(accepted_at, created_at) < $2 AND (a = $1 OR b = $1))::int AS friends,
+          (SELECT COUNT(*) FROM played_with WHERE user_id = $1 AND last_at < $2)::int AS co_players,
+          (SELECT COALESCE(SUM(pw.games), 0) FROM played_with pw
+             JOIN friends f ON f.status = 'accepted' AND COALESCE(f.accepted_at, f.created_at) < $2 AND f.a = LEAST(pw.user_id, pw.other_id) AND f.b = GREATEST(pw.user_id, pw.other_id)
+            WHERE pw.user_id = $1 AND pw.last_at < $2)::int AS friend_games
+      `, p)).rows[0];
+      const out = { ...w, ...d, ...r, ...s };
+      for (const k of Object.keys(out)) out[k] = Number(out[k]) || 0;
+      out.games = out.classic_games + out.scramble_games + out.duel_games;
+      return out;
+    },
+    async achAccountIds() {
+      return (await pool.query(`SELECT id FROM accounts ORDER BY id`)).rows.map(r => Number(r.id));
+    },
+    // Admin: how many accounts hold each achievement.
+    async achAdminCounts() {
+      const [c, t] = await Promise.all([
+        pool.query(`SELECT achievement_id AS id, COUNT(*)::int AS n FROM achievements_earned GROUP BY achievement_id`),
+        pool.query(`SELECT (SELECT COUNT(*) FROM accounts)::int AS accounts,
+                           (SELECT COUNT(DISTINCT user_id) FROM achievements_earned)::int AS earners,
+                           (SELECT COUNT(*) FROM achievements_earned)::int AS unlocks`),
+      ]);
+      return { counts: c.rows, ...t.rows[0] };
+    },
   };
 }
 
@@ -1474,6 +1631,14 @@ function createMemoryBackend() {
     async distinctWords() { return []; },
     async hasTrophy() { return false; },
     async careerSummary() { return { words: 0, legendaries: 0 }; },
+    // ── Achievements (batch 80) ── postgres-only, same posture as accounts.
+    async achLoad() { return null; },
+    async achSave() { return []; },
+    async achEarned() { return []; },
+    async achSocial() { return { friends: 0, coPlayers: 0, friendsHere: 0 }; },
+    async achHistory() { return null; },
+    async achAccountIds() { return []; },
+    async achAdminCounts() { return { counts: [], accounts: 0, earners: 0, unlocks: 0 }; },
   };
 }
 

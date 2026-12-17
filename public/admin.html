@@ -78,7 +78,7 @@
 (() => {
   const main = document.getElementById('main');
   const nav = document.getElementById('nav');
-  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['log', 'Log']];
+  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['log', 'Log']];
   let tab = (location.hash || '#overview').slice(1);
   if (!TABS.some(t => t[0] === tab)) tab = 'overview';
   let counts = { reports: 0, feedback: 0 };
@@ -439,6 +439,30 @@
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions'); a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
           tr.appendChild(td(a));
+          return tr;
+        }));
+      } else if (tab === 'achievements') { // batch 80: unlock counts, most earned first
+        const d = await api('/admin/api/achievements'); if (stale()) return;
+        main.innerHTML = '';
+        const never = d.achievements.filter(a => !a.count).length;
+        main.appendChild(el('p', 'muted', num(d.unlocks) + ' unlocks across ' + num(d.earners) + ' of ' + num(d.accounts) + ' accounts. ' + num(never) + ' of ' + num(d.achievements.length) + ' achievements have never been earned.'));
+        const bf = el('div', 'actions');
+        bf.appendChild(btn(d.backfill && d.backfill.running ? 'Backfill running' : 'Backfill from history', () => api('/admin/api/achievements/backfill', {})));
+        main.appendChild(bf);
+        const last = d.backfill && d.backfill.last;
+        main.appendChild(el('p', 'muted', d.backfill && d.backfill.running ? 'A backfill is running. Reload this tab to see the result.'
+          : last ? (last.error ? 'Last backfill failed (' + fmtDate(last.at) + ').' : 'Last backfill ' + fmtDate(last.at) + ': ' + num(last.accounts) + ' accounts checked, ' + num(last.awarded) + ' awarded, ' + num(last.failed) + ' failed.')
+          : 'Backfill works out what existing accounts already earned from their history. It is safe to run again.'));
+        const rows = d.achievements.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+        main.appendChild(table(['Achievement', 'Category', 'Tier', 'Earned by', 'Share of accounts'], rows, r => {
+          const tr = el('tr');
+          const name = el('div'); name.appendChild(document.createTextNode(r.name));
+          if (r.hidden) { name.appendChild(document.createTextNode(' ')); name.appendChild(el('span', 'tag', 'hidden')); }
+          tr.appendChild(td(name));
+          tr.appendChild(td(r.category, 'muted'));
+          tr.appendChild(td(r.tier, 'muted'));
+          tr.appendChild(td(num(r.count)));
+          tr.appendChild(td(d.accounts ? (Math.round(1000 * r.count / d.accounts) / 10) + '%' : '-', 'muted'));
           return tr;
         }));
       } else if (tab === 'log') {
