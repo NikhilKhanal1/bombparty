@@ -902,6 +902,13 @@ function userPayload(acct) {
 // other side's open tabs get a 'friends_changed' nudge so lists stay current.
 const FRIEND_REQ_MAX = 20, FRIEND_REQ_WINDOW_MS = 60 * 60 * 1000;
 const friendReqLog = new Map(); // uid -> [at]
+const friendNudgeAt = new Map(); // "from:to" -> last time `to` was shown a request notice from `from`
+const FRIEND_NUDGE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+// Ids arrive as JSON numbers or digit strings only (true, [15], 1e300 are refused).
+function cleanId(v) {
+  const n = typeof v === 'number' ? v : (typeof v === 'string' && /^\d{1,15}$/.test(v) ? Number(v) : NaN);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
 function friendsNudge(uid, payload) {
   for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('friends_changed', payload || {}); }
 }
@@ -922,17 +929,18 @@ app.get('/me/friends', async (req, res) => {
 });
 app.get('/me/friends/status', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
-  const other = Number(req.query.id);
-  if (!Number.isInteger(other) || other <= 0 || other === uid) return res.json({ status: 'none' });
+  const other = cleanId(req.query.id);
+  if (other == null || other === uid) return res.json({ status: 'none' });
   try { res.json({ status: await storage.friendStatus(uid, other) }); }
   catch (err) { res.status(503).json({ error: 'unavailable' }); }
 });
 app.post('/me/friends/:action', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   const action = req.params.action;
-  const other = Number(req.body && req.body.userId);
-  if (!Number.isInteger(other) || other <= 0 || other === uid) return res.status(400).json({ error: 'invalid' });
+  const other = cleanId(req.body && req.body.userId);
+  if (other == null || other === uid) return res.status(400).json({ error: 'invalid' });
   try {
+    const myName = async () => { try { const a = await storage.getAccount(uid); if (a && isAllowedIdentityText(a.displayName || '')) return a.displayName; } catch (e) { /* cosmetic */ } return 'Player'; };
     if (action === 'request') {
       if (await storage.isLocked(uid)) return res.status(403).json({ error: 'locked' });
       const now = Date.now();
@@ -941,23 +949,32 @@ app.post('/me/friends/:action', async (req, res) => {
       log.push(now); friendReqLog.set(uid, log);
       const result = await storage.friendRequest(uid, other);
       if (result === 'sent' || result === 'accepted') {
-        let fromName = 'Player';
-        try { const a = await storage.getAccount(uid); if (a && isAllowedIdentityText(a.displayName || '')) fromName = a.displayName; } catch (e) { /* name is cosmetic */ }
-        friendsNudge(other, { kind: result === 'sent' ? 'request' : 'accepted', fromId: uid, fromName });
+        // A request notice reaches the same person from the same sender at most once
+        // a day (cancel and re-request cannot be used to spam toasts); the list still refreshes.
+        const key = uid + ':' + other;
+        const quiet = result === 'sent' && now - (friendNudgeAt.get(key) || 0) < FRIEND_NUDGE_COOLDOWN_MS;
+        if (quiet) friendsNudge(other);
+        else { if (result === 'sent') friendNudgeAt.set(key, now); friendsNudge(other, { kind: result === 'sent' ? 'request' : 'accepted', fromId: uid, fromName: await myName() }); }
         friendsNudge(uid);
       }
       // 'unavailable' covers missing and locked accounts alike.
       return res.json({ result });
     }
     if (action === 'respond') {
-      const accept = !!(req.body && req.body.accept);
+      const accept = req.body && req.body.accept === true;
+      if (accept && await storage.isLocked(uid)) return res.status(403).json({ error: 'locked' });
       const ok = await storage.friendRespond(uid, other, accept);
-      if (ok) { friendsNudge(uid); if (accept) friendsNudge(other, { kind: 'accepted', fromId: uid }); else friendsNudge(other); }
+      // A decline is silent for the requester: their list is not even refreshed.
+      if (ok) { friendsNudge(uid); if (accept) friendsNudge(other, { kind: 'accepted', fromId: uid, fromName: await myName() }); }
       return res.json({ ok });
     }
     if (action === 'remove') {
       const ok = await storage.friendRemove(uid, other);
-      if (ok) { friendsNudge(uid); friendsNudge(other); }
+      if (ok) {
+        // Old unread messages should not come back as a badge if they re-friend.
+        storage.dmMarkRead(uid, other).catch(() => {}); storage.dmMarkRead(other, uid).catch(() => {});
+        friendsNudge(uid); friendsNudge(other);
+      }
       return res.json({ ok });
     }
     res.status(404).json({ error: 'unknown_action' });
@@ -969,6 +986,23 @@ app.post('/me/friends/:action', async (req, res) => {
 // so removing a friend ends the conversation.
 const DM_MAX_CHARS = 500, DM_RATE_MAX = 10, DM_RATE_WINDOW_MS = 10000;
 const dmRate = new Map(); // uid -> [at]
+// Tell every tab of `uid` that the thread with `other` is read, so badges agree.
+function dmReadNudge(uid, other) {
+  for (const sid of onlineUsers.get(uid) || []) { const s = io.sockets.sockets.get(sid); if (s) s.emit('dm_read', { userId: other }); }
+}
+// Messages older than this are deleted (checked at boot and daily).
+const DM_RETENTION_DAYS = 180;
+function dmPrune() { storage.dmPrune(DM_RETENTION_DAYS).catch(err => console.error('dm prune failed:', err.message)); }
+setTimeout(dmPrune, 60 * 1000).unref();
+setInterval(dmPrune, 24 * 60 * 60 * 1000).unref();
+// Message text: no NULs (Postgres rejects them), capped without splitting an
+// emoji, and not made only of invisible characters.
+function cleanDmText(raw) {
+  let t = String(raw).replace(/\u0000/g, '').trim().slice(0, DM_MAX_CHARS);
+  if (/[\uD800-\uDBFF]$/.test(t)) t = t.slice(0, -1);
+  if (!t.replace(/[\s\u200B-\u200F\u2060\uFEFF]/g, '')) return '';
+  return t;
+}
 app.get('/me/dm/unread', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   try { res.json({ unread: await storage.dmUnread(uid) }); }
@@ -976,23 +1010,24 @@ app.get('/me/dm/unread', async (req, res) => {
 });
 app.get('/me/dm/thread', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
-  const other = Number(req.query.id);
-  const before = req.query.before ? Number(req.query.before) : null;
-  if (!Number.isInteger(other) || other <= 0 || other === uid) return res.status(400).json({ error: 'invalid' });
-  if (before != null && (!Number.isInteger(before) || before <= 0)) return res.status(400).json({ error: 'invalid' });
+  const other = cleanId(req.query.id);
+  const before = req.query.before === undefined ? null : cleanId(req.query.before);
+  if (other == null || other === uid) return res.status(400).json({ error: 'invalid' });
+  if (req.query.before !== undefined && before == null) return res.status(400).json({ error: 'invalid' });
   try {
     if (!(await storage.areFriends(uid, other))) return res.status(403).json({ error: 'not_friends' });
     const messages = await storage.dmThread(uid, other, before, 50);
     await storage.dmMarkRead(uid, other);
+    dmReadNudge(uid, other);
     res.json({ messages });
   } catch (err) { console.error('GET /me/dm/thread failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 app.post('/me/dm/read', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
-  const other = Number(req.body && req.body.userId);
-  if (!Number.isInteger(other) || other <= 0) return res.status(400).json({ error: 'invalid' });
-  try { await storage.dmMarkRead(uid, other); res.json({ ok: true }); }
-  catch (err) { res.status(503).json({ error: 'unavailable' }); }
+  const other = cleanId(req.body && req.body.userId);
+  if (other == null) return res.status(400).json({ error: 'invalid' });
+  try { await storage.dmMarkRead(uid, other); dmReadNudge(uid, other); res.json({ ok: true }); }
+  catch (err) { console.error('POST /me/dm/read failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
 
 // Batch 62: the signed-in player's recent co-players (groundwork for friends).
@@ -1589,6 +1624,7 @@ setInterval(() => { // drop stale invite bookkeeping so the maps never grow with
   const now = Date.now();
   for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
   for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
+  for (const [k, t] of friendNudgeAt) if (now - t > FRIEND_NUDGE_COOLDOWN_MS) friendNudgeAt.delete(k);
   for (const [k, v] of friendReqLog) { const f = v.filter(t => now - t < FRIEND_REQ_WINDOW_MS); if (f.length) friendReqLog.set(k, f); else friendReqLog.delete(k); }
   for (const [k, v] of inviteInbox) { const f = v.filter(t => now - t < INVITE_RATE_WINDOW_MS); if (f.length) inviteInbox.set(k, f); else inviteInbox.delete(k); }
 }, 60000).unref();
@@ -3337,11 +3373,11 @@ io.on('connection', (socket) => {
     const done = (r) => { if (typeof ack === 'function') ack(r); };
     try {
       const from = socket.data.uid;
-      const to = Number(payload && payload.toUserId);
+      const to = cleanId(payload && payload.toUserId);
       const raw = payload && payload.text;
       if (from == null) return done({ ok: false, reason: 'sign_in' });
-      if (!Number.isInteger(to) || to <= 0 || to === from || typeof raw !== 'string') return done({ ok: false, reason: 'invalid' });
-      const text = raw.trim().slice(0, DM_MAX_CHARS);
+      if (to == null || to === from || typeof raw !== 'string') return done({ ok: false, reason: 'invalid' });
+      const text = cleanDmText(raw);
       if (!text) return done({ ok: false, reason: 'invalid' });
       const now = Date.now();
       const recent = (dmRate.get(from) || []).filter(t => now - t < DM_RATE_WINDOW_MS);
