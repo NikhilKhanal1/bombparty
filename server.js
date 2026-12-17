@@ -949,7 +949,9 @@ app.get('/me/friends', async (req, res) => {
     const me = await storage.getAccount(uid);
     const locked = !!(me && me.locked);
     const hide = hiddenIds(f.friends);
-    res.json({ me: { appearOffline: !!(me && me.appearOffline) },
+    const blocked = await storage.getBlocks(uid);
+    res.json({ me: { appearOffline: !!(me && me.appearOffline), blocked: blocked.map(p => p.id) },
+      blocked: blocked.map(p => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player' })),
       friends: f.friends.map(p => ({ ...friendView(p), room: (locked || hide.has(p.id)) ? null : friendRoom(p.id) })), incoming: f.incoming.map(hidden), outgoing: f.outgoing.map(hidden) });
   } catch (err) { console.error('GET /me/friends failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
@@ -968,12 +970,42 @@ app.post('/me/appear-offline', async (req, res) => {
     res.json({ appearOffline: req.body.on });
   } catch (err) { console.error('POST /me/appear-offline failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
 });
+// ── Batch 70: block list ──
+// Blocking ends the friendship, and stops friend requests and invites in both
+// directions. The blocked player is never told: to them it looks like the
+// account is unavailable.
+const blockLog = new Map(); // uid -> [at]
+app.get('/me/blocks', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  try { res.json({ blocked: (await storage.getBlocks(uid)).map(p => ({ ...p, name: isAllowedIdentityText(p.name) ? p.name : 'Player' })) }); }
+  catch (err) { console.error('GET /me/blocks failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.post('/me/blocks', async (req, res) => {
+  const uid = friendAuth(req, res); if (uid == null) return;
+  const other = cleanId(req.body && req.body.userId);
+  if (other == null || other === uid || !req.body || typeof req.body.on !== 'boolean') return res.status(400).json({ error: 'invalid' });
+  const now = Date.now();
+  const log = (blockLog.get(uid) || []).filter(t => now - t < 60000);
+  if (log.length >= 20) { blockLog.set(uid, log); return res.status(429).json({ error: 'rate' }); }
+  log.push(now); blockLog.set(uid, log);
+  try {
+    const ok = req.body.on ? await storage.blockUser(uid, other) : await storage.unblockUser(uid, other);
+    // Only the caller's tabs refresh. The other side gets a plain list refresh
+    // when a friendship ended (same as an unfriend), and nothing on unblock.
+    friendsNudge(uid);
+    if (ok && req.body.on) friendsNudge(other);
+    res.json({ ok });
+  } catch (err) { console.error('POST /me/blocks failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
 app.get('/me/friends/status', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
   const other = cleanId(req.query.id);
   if (other == null || other === uid) return res.json({ status: 'none' });
-  try { res.json({ status: await storage.friendStatus(uid, other) }); }
-  catch (err) { res.status(503).json({ error: 'unavailable' }); }
+  try {
+    // `blocked` is only ever true for the caller's OWN block; being blocked is never revealed.
+    const mine = (await storage.getBlocks(uid)).some(p => p.id === other);
+    res.json({ status: mine ? 'none' : await storage.friendStatus(uid, other), blocked: mine });
+  } catch (err) { res.status(503).json({ error: 'unavailable' }); }
 });
 app.post('/me/friends/:action', async (req, res) => {
   const uid = friendAuth(req, res); if (uid == null) return;
@@ -1667,6 +1699,7 @@ setInterval(() => { // drop stale invite bookkeeping so the maps never grow with
   for (const [k, v] of dmRate) { const f = v.filter(t => now - t < DM_RATE_WINDOW_MS); if (f.length) dmRate.set(k, f); else dmRate.delete(k); }
   for (const [k, t] of friendNudgeAt) if (now - t > FRIEND_NUDGE_COOLDOWN_MS) friendNudgeAt.delete(k);
   for (const [k, v] of offlineToggleLog) { const f = v.filter(t => now - t < 60000); if (f.length) offlineToggleLog.set(k, f); else offlineToggleLog.delete(k); }
+  for (const [k, v] of blockLog) { const f = v.filter(t => now - t < 60000); if (f.length) blockLog.set(k, f); else blockLog.delete(k); }
   for (const [k, v] of friendReqLog) { const f = v.filter(t => now - t < FRIEND_REQ_WINDOW_MS); if (f.length) friendReqLog.set(k, f); else friendReqLog.delete(k); }
   for (const [k, v] of inviteInbox) { const f = v.filter(t => now - t < INVITE_RATE_WINDOW_MS); if (f.length) inviteInbox.set(k, f); else inviteInbox.delete(k); }
 }, 60000).unref();
@@ -3370,6 +3403,7 @@ io.on('connection', (socket) => {
       inviteLog.set(from, log);
       // Friends can always invite each other; otherwise you must have shared a game.
       if (!(await storage.areFriends(from, to)) && !(await storage.hasPlayedWith(from, to))) return reply(false, 'unavailable');
+      if (await storage.isBlockedEither(from, to)) return reply(false, 'unavailable'); // batch 70
       const acct = await storage.getAccount(from);
       if (!acct || acct.locked) return reply(false, 'not_allowed');
       const target = await storage.getAccount(to);

@@ -189,6 +189,14 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_dm_thread ON direct_messages (LEAST(from_id, to_id), GREATEST(from_id, to_id), id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_dm_unread ON direct_messages (to_id) WHERE read_at IS NULL`,
+  // Batch 70: block list. A block is one-directional in storage but applies both ways.
+  `CREATE TABLE IF NOT EXISTS blocks (
+    user_id BIGINT NOT NULL,
+    blocked_id BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, blocked_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks (blocked_id)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -454,10 +462,40 @@ function createPgBackend(url) {
     // Batch 65: friends. Returns 'sent' | 'accepted' | 'already' | 'pending' | 'unavailable' | 'limit'.
     // A declined request stays as a 'declined' row for 7 days: the same requester
     // gets a quiet 'pending' (no new notice to the other side) until then.
+    // Batch 70: block list.
+    async blockUser(uid, other) {
+      const t = await pool.query(`SELECT 1 FROM accounts WHERE id = $1`, [other]);
+      if (!t.rows.length) return false;
+      const n = await pool.query(`SELECT COUNT(*)::int AS n FROM blocks WHERE user_id = $1`, [uid]);
+      if (n.rows[0].n >= 500) return false;
+      await pool.query(`INSERT INTO blocks (user_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [uid, other]);
+      // Blocking ends any friendship or pending request between the two.
+      const [a, b] = uid < other ? [uid, other] : [other, uid];
+      await pool.query(`DELETE FROM friends WHERE a = $1 AND b = $2`, [a, b]);
+      await pool.query(`UPDATE direct_messages SET read_at = now() WHERE read_at IS NULL AND ((from_id = $1 AND to_id = $2) OR (from_id = $2 AND to_id = $1))`, [uid, other]);
+      return true;
+    },
+    async unblockUser(uid, other) {
+      const r = await pool.query(`DELETE FROM blocks WHERE user_id = $1 AND blocked_id = $2`, [uid, other]);
+      return r.rowCount > 0;
+    },
+    async isBlockedEither(a, b) {
+      const r = await pool.query(`SELECT 1 FROM blocks WHERE (user_id = $1 AND blocked_id = $2) OR (user_id = $2 AND blocked_id = $1)`, [a, b]);
+      return r.rows.length > 0;
+    },
+    async getBlocks(uid) {
+      const r = await pool.query(
+        `SELECT x.id, x.display_name, x.avatar_url, x.avatar_animal FROM blocks b JOIN accounts x ON x.id = b.blocked_id
+         WHERE b.user_id = $1 ORDER BY b.created_at DESC`, [uid]);
+      return r.rows.map(x => ({ id: Number(x.id), name: x.display_name, avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null }));
+    },
     async friendRequest(from, to) {
       const [a, b] = from < to ? [from, to] : [to, from];
       const t = await pool.query(`SELECT 1 FROM accounts WHERE id = $1 AND NOT locked`, [to]);
       if (!t.rows.length) return 'unavailable';
+      // Batch 70: a block in either direction looks the same as a missing account.
+      const bl = await pool.query(`SELECT 1 FROM blocks WHERE (user_id = $1 AND blocked_id = $2) OR (user_id = $2 AND blocked_id = $1)`, [from, to]);
+      if (bl.rows.length) return 'unavailable';
       for (let attempt = 0; attempt < 2; attempt++) {
         const cur = await pool.query(`SELECT requester, status, created_at FROM friends WHERE a = $1 AND b = $2`, [a, b]);
         if (cur.rows.length) {
@@ -580,6 +618,7 @@ function createPgBackend(url) {
         `SELECT p.other_id, p.games, p.last_at, a.display_name, a.avatar_url, a.avatar_animal, a.appear_offline
          FROM played_with p JOIN accounts a ON a.id = p.other_id
          WHERE p.user_id = $1 AND NOT a.locked
+           AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.user_id = $1 AND k.blocked_id = p.other_id) OR (k.user_id = p.other_id AND k.blocked_id = $1))
          ORDER BY p.last_at DESC, p.games DESC, p.other_id LIMIT $2`,
         [userId, Math.max(1, Math.min(50, limit | 0))]
       );
@@ -1304,6 +1343,10 @@ function createMemoryBackend() {
     async setAppearOffline() {},
     async hasPlayedWith() { return false; },
     async friendRequest() { return 'unavailable'; },
+    async blockUser() { return false; },
+    async unblockUser() { return false; },
+    async isBlockedEither() { return false; },
+    async getBlocks() { return []; },
     async friendRespond() { return false; },
     async friendRemove() { return false; },
     async areFriends() { return false; },
