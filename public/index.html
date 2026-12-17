@@ -3496,25 +3496,27 @@
     .dins-line { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
     .dins-line .dins-pct { color: var(--primary); }
     .dins-curve { width: 100%; height: auto; display: block; }
+    .dins-curve-wrap { position: relative; padding-bottom: 18px; }
+    .dins-you { position: absolute; bottom: 0; transform: translateX(-50%); font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: var(--text); white-space: nowrap; }
     .dins-sub { color: var(--text-muted); font-size: 13px; margin: -6px 0 12px; }
     #daily-rounds { max-width: 560px; margin: 0 auto 30px; text-align: left; }
     .drd-row { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--surface); }
     .drd-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; background: none; border: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
-    .drd-n { color: var(--text-muted); font-size: 12px; min-width: 22px; }
-    .drd-prompt { font-family: var(--font-pixel); font-size: 10px; letter-spacing: 1px; color: var(--text-muted); min-width: 44px; }
-    .drd-word { font-weight: 600; letter-spacing: 0.5px; }
+    .drd-n { flex: none; color: var(--text-muted); font-size: 12px; min-width: 22px; }
+    .drd-prompt { flex: none; font-family: var(--font-pixel); font-size: 10px; letter-spacing: 1px; color: var(--text-muted); min-width: 44px; }
+    .drd-word { font-weight: 600; letter-spacing: 0.5px; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .drd-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
     .drd-dot.tier-common { background: var(--text-muted); } .drd-dot.tier-uncommon { background: var(--success); }
     .drd-dot.tier-rare { background: var(--blue); } .drd-dot.tier-epic { background: var(--purple); } .drd-dot.tier-legendary { background: var(--gold-1); }
-    .drd-count { margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
-    .drd-only { margin-left: auto; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 8px; border-radius: 999px; color: var(--gold-text-2); border: 1px solid var(--gold-text-1); white-space: nowrap; }
+    .drd-count { flex: none; margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+    .drd-only { flex: none; margin-left: auto; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 8px; border-radius: 999px; color: var(--gold-text-2); border: 1px solid var(--gold-text-1); white-space: nowrap; }
     .drd-body { padding: 2px 12px 10px 44px; display: none; }
     .drd-row.open .drd-body { display: block; }
     .drd-ans { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; }
     .drd-ans.me { font-weight: 700; }
     .drd-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; max-width: 160px; }
     .drd-bar > span { display: block; height: 100%; background: var(--text-muted); }
-    .drd-ans-word { min-width: 120px; }
+    .drd-ans-word { flex: 0 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .drd-ans-n { color: var(--text-muted); font-size: 12px; min-width: 24px; text-align: right; }
     .drd-more { color: var(--text-muted); font-size: 12px; padding-top: 4px; }
     #daily-results #daily-result-score { margin: 14px 0 10px; }
@@ -9000,17 +9002,22 @@
     const dailyCurveEl = document.getElementById('daily-curve');
     const dailyRoundsWrap = document.getElementById('daily-rounds-wrap');
     const dailyRoundsEl = document.getElementById('daily-rounds');
+    let dailyInsightsSeq = 0;
     async function fetchDailyInsights(state) {
+      const seq = ++dailyInsightsSeq; // a newer render wins over a slower older response
       dailyCurveEl.hidden = true; dailyRoundsWrap.hidden = true;
       const myId = (state && state.sessionId) || dailySessionId || '';
+      if (!myId) return;
       try {
-        const res = await fetch('/daily/insights' + (myId ? '?id=' + encodeURIComponent(myId) : ''));
+        const res = await fetch('/daily/insights?id=' + encodeURIComponent(myId));
         if (!res.ok) return;
         const data = await res.json();
-        renderDailyCurve(data.scores || [], state.score);
-        renderDailyRounds(data.rounds || [], data.mine || (state.words || []).map((w, i) => ({ i, word: w.word, tier: w.tier, count: 1 })));
-        // Share text gains the percentile line once there are enough players to mean it.
-        const pct = dailyPercentile(data.scores || [], state.score);
+        if (seq !== dailyInsightsSeq) return;
+        if (state.date && data.date && data.date !== state.date) return; // day rolled over
+        if (!data.curve) return;
+        renderDailyCurve(data.curve);
+        renderDailyRounds(data.rounds || [], data.mine || []);
+        const pct = dailyPercentile(data.curve);
         if (pct != null && pct >= 50 && dailyCopyBtn._shareText) { // brag line only when it is one
           const lines = dailyCopyBtn._shareText.split('\n');
           if (!lines.some(l => l.startsWith('Better than'))) {
@@ -9020,57 +9027,55 @@
         }
       } catch (e) { /* insights are a bonus; the results screen stands without them */ }
     }
-    // Share of OTHER runs scoring strictly below mine. Null under 5 players.
-    function dailyPercentile(scores, mine) {
-      if (scores.length < 5) return null;
-      let below = 0, mineSeen = false;
-      for (const sc of scores) { if (sc < mine) below++; else if (sc === mine && !mineSeen) mineSeen = true; }
-      const others = scores.length - (mineSeen ? 1 : 0);
-      return others > 0 ? Math.round((below / others) * 100) : null;
+    // Share of the OTHER runs today scoring strictly below mine. Null under 5 players.
+    function dailyPercentile(c) {
+      if (!c || c.others < 4) return null;
+      return Math.round((c.below / c.others) * 100);
     }
-    function renderDailyCurve(scores, mine) {
+    function renderDailyCurve(c) {
       dailyCurveEl.innerHTML = '';
-      const n = scores.length;
-      if (!n) return;
+      const n = c.others + 1;
       const line = document.createElement('div'); line.className = 'dins-line';
-      const pct = dailyPercentile(scores, mine);
-      if (pct != null) {
+      const pct = dailyPercentile(c);
+      if (pct != null && pct > 0) {
         line.appendChild(document.createTextNode('Better than '));
         const b = document.createElement('span'); b.className = 'dins-pct'; b.textContent = pct + '%';
         line.appendChild(b);
-        line.appendChild(document.createTextNode(` of today's ${n} players`));
+        line.appendChild(document.createTextNode(` of the other ${c.others} players today`));
+      } else if (pct === 0) {
+        line.textContent = `Tough one. ${n} players have finished today.`;
       } else {
         line.textContent = n <= 1 ? "You're the first to finish today." : `You're one of the first ${n} players today.`;
       }
       dailyCurveEl.appendChild(line);
-      if (n >= 5) {
-        // Histogram of everyone's scores as a smoothed area, YOU marked.
-        const W = 520, H = 90, B = 24;
-        const max = Math.max(mine || 0, scores[n - 1], 1);
-        const bins = new Array(B).fill(0);
-        for (const sc of scores) bins[Math.min(B - 1, Math.floor((sc / max) * B))]++;
-        const sm = bins.map((v, i) => (0.25 * (bins[i - 1] || 0) + 0.5 * v + 0.25 * (bins[i + 1] || 0)));
+      if (pct != null) {
+        // Smoothed histogram of everyone's scores, YOU marked.
+        const W = 520, H = 90, B = c.bins.length;
+        const sm = c.bins.map((v, i) => (0.25 * (c.bins[i - 1] || 0) + 0.5 * v + 0.25 * (c.bins[i + 1] || 0)));
         const top = Math.max(...sm, 1);
         const pts = sm.map((v, i) => [(i + 0.5) / B * W, H - (v / top) * (H - 8)]);
         const ns = 'http://www.w3.org/2000/svg';
         const svg = document.createElementNS(ns, 'svg');
-        svg.setAttribute('viewBox', `0 0 ${W} ${H + 18}`); svg.setAttribute('class', 'dins-curve'); svg.setAttribute('role', 'img');
+        svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'dins-curve'); svg.setAttribute('role', 'img');
         svg.setAttribute('aria-label', `Score distribution of ${n} players with your score marked`);
         const d = `M0 ${H} L${pts.map(p => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L')} L${W} ${H} Z`;
         const area = document.createElementNS(ns, 'path'); area.setAttribute('d', d);
-        area.setAttribute('fill', 'color-mix(in srgb, var(--primary) 22%, transparent)'); area.setAttribute('stroke', 'var(--primary)'); area.setAttribute('stroke-width', '1.5');
+        area.setAttribute('fill', 'var(--primary)'); area.setAttribute('fill-opacity', '0.22');
+        area.setAttribute('stroke', 'var(--primary)'); area.setAttribute('stroke-width', '1.5');
         svg.appendChild(area);
         const base = document.createElementNS(ns, 'line'); base.setAttribute('x1', '0'); base.setAttribute('x2', String(W)); base.setAttribute('y1', String(H)); base.setAttribute('y2', String(H)); base.setAttribute('stroke', 'var(--border)');
         svg.appendChild(base);
-        const x = Math.min(W - 2, Math.max(2, (mine / max) * W));
+        const x = Math.min(W - 2, Math.max(2, (c.score / c.max) * W));
         const mark = document.createElementNS(ns, 'line'); mark.setAttribute('x1', String(x)); mark.setAttribute('x2', String(x)); mark.setAttribute('y1', '4'); mark.setAttribute('y2', String(H));
         mark.setAttribute('stroke', 'var(--text)'); mark.setAttribute('stroke-width', '2');
         svg.appendChild(mark);
-        const lbl = document.createElementNS(ns, 'text'); lbl.setAttribute('x', String(x)); lbl.setAttribute('y', String(H + 14));
-        lbl.setAttribute('text-anchor', x < 30 ? 'start' : (x > W - 30 ? 'end' : 'middle')); lbl.setAttribute('font-size', '11'); lbl.setAttribute('font-weight', '700'); lbl.setAttribute('fill', 'var(--text)');
-        lbl.textContent = 'YOU';
-        svg.appendChild(lbl);
-        dailyCurveEl.appendChild(svg);
+        const wrap = document.createElement('div'); wrap.className = 'dins-curve-wrap';
+        wrap.appendChild(svg);
+        // The YOU label is HTML so it stays readable at any width.
+        const you = document.createElement('div'); you.className = 'dins-you'; you.textContent = 'YOU';
+        you.style.left = (x / W * 100).toFixed(1) + '%';
+        wrap.appendChild(you);
+        dailyCurveEl.appendChild(wrap);
       }
       dailyCurveEl.hidden = false;
     }
@@ -9088,7 +9093,9 @@
         const dot = document.createElement('span'); dot.className = 'drd-dot tier-' + String(m.tier || 'COMMON').toLowerCase();
         const w = document.createElement('span'); w.className = 'drd-word'; w.textContent = String(m.word).toUpperCase();
         head.append(n, pr, dot, w);
-        if (m.count <= 1 && r.answered > 1) {
+        if (m.count == null) {
+          // Count unknown: show neither a stamp nor a number.
+        } else if (m.count <= 1 && r.answered > 1) {
           const only = document.createElement('span'); only.className = 'drd-only'; only.textContent = 'ONLY YOU';
           head.appendChild(only);
         } else {

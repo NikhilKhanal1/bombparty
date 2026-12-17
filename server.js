@@ -245,8 +245,8 @@ function endDaily(session, daily, req, reason) {
     id: session.id, name: session.name, score: session.score, round,
     completed: session.completed, bestWord: session.bestWord,
     words: session.words, tiles: session.tiles,
-  }).then(() => { insightsCache = null; }) // batch 60: a new run refreshes the curve
-    .catch(err => console.error('daily run save failed:', err.message));
+  }).catch(err => console.error('daily run save failed:', err.message));
+  insightsOnFinish(session); // batch 60: count the run in the live insights now
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
   for (const t of session.tiles) tc[t] = (tc[t] || 0) + 1;
@@ -405,65 +405,97 @@ app.get('/daily/leaderboard', async (req, res) => {
 // today's runs, cached for 60s; `mine` (with ?id=<sessionId>) adds, for each of
 // that run's words, how many runs played the same word on the same prompt.
 const INSIGHTS_TTL_MS = 60 * 1000;
-let insightsCache = null; // { dateInt, at, scores, rounds, counts }
-async function dailyInsightsData(daily) {
-  if (insightsCache && insightsCache.dateInt === daily.int && Date.now() - insightsCache.at < INSIGHTS_TTL_MS) return insightsCache;
-  const runs = await storage.getDailyBoard(daily.int);
-  const promptIndex = new Map(daily.prompts.map((p, i) => [String(p).toLowerCase(), i]));
-  const counts = daily.prompts.map(() => new Map()); // per prompt: word -> { count, tier }
-  const answered = daily.prompts.map(() => 0);
-  for (const run of runs) {
-    for (const w of (run.words || [])) {
-      if (!w || !w.word || removedWords.has(String(w.word).toLowerCase())) continue;
-      const i = promptIndex.get(String(w.prompt || '').toLowerCase());
-      if (i == null) continue;
-      const word = String(w.word).toLowerCase();
-      const e = counts[i].get(word) || { count: 0, tier: w.tier };
-      e.count += 1;
-      counts[i].set(word, e);
-      answered[i] += 1;
-    }
+const INSIGHTS_BINS = 24;
+let insightsCache = null;    // { dateInt, at, scores (asc), counts[i]: Map word->{count,tier}, answered[], ids:Set }
+let insightsBuilding = null; // one shared rebuild at a time
+// A run's words are in prompt order: words[j] answered prompts[j] (the push and
+// promptIndex++ happen together), so the position is the round index.
+function insightsAddRun(cache, daily, run) {
+  if (!run || cache.ids.has(run.id)) return;
+  cache.ids.add(run.id);
+  if (Number.isFinite(run.score)) {
+    const sc = cache.scores; let lo = 0, hi = sc.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (sc[m] < run.score) lo = m + 1; else hi = m; }
+    sc.splice(lo, 0, run.score);
   }
-  const rounds = daily.prompts.map((prompt, i) => {
-    const all = [...counts[i].entries()].map(([word, e]) => ({ word, tier: e.tier, count: e.count }));
-    all.sort((a, b) => b.count - a.count || a.word.localeCompare(b.word));
-    return { i, prompt, answered: answered[i], distinct: all.length, unique: all.filter(x => x.count === 1).length, top: all.slice(0, 6) };
+  (run.words || []).forEach((w, j) => {
+    if (!w || !w.word || j >= daily.prompts.length) return;
+    if (w.prompt && String(w.prompt).toLowerCase() !== String(daily.prompts[j]).toLowerCase()) return;
+    const word = String(w.word).toLowerCase();
+    if (removedWords.has(word)) return;
+    const e = cache.counts[j].get(word) || { count: 0, tier: w.tier };
+    e.count += 1;
+    cache.counts[j].set(word, e);
+    cache.answered[j] += 1;
   });
-  const scores = runs.map(r => r.score).filter(n => Number.isFinite(n)).sort((a, b) => a - b);
-  const ids = new Set(runs.map(r => r.sessionId || r.id).filter(Boolean));
-  insightsCache = { dateInt: daily.int, at: Date.now(), scores, rounds, counts, ids };
-  return insightsCache;
 }
+async function dailyInsightsData(daily) {
+  const c = insightsCache;
+  if (c && c.dateInt === daily.int && Date.now() - c.at < INSIGHTS_TTL_MS) return c;
+  if (!insightsBuilding) {
+    insightsBuilding = (async () => {
+      const runs = await storage.getDailyBoard(daily.int);
+      const fresh = { dateInt: daily.int, at: Date.now(), scores: [],
+        counts: daily.prompts.map(() => new Map()), answered: daily.prompts.map(() => 0), ids: new Set() };
+      for (const run of runs) insightsAddRun(fresh, daily, run);
+      // Runs that finished while this rebuild was reading must not drop out.
+      const prev = insightsCache;
+      if (prev && prev.dateInt === daily.int) {
+        for (const s of dailySessions.values()) {
+          if (s.finished && s.date === daily.int && prev.ids.has(s.id)) insightsAddRun(fresh, daily, s);
+        }
+      }
+      insightsCache = fresh;
+      return fresh;
+    })().finally(() => { insightsBuilding = null; });
+  }
+  return insightsBuilding;
+}
+// Called when a daily run ends: patch it into a live cache instead of clearing it.
+function insightsOnFinish(session) {
+  const daily = ensureDaily();
+  if (insightsCache && insightsCache.dateInt === daily.int && session.date === daily.int) insightsAddRun(insightsCache, daily, session);
+}
+function insightsRound(cache, daily, i) {
+  const all = [...cache.counts[i].entries()].map(([word, e]) => ({ word, tier: e.tier, count: e.count }));
+  all.sort((a, b) => b.count - a.count || a.word.localeCompare(b.word));
+  return { i, prompt: daily.prompts[i], answered: cache.answered[i], distinct: all.length,
+    unique: all.filter(x => x.count === 1).length, top: all.slice(0, 6) };
+}
+// Insights are a results screen: they need a finished run of today's, and only
+// cover the rounds that run reached, so they never preview prompts ahead.
 app.get('/daily/insights', async (req, res) => {
   const daily = ensureDaily();
   try {
     const id = String(req.query.id || '');
-    let data = await dailyInsightsData(daily);
-    // The player who just finished must be in the numbers they are shown. If the
-    // cache predates their saved run, rebuild once (cheap: one day's runs).
-    const liveRun = id ? dailySessions.get(id) : null;
-    if (liveRun && liveRun.finished && liveRun.date === daily.int && !data.ids.has(id)) {
-      insightsCache = null;
-      data = await dailyInsightsData(daily);
-    }
-    let mine = null;
-    if (id) {
-      // The finishing player's save can still be in flight; their live session
-      // has the same words, so prefer it over the stored row.
-      const live = dailySessions.get(id);
-      const run = (live && live.finished) ? live : await storage.getDailyRun(id);
-      if (run && (run.words || []).length) {
-        const promptIndex = new Map(daily.prompts.map((p, i) => [String(p).toLowerCase(), i]));
-        mine = run.words.map(w => {
-          const i = promptIndex.get(String(w.prompt || '').toLowerCase());
-          const e = i == null ? null : data.counts[i].get(String(w.word).toLowerCase());
-          return { i: i == null ? null : i, word: w.word, tier: w.tier, count: e ? e.count : 1 };
-        });
+    let run = null;
+    const live = id ? dailySessions.get(id) : null;
+    if (live) {
+      if (live.finished && live.date === daily.int) {
+        run = { id: live.id, score: live.score, words: live.words,
+          round: live.completed ? DAILY_TOTAL : Math.min(DAILY_TOTAL, live.promptIndex + 1) };
       }
+    } else if (id) {
+      const stored = await storage.getDailyRun(id);
+      if (stored && stored.dateInt === daily.int) run = { id, score: stored.score, words: stored.words || [], round: stored.round };
     }
-    // If the cache predates this player's run, count them in so the curve and
-    // the "only you" stamps include the run they just finished.
-    res.json({ date: daily.iso, players: data.scores.length, scores: data.scores, rounds: data.rounds, mine });
+    const data = await dailyInsightsData(daily);
+    if (!run) return res.json({ date: daily.iso, players: data.scores.length, rounds: null, mine: null, curve: null });
+    insightsAddRun(data, daily, run); // no-op if already counted
+    const scores = data.scores;
+    const max = Math.max(scores[scores.length - 1] || 0, run.score, 1);
+    const bins = new Array(INSIGHTS_BINS).fill(0);
+    let below = 0;
+    for (const sc of scores) { bins[Math.min(INSIGHTS_BINS - 1, Math.floor((sc / max) * INSIGHTS_BINS))]++; if (sc < run.score) below++; }
+    const reached = Math.max(0, Math.min(daily.prompts.length, run.round || run.words.length));
+    const rounds = [];
+    for (let i = 0; i < reached; i++) rounds.push(insightsRound(data, daily, i));
+    const mine = run.words.map((w, j) => {
+      const e = j < daily.prompts.length ? data.counts[j].get(String(w.word).toLowerCase()) : null;
+      return { i: j, word: w.word, tier: w.tier, count: e ? e.count : null };
+    });
+    res.json({ date: daily.iso, players: scores.length, rounds, mine,
+      curve: { bins, max, score: run.score, below, others: scores.length - 1 } });
   } catch (err) {
     console.error('daily insights failed:', err.message);
     res.status(503).json({ error: 'insights_unavailable' });
