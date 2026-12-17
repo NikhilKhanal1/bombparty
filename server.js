@@ -6,7 +6,7 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
-const { removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive } = require('./dictionary');
+const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier } = require('./dictionary');
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 
 const app = express();
@@ -14,6 +14,85 @@ const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); //
 const httpServer = createServer(app);
 const io = new Server(httpServer);
 const PORT = process.env.PORT || 3000;
+
+// ── Batch 82: link previews + installable site ────────────────────────────────
+// The app page is index.html with its <title> swapped for a per-URL head block
+// (title, description, Open Graph/Twitter tags, manifest and icon links) built
+// in site.js. Crawlers do not run JS, so this happens here. The template is read
+// once and split around <title>; a request costs two string concatenations. The
+// file's mtime is rechecked at most once a second so an edited index.html shows
+// up without a restart. These routes sit before express.static so "/" gets the
+// injected page instead of the raw file.
+const fs = require('fs');
+const site = require('./site');
+const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+let pageTpl = null, pageTplMtime = 0, pageTplChecked = 0;
+function pageTemplate() {
+  const now = Date.now();
+  if (pageTpl && now - pageTplChecked < 1000) return pageTpl;
+  pageTplChecked = now;
+  try {
+    const mtime = fs.statSync(INDEX_PATH).mtimeMs;
+    if (!pageTpl || mtime !== pageTplMtime) {
+      pageTpl = site.compileTemplate(fs.readFileSync(INDEX_PATH, 'utf8'));
+      pageTplMtime = mtime;
+    }
+  } catch (err) {
+    if (!pageTpl) throw err; // nothing cached to fall back on
+  }
+  return pageTpl;
+}
+function sendPage(req, res, meta) {
+  const origin = site.originFor(process.env.BASE_URL, req.protocol, req.get('host'));
+  // no-cache = always revalidate. The ETag is built from the template's mtime and
+  // a hash of the small injected head only, so a repeat load (304) or a HEAD never
+  // has to assemble or hash the whole 700 KB page.
+  const tpl = pageTemplate();
+  const head = tpl.hasSlot ? site.headHtml(meta, origin) : '';
+  res.set('Cache-Control', 'no-cache');
+  res.set('ETag', 'W/"' + Math.round(pageTplMtime).toString(36) + '-' + require('crypto').createHash('sha1').update(head).digest('base64url').slice(0, 16) + '"');
+  res.type('html');
+  if (req.fresh) return res.status(304).end();
+  if (req.method === 'HEAD') return res.end();
+  res.send(tpl.hasSlot ? tpl.before + head + tpl.after : tpl.before);
+}
+app.get(['/', '/index.html'], (req, res) => sendPage(req, res, site.homeMeta()));
+app.get('/manifest.webmanifest', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('application/manifest+json').send(JSON.stringify(site.manifest()));
+});
+// Icons and the preview image carry ?v=<assetVersion>, so they can cache for a week.
+app.use('/icons', express.static(path.join(__dirname, 'public', 'icons'), { maxAge: '7d' }));
+app.get('/og.png', (req, res) => res.sendFile(path.join(__dirname, 'public', 'og.png'), { maxAge: '7d' }));
+// Display name for a profile preview, or null for the generic card: missing or
+// locked accounts, names the slur filter rejects, no database, or a slow lookup
+// (the page never waits more than 250 ms for this). Cached for a minute so a
+// crawler burst is one query per profile.
+const previewNameCache = new Map(); // id -> { at, name }
+const previewPending = new Map();   // id -> the lookup in flight, shared by concurrent requests
+async function previewAccount(id) {
+  const hit = previewNameCache.get(id);
+  if (hit && Date.now() - hit.at < 60000) return hit.name ? { displayName: hit.name } : null;
+  if (storage.name !== 'postgres') return null;
+  let timer;
+  // One query per profile however many requests arrive together, and never more
+  // than a handful of preview lookups at once on the pool the game shares.
+  if (!previewPending.has(id) && previewPending.size >= 3) return null;
+  const lookup = previewPending.get(id) || previewLookup(id);
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); });
+  try { return await Promise.race([lookup, timeout]); } finally { clearTimeout(timer); }
+}
+function previewLookup(id) {
+  const lookup = storage.getAccount(id).then(acct => {
+    const ok = acct && !acct.locked && acct.displayName && isAllowedIdentityText(acct.displayName)
+      && !removedWords.has(String(acct.displayName).trim().toLowerCase()); // same scrub as every other read surface
+    if (previewNameCache.size >= 2000) previewNameCache.clear();
+    previewNameCache.set(id, { at: Date.now(), name: ok ? String(acct.displayName) : null });
+    return ok ? { displayName: String(acct.displayName) } : null;
+  }).catch(() => null).finally(() => previewPending.delete(id));
+  previewPending.set(id, lookup);
+  return lookup;
+}
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json({ limit: '8kb' }));
@@ -257,7 +336,7 @@ function endDaily(session, daily, req, reason) {
 
 // Serve the SPA for the daily route; the client renders the daily screen.
 app.get('/daily', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendPage(req, res, site.dailyMeta(ensureDaily().iso)); // batch 82
 });
 
 app.post('/daily/start', (req, res) => {
@@ -1263,6 +1342,7 @@ app.post('/feedback', (req, res) => {
   const wordKind = kind === 'word_add' || kind === 'word_remove';
   const word = wordKind && typeof body.word === 'string' ? body.word.trim().toLowerCase() : '';
   if (wordKind && !/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'invalid word' });
+  if (kind === 'word_add' && word.length < 3) return res.json({ ok: true, note: 'too_short' });
   if (text.length > 2000 || (!wordKind && text.length < 1)) return res.status(400).json({ error: 'invalid text' });
   const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) || null : null;
   const userId = readSession(req)?.uid ?? null;
@@ -1336,9 +1416,37 @@ app.get('/admin/api/overview', adminRead(async (req) => {
 }));
 app.get('/admin/api/reports', adminRead(async () => ({ reports: await storage.adminReports() })));
 app.get('/admin/api/profiles', adminRead(async () => ({ profiles: await storage.adminProfiles() })));
-app.get('/admin/api/feedback', adminRead(async () => ({ feedback: await storage.adminFeedback() })));
+app.get('/admin/api/feedback', adminRead(async () => {
+  const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides().catch(() => [])]);
+  // Tell the admin what the game does with each suggested word right now.
+  for (const f of feedback) if (f.word) f.valid_now = validWords.has(f.word);
+  return { feedback, overrides };
+}));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
 app.get('/admin/api/live-rarity', adminRead(async () => liveRarity.adminView(storage))); // batch 81
+// Batch 76: change one word by hand, or undo an earlier decision (change: 'add' | 'remove' | 'clear').
+app.post('/admin/api/word', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+  const b = req.body || {};
+  const word = typeof b.word === 'string' ? b.word.trim().toLowerCase() : '';
+  if (!/^[a-z]{2,45}$/.test(word)) return res.status(400).json({ error: 'One word, letters only.' });
+  if (word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
+  if (!['add', 'remove', 'clear'].includes(b.change)) return res.status(400).json({ error: 'bad change' });
+  if (b.change === 'add' && removedWords.has(word)) return res.status(400).json({ error: 'That word is on the blocked list (data/removals.txt).' });
+  try {
+    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    if (b.change === 'clear' && !stored) return res.json({ ok: true, valid: validWords.has(word) }); // nothing to undo
+    applyWordOverride(word, b.change);
+    if (b.change !== 'clear') await storage.adminHandleWordFeedback(word);
+    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: { word } });
+    res.json({ ok: true, valid: validWords.has(word) });
+  } catch (err) {
+    console.error('admin word change failed:', err.message);
+    res.status(500).json({ error: 'failed' });
+  }
+});
 const ADMIN_FIELDS = ['displayName', 'bio', 'signatureWord', 'flairTitle', 'avatarAnimal'];
 app.post('/admin/api/action', async (req, res) => {
   const adminId = requireAdmin(req, res);
@@ -1352,6 +1460,22 @@ app.post('/admin/api/action', async (req, res) => {
     if (b.action === 'handle_report' || b.action === 'handle_feedback') {
       ok = await storage.adminHandle(b.action === 'handle_report' ? 'report' : 'feedback', id);
       detail = { id };
+    } else if (b.action === 'word_decision') {
+      // Batch 76: approve or reject a word suggestion. Approve changes the live dictionary at once.
+      if (typeof b.approve !== 'boolean') return res.status(400).json({ error: 'bad approve' });
+      const row = await storage.getFeedbackRow(id);
+      if (!row || !row.word || (row.kind !== 'word_add' && row.kind !== 'word_remove')) return res.status(400).json({ error: 'not a word suggestion' });
+      if (row.handled_at) return res.status(409).json({ error: 'That suggestion was already answered.' });
+      if (b.approve && row.kind === 'word_add' && removedWords.has(row.word)) return res.status(400).json({ error: 'That word is on the blocked list. Reject it instead.' });
+      if (b.approve && row.kind === 'word_add' && row.word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters. Reject it instead.' });
+      // Claim the suggestion first so a second click or a stale tab cannot decide it twice.
+      if (!(await storage.adminHandleWordFeedback(row.word))) return res.status(409).json({ error: 'That suggestion was already answered.' });
+      if (b.approve) {
+        const change = row.kind === 'word_add' ? 'add' : 'remove';
+        await storage.setWordOverride(row.word, change, adminId);
+        applyWordOverride(row.word, change);
+      }
+      ok = true; detail = { word: row.word, kind: row.kind, approved: !!b.approve };
     } else if (b.action === 'reset_field') {
       if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
       ok = await storage.adminResetField(id, b.field);
@@ -1551,9 +1675,11 @@ app.get('/career/player/:id', async (req, res) => {
 
 // Serve the SPA for a public career URL; the client opens the career screen for
 // that account on boot. Numeric ids only; placed before the /:code catch-all.
-app.get('/player/:id', (req, res, next) => {
+app.get('/player/:id', async (req, res, next) => {
   if (/^\d+$/.test(req.params.id)) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    // Batch 82: the preview names the player unless the account is locked or hidden.
+    const acct = req.params.id.length <= 15 ? await previewAccount(Number(req.params.id)) : null;
+    sendPage(req, res, site.playerMeta(req.params.id, acct));
   } else {
     next();
   }
@@ -1561,7 +1687,7 @@ app.get('/player/:id', (req, res, next) => {
 
 // Batch 47: own-career deep link. The client opens the own career on boot.
 app.get('/career', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendPage(req, res, site.careerMeta()); // batch 82
 });
 
 // ── Batch 49: landing pulse ───────────────────────────────────────────────────
@@ -1653,7 +1779,12 @@ app.get('/landing/pulse', async (req, res) => {
 // The client reads the path and auto-joins that room. Other paths fall through.
 app.get('/:code', (req, res, next) => {
   if (/^[A-Z]{4}$/.test(req.params.code)) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    // Batch 82: the preview shows mode and player count only (no names, and not
+    // whether the room is private). Hidden match rooms get the generic card.
+    const room = rooms[req.params.code];
+    const live = room && !room.hidden && room.players.length
+      ? { mode: room.settings.mode, players: room.players.length, playing: !!(room.game && room.game.started) } : null;
+    sendPage(req, res, site.roomMeta(req.params.code, live));
   } else {
     next();
   }
@@ -1679,6 +1810,15 @@ storage.init().then(async () => {
     // Batch 57: idempotent cleanup of signature words that are no longer playable.
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
+    // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
+    try {
+      const overrides = await storage.getWordOverrides();
+      let n = 0;
+      for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action)) n++;
+      console.log(`word decisions applied: ${n}`);
+    } catch (err) {
+      console.error('word decisions not applied:', err.message); // never blocks the rest of boot
+    }
     startRankScheduler();
     liveRarity.start(storage).catch(err => console.error('living rarity: start failed:', err.message)); // batch 81
   } else {
@@ -1825,9 +1965,25 @@ function clamp(val, min, max) {
   return Math.min(max, Math.max(min, Number(val) || min));
 }
 
+// Batch 77: a player's device id is a secret (it rebinds a dropped seat and
+// claims guest history), so it never leaves the server. Guests keep the same
+// lobby avatar because the animal the client used to derive from the device id
+// is now worked out here with the same hash.
+const ROOM_ANIMALS = ['cat', 'dog', 'frog', 'meerkat', 'redpanda', 'rabbit', 'bear', 'polarbear', 'koala', 'tiger', 'deer', 'pig', 'duck', 'mouse', 'chick', 'whale', 'axolotl', 'frenchie', 'bat', 'elephant'];
+function guestAnimal(key) {
+  const str = String(key || '');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return ROOM_ANIMALS[(h >>> 0) % 20];
+}
+function roomPlayer(p) {
+  const { deviceId, ...rest } = p;
+  if (!rest.avatarAnimal && rest.userId == null && deviceId) rest.avatarAnimal = guestAnimal(deviceId);
+  return rest;
+}
 function getRoomState(code) {
   const room = rooms[code];
-  return { players: room.players, hostId: room.hostId, settings: room.settings,
+  return { players: room.players.map(roomPlayer), hostId: room.hostId, settings: room.settings,
     quickplay: !!room.quickplay, qpEndsAt: room.qpEndsAt || null }; // batch 59
 }
 
