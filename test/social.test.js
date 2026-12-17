@@ -94,6 +94,8 @@ after(async () => {
   for (const c of clients) c.close();
   if (db) {
     await wipe().catch(() => {});
+    // Achievement rows have no foreign key; remove them with the test accounts so a reused id starts clean.
+    for (const t of ['achievements_earned', 'achievement_progress']) await db.query(`DELETE FROM ${t} WHERE user_id IN (SELECT id FROM accounts WHERE provider = 'test' AND provider_id LIKE $1)`, [RUN + '-%']).catch(() => {});
     await db.query(`DELETE FROM accounts WHERE provider = 'test' AND provider_id LIKE $1`, [RUN + '-%']).catch(() => {});
     await db.end();
   }
