@@ -604,7 +604,7 @@ app.get('/daily/leaderboard', async (req, res) => {
     if (dailySaves.size) await within(Promise.all([...dailySaves]), DAILY_DB_WAIT_MS).catch(() => {});
     // Sorted score desc then round desc by the backend (SQL or memory). One row
     // per identity: their first finished run of the day.
-    const all = await storage.getDailyBoardRuns(daily.int);
+    const all = await within(storage.getDailyBoardRuns(daily.int), DAILY_DB_WAIT_MS * 2);
     const first = new Map();
     for (const r of all) { const cur = first.get(r.ik); if (!cur || r.seq < cur.seq) first.set(r.ik, r); }
     const sorted = all.filter(r => first.get(r.ik) === r);
@@ -2515,9 +2515,12 @@ function qpScheduleRematch(code) {
     // an idle tab should not keep costing the table fuses (or loop games with
     // another idle tab). They can take a seat again themselves.
     const skip = r.qpAfk || new Set();
+    // Batch 85: one seat per person. Whoever just played keeps their seat; among
+    // the rest the newest connection goes first (an older one may be dead and not yet noticed).
+    const had = new Set(r.players.filter(p => p.inGame).map(p => p.id));
     for (const p of r.players) p.inGame = false;
-    // Batch 85: one seat per person; the newest connection gets it (an older one may be dead and not yet noticed).
-    for (const p of [...r.players].reverse()) p.inGame = !p.disconnectedAt && !skip.has(p.id) && !otherSeatOf(r, p);
+    const order = [...r.players.filter(p => had.has(p.id)), ...r.players.filter(p => !had.has(p.id)).reverse()];
+    for (const p of order) p.inGame = !p.disconnectedAt && !skip.has(p.id) && !otherSeatOf(r, p);
     r.qpAfk = null;
     broadcastRoom(code);
     qpSync(code);
@@ -3929,7 +3932,7 @@ io.on('connection', (socket) => {
     if (!rooms[code]) return; // the room can close during the awaited read
     touch(code);
     broadcastRoom(code);
-    qpSync(code, { joined: true }); // batch 59
+    qpSync(code, { joined: !other }); // batch 59; a seat moving between one person's tabs is not a new arrival
   });
 
   socket.on('leave_game', () => {

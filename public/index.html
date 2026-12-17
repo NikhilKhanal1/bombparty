@@ -8269,7 +8269,7 @@
     // One click joins a public room: use the typed name or a generated guest one.
     function joinPublicRoom(code) {
       const name = nameInput.value.trim() || resolveName();
-      localStorage.setItem('bp-name', name);
+      if (nameInput.value.trim()) localStorage.setItem('bp-name', nameInput.value.trim());
       joinError.textContent = '';
       socket.emit('join_room', { code, name, deviceId: deviceId() });
     }
@@ -8390,7 +8390,7 @@
     sabotageCasualBtn.addEventListener('click', () => {
       const name = nameInput.value.trim() || resolveName();
       if (!name) return;
-      localStorage.setItem('bp-name', name);
+      if (nameInput.value.trim()) localStorage.setItem('bp-name', nameInput.value.trim());
       socket.emit('sabotage_queue_join', { name, deviceId: deviceId() });
       setSabotageSearching(true);
     });
@@ -8578,7 +8578,7 @@
       const name = nameInput.value.trim() || resolveName();
       const code = joinCodeInput.value.trim().toUpperCase();
       if (!code) return;
-      localStorage.setItem('bp-name', name);
+      if (nameInput.value.trim()) localStorage.setItem('bp-name', nameInput.value.trim());
       joinScreenError.textContent = '';
       socket.emit('join_room', { code, name, deviceId: deviceId() });
     }
