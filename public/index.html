@@ -8339,15 +8339,17 @@
     // Batch 59: Quick Play. The server routes to the fullest open Quick Play room
     // (or opens one); the room seats us automatically on room_joined.
     document.getElementById('quickplay-btn').addEventListener('click', () => {
-      const name = nameInput.value.trim() || resolveName(); // batch 85: no name typed plays as a guest, like the other buttons
+      const typed = nameInput.value.trim();
+      const name = typed || resolveName(); // batch 85: no name typed plays as a guest, like the other buttons
       cancelSabotageSearch();
-      localStorage.setItem('bp-name', name);
+      if (typed) localStorage.setItem('bp-name', typed); // a generated guest name is not remembered
       socket.emit('quick_play', { name, deviceId: deviceId(), mode: 'classic' });
     });
     createBtn.addEventListener('click', () => {
-      const name = nameInput.value.trim() || resolveName(); // batch 85
+      const typed = nameInput.value.trim();
+      const name = typed || resolveName(); // batch 85
       cancelSabotageSearch(); // entering a room cancels any active search
-      localStorage.setItem('bp-name', name);
+      if (typed) localStorage.setItem('bp-name', typed);
       socket.emit('create_room', { name, isPublic: !privateCheckbox.checked, deviceId: deviceId(), mode: selectedMode });
     });
 

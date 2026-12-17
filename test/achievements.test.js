@@ -657,25 +657,36 @@ test('database: friends, an accepted invite, a word and a win all unlock live', 
   assert.deepEqual(rows.sort(), pub.achievements.earned.map(x => x.id).sort());
   Aa.emit('leave_room');
 
-  // One person in two tabs is not a contest. Batch 85: the second tab of the same
-  // account cannot take a seat at all, so no game (and no win) comes of it.
-  const A2 = client(ana), A3 = client(ana);
+  // One person in two seats is not a contest: the game counts, the win does not.
+  // Batch 85 refuses a second seat to the same account, so the second seat here
+  // is a signed-out tab on the same device, which can still sit.
+  const A2 = client(ana), A3 = client(null);
   await Promise.all([A2, A3].map(connected));
   A2.emit('create_room', { name: 'Ana', isPublic: false, mode: 'classic', deviceId: 'ach-a-' + RUN });
   const solo = await once(A2, 'room_joined');
-  A3.emit('join_room', { code: solo.code, name: 'Ana2', deviceId: 'ach-a2-' + RUN });
+  A3.emit('join_room', { code: solo.code, name: 'Ana2', deviceId: 'ach-a-' + RUN });
   await once(A3, 'room_joined');
-  A2.emit('join_game');
-  await once(A2, 'room_updated', r => r.players.filter(p => p.inGame).length === 1);
-  const refused = once(A3, 'seat_refused');
-  A3.emit('join_game');
-  assert.match(await refused, /already playing in this room/);
-  A2.emit('start_game'); // one seat: nothing starts
+  A2.emit('join_game'); A3.emit('join_game');
+  await once(A2, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  next = once(A2, 'turn_start');
+  A2.emit('start_game');
+  for (let i = 0; i < 6; i++) {
+    const t = await next;
+    const cur = t.currentId === A2.id ? A2 : A3;
+    const w = wordFor(t.prompt, used); used.add(w);
+    next = once(A2, 'turn_start');
+    const acc = once(A2, 'word_accepted');
+    cur.emit('submit_word', { word: w });
+    await acc;
+  }
+  const over2 = once(A2, 'game_over');
+  A3.emit('leave_room');
+  await over2;
   await sleep(400);
   const v2 = await mine(ana);
-  assert.deepEqual(item(v2, 'games_10').progress, { have: 1, need: 10 });
-  assert.deepEqual(item(v2, 'wins_10').progress, { have: 1, need: 10 }, 'no game against your own second tab');
-  A2.emit('leave_room'); A3.emit('leave_room');
+  assert.deepEqual(item(v2, 'games_10').progress, { have: 2, need: 10 });
+  assert.deepEqual(item(v2, 'wins_10').progress, { have: 1, need: 10 }, 'beating your own second tab is not a win');
+  A2.emit('leave_room');
 });
 
 test('database: a signed-in Daily counts once per date; a guest earns nothing', { skip }, async () => {

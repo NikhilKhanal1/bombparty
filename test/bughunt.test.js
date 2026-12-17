@@ -164,7 +164,7 @@ test('a normal room holds 16 players and refuses the 17th', async () => {
   for (const c of clients.slice(-17)) c.emit('leave_room');
 });
 
-test('one seat per person: a second tab on the same device can watch but not sit', async () => {
+test('one seat per person: between games the newest tab takes the seat and host, mid-game it is refused', async () => {
   const A = client(), A2 = client(), B = client();
   const d = dev();
   A.emit('create_room', { name: 'Tab1', deviceId: d });
@@ -175,18 +175,24 @@ test('one seat per person: a second tab on the same device can watch but not sit
   await once(B, 'room_joined');
   A.emit('join_game');
   await once(B, 'room_updated', r => r.players.filter(p => p.inGame).length === 1);
+  // The second tab sits: the first is unseated and told, and the host role follows.
+  const told = once(A, 'seat_refused');
+  const moved = once(B, 'room_updated', r => r.players.some(p => p.name === 'Tab2' && p.inGame));
   A2.emit('join_game');
-  assert.equal(await once(A2, 'seat_refused'), 'You are already playing in this room from another tab.');
-  const two = once(A, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
+  assert.match(await told, /from another tab/);
+  const r1 = await moved;
+  assert.deepEqual(r1.players.filter(p => p.inGame).map(p => p.name), ['Tab2']);
+  assert.equal(r1.hostId, A2.id);
+  const two = once(A2, 'room_updated', r => r.players.filter(p => p.inGame).length === 2);
   B.emit('join_game');
-  const r = await two;
-  assert.deepEqual(r.players.filter(p => p.inGame).map(p => p.name).sort(), ['Bea', 'Tab1']);
-  // Once the first tab stands up, the second may sit.
-  A.emit('leave_game');
-  const sat = once(A, 'room_updated', x => x.players.some(p => p.name === 'Tab2' && p.inGame));
-  await sleep(50);
-  A2.emit('join_game');
-  await sat;
+  await two;
+  // Mid-game the seat stays where it is.
+  const started = once(A2, 'turn_start');
+  A2.emit('start_game');
+  await started;
+  const refused = once(A, 'seat_refused');
+  A.emit('join_game');
+  assert.equal(await refused, 'You are already playing in this room from another tab.');
   for (const c of [A, A2, B]) c.emit('leave_room');
 });
 

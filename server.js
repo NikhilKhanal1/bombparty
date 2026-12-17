@@ -295,13 +295,25 @@ function ensureDaily() {
   return dailyCache;
 }
 
+// Batch 85: no request waits on the database for long. Resolves to the promise's
+// value, or rejects after ms; the slow promise's own failure is swallowed.
+function within(promise, ms) {
+  let t;
+  const p = Promise.resolve(promise);
+  p.catch(() => {});
+  return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timed out after ' + ms + ' ms')), ms); })])
+    .finally(() => clearTimeout(t));
+}
+const DAILY_DB_WAIT_MS = 1500;
+
 function sweepDailySessions() {
   const cutoff = Date.now() - DAILY_SESSION_TTL_MS;
   for (const [id, s] of dailySessions) {
     if (s.lastActivity >= cutoff) continue;
     // Batch 85: a run walked away from still counts as that player's run for
     // the day (its fuse ran out long ago), so it is closed and saved, not dropped.
-    if (!s.finished && dailyCache && s.date === dailyCache.int && dailyIdentity(s.userId, s.deviceId)) {
+    // A start with no word played is just dropped: nothing to keep, and it cannot fill the board.
+    if (!s.finished && s.words && s.words.length && dailyCache && s.date === dailyCache.int && dailyIdentity(s.userId, s.deviceId)) {
       try { endDaily(s, dailyCache, null, 'timeout'); } catch (err) { console.error('daily sweep close failed:', err.message); }
     }
     dailySessions.delete(id);
@@ -453,14 +465,16 @@ app.post('/daily/start', async (req, res) => {
       // Not in memory: a finished run may still be in storage (a restart, or a
       // session swept after half an hour). A storage failure never blocks play.
       try {
-        if (dailySaves.size) await Promise.all([...dailySaves]);
-        const run = await storage.getDailyRunFor(daily.int, { userId, deviceId });
+        const run = await within((async () => {
+          if (dailySaves.size) await Promise.all([...dailySaves]);
+          return storage.getDailyRunFor(daily.int, { userId, deviceId });
+        })(), DAILY_DB_WAIT_MS);
         if (run) return res.json({ finished: true, sessionId: run.id, date: daily.iso, result: dailyStoredResult(run, daily, req) });
       } catch (err) { console.error('daily run lookup failed:', err.message); }
       // Batch 85: a locked account plays under its stored name, whatever the page sent.
       if (userId != null && !resumeOnly) {
         try {
-          const acct = await storage.getAccount(userId);
+          const acct = await within(storage.getAccount(userId), DAILY_DB_WAIT_MS);
           if (acct && acct.locked && acct.displayName) name = String(acct.displayName).slice(0, 20);
         } catch (err) { console.error('daily name lookup failed:', err.message); }
       }
@@ -587,7 +601,7 @@ app.get('/daily/leaderboard', async (req, res) => {
   try {
     // Batch 85: a run that finished a moment ago is still being saved; wait for it
     // so the player always finds their own row.
-    if (dailySaves.size) await Promise.all([...dailySaves]);
+    if (dailySaves.size) await within(Promise.all([...dailySaves]), DAILY_DB_WAIT_MS).catch(() => {});
     // Sorted score desc then round desc by the backend (SQL or memory). One row
     // per identity: their first finished run of the day.
     const all = await storage.getDailyBoardRuns(daily.int);
@@ -1492,7 +1506,7 @@ app.get('/me', async (req, res) => {
 // existing 1..24 rule; the four personalization fields validate per spec.
 // Batch 85: characters nobody can see (control, zero-width, text-direction marks)
 // are dropped from a display name before it is measured or stored.
-const INVISIBLE_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
+const INVISIBLE_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\u115f\u1160\u2800\u3164\uffa0]/g;
 app.patch('/me', async (req, res) => {
   const uid = requireUser(req, res);
   if (uid == null) return;
@@ -1644,7 +1658,7 @@ app.post('/feedback', (req, res) => {
   // after another, so two copies of a suggestion sent milliseconds apart are
   // kept once (the second insert sees the first).
   feedbackQueue = feedbackQueue
-    .then(() => storage.saveFeedback({ deviceId, text, kind, word: word || null, userId }))
+    .then(() => within(storage.saveFeedback({ deviceId, text, kind, word: word || null, userId }), 5000))
     .catch(err => console.error('feedback save failed:', err.message));
   res.json({ ok: true });
 });
@@ -2502,7 +2516,8 @@ function qpScheduleRematch(code) {
     // another idle tab). They can take a seat again themselves.
     const skip = r.qpAfk || new Set();
     for (const p of r.players) p.inGame = false;
-    for (const p of r.players) p.inGame = !p.disconnectedAt && !skip.has(p.id) && !otherSeatOf(r, p); // batch 85: one seat per person
+    // Batch 85: one seat per person; the newest connection gets it (an older one may be dead and not yet noticed).
+    for (const p of [...r.players].reverse()) p.inGame = !p.disconnectedAt && !skip.has(p.id) && !otherSeatOf(r, p);
     r.qpAfk = null;
     broadcastRoom(code);
     qpSync(code);
@@ -3884,9 +3899,18 @@ io.on('connection', (socket) => {
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     const player = rooms[code].players.find(p => p.id === socket.id);
-    if (player && !player.inGame && otherSeatOf(rooms[code], player)) { // batch 85: the second tab watches
-      socket.emit('seat_refused', 'You are already playing in this room from another tab.');
-      return;
+    const other = player && !player.inGame ? otherSeatOf(rooms[code], player) : null;
+    if (other) { // batch 85: one seat per person
+      const room = rooms[code];
+      if (room.game && room.game.started) { // mid-game the seat stays where it is; the second tab watches
+        socket.emit('seat_refused', 'You are already playing in this room from another tab.');
+        return;
+      }
+      // Between games the newest tab wins, so a phone that changed networks is
+      // not locked out by its own dead connection. The old tab is told and watches.
+      other.inGame = false;
+      if (room.hostId === other.id) room.hostId = player.id;
+      io.to(other.id).emit('seat_refused', 'You took your seat in this room from another tab.');
     }
     if (player) {
       player.inGame = true;
