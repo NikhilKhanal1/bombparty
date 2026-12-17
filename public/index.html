@@ -928,6 +928,22 @@
     #mp-rooms-classic .mp-rooms-head { color: var(--primary); }
     #mp-rooms-scramble .mp-rooms-head { color: var(--purple); }
     .mp-rooms-col .room-row { cursor: pointer; }
+    /* Batch 64: phones. The 1fr / 340px / 1fr row crushed the room lists into
+       slivers and clipped the 320px stage. Stack instead: stage on top (scaled
+       to fit), then the two room lists side by side; an empty list takes no space. */
+    @media (max-width: 760px) {
+      #card-mp { padding: 24px 18px 30px; min-height: 0; }
+      #mp-stage-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+      #mp-vignette { grid-column: 1 / -1; order: -1; }
+      .mp-rooms-col:empty { display: none; }
+      /* A lone list (other mode has no rooms) takes the row, centered and capped. */
+      #mp-stage-row:has(> .mp-rooms-col:empty) > .mp-rooms-col:not(:empty) { grid-column: 1 / -1; width: 100%; max-width: 360px; justify-self: center; }
+      #landing-grid { padding-left: 16px; padding-right: 16px; }
+    }
+    @media (max-width: 420px) {
+      #mp-stage-row { grid-template-columns: minmax(0, 1fr); }
+      #mp-vignette.vg-arena { zoom: 0.74; }
+    }
     /* Batch 49c: practice/career center their content (icon above text) - the
        utility-pair exception to the left-align rule, matching their pre-49 look. */
     #card-practice, #card-career { cursor: pointer; align-items: center; justify-content: center; text-align: center; gap: 8px; }
