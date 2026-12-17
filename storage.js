@@ -427,7 +427,9 @@ function createPgBackend(url) {
     },
     // Batch 63: invites are only allowed between players who have shared a game.
     async hasPlayedWith(userId, otherId) {
-      const r = await pool.query(`SELECT 1 FROM played_with WHERE user_id = $1 AND other_id = $2`, [userId, otherId]);
+      const r = await pool.query(
+        `SELECT 1 FROM played_with p JOIN accounts a ON a.id = p.other_id
+         WHERE p.user_id = $1 AND p.other_id = $2 AND NOT a.locked`, [userId, otherId]);
       return r.rows.length > 0;
     },
     async getPlayedWith(userId, limit = 20) {

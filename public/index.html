@@ -692,7 +692,7 @@
       background: var(--surface); border: 1px solid var(--border);
       color: var(--text); font-size: 13px; cursor: pointer;
     }
-.bp-modal-row > .bp-btn-primary, .bp-modal-row > .bp-btn-secondary { flex: 1; }
+    .bp-modal-row > .bp-btn-primary, .bp-modal-row > .bp-btn-secondary { flex: 1; }
     /* Batch 63: invite recent co-players, and the incoming invite card. */
     .inv-card { width: 380px; max-width: calc(100vw / 0.9 - 32px); }
     .inv-list { max-height: 340px; overflow-y: auto; margin: 10px -4px 14px; }
@@ -712,6 +712,11 @@
     .bp-invite-title { font-size: 14px; color: var(--text); margin-bottom: 10px; line-height: 1.4; overflow-wrap: anywhere; }
     .bp-invite-title strong { font-weight: 600; }
     .bp-invite .bp-modal-row > button { height: 34px; }
+    .bp-invite-mute { display: block; margin: 10px auto 0; background: none; border: none; color: var(--text-muted); font-size: 12px; cursor: pointer; text-decoration: underline; }
+    @media (max-width: 360px) {
+      .bp-invite { left: 16px; right: 16px; width: auto; }
+      #mp-actions > * { flex-basis: 100%; }
+    }
 
     /* ── Career screen v2 (batch 43) ── all scheme-variable driven; the badge
        uses --gold-1 with --on-gold text. z-index 5 keeps content above the
@@ -6757,6 +6762,7 @@
         signout.appendChild(document.createTextNode('Sign out'));
         signout.addEventListener('click', async () => {
           try { await fetch('/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+          try { socket.emit('signed_out'); } catch (e) { /* batch 63: this tab stops being "you" for invites */ }
           currentUser = null; claimCounts = null;
           closeMenu(); renderHeader();
         });
@@ -8319,7 +8325,7 @@
       inviteBtn.style.display = (u && currentRoomCode && currentRoomMode !== 'sabotage') ? '' : 'none';
     }
     BP.syncInviteBtn = syncInviteBtn;
-    const INVITE_REASONS = { offline: 'Offline', repeat: 'Sent', rate: 'Slow down', already_here: 'Here', not_allowed: 'Unavailable', sign_in: 'Sign in', no_room: 'No room', invalid: 'Unavailable', error: 'Try again' };
+    const INVITE_REASONS = { unavailable: 'Unavailable', busy: 'In a match', offline: 'Offline', repeat: 'Sent', rate: 'Slow down', already_here: 'Here', not_allowed: 'Unavailable', sign_in: 'Sign in', no_room: 'No room', invalid: 'Unavailable', error: 'Try again' };
     const inviteButtons = new Map(); // userId -> button, while the modal is open
     socket.on('invite_result', ({ toUserId, ok, reason }) => {
       const b = inviteButtons.get(Number(toUserId));
@@ -8379,9 +8385,13 @@
     }
     inviteBtn.addEventListener('click', openInviteModal);
     // Incoming invite: one card at a time, newest wins, gone after 30 s.
+    // Mute is per sender and kept on this device.
+    function mutedInviters() { try { return new Set(JSON.parse(localStorage.getItem('bp-invite-mute') || '[]')); } catch (e) { return new Set(); } }
+    function muteInviter(id) { try { const m = mutedInviters(); m.add(Number(id)); localStorage.setItem('bp-invite-mute', JSON.stringify([...m].slice(-200))); } catch (e) { /* storage off: mute lasts this card only */ } }
     let inviteCard = null;
-    socket.on('room_invite', ({ fromName, code, mode }) => {
+    socket.on('room_invite', ({ fromId, fromName, code, mode }) => {
       if (!code || code === currentRoomCode) return;
+      if (mutedInviters().has(Number(fromId))) return;
       if (inviteCard) inviteCard.remove();
       const c = mk('div', 'bp-invite');
       c.setAttribute('role', 'alertdialog');
@@ -8394,8 +8404,16 @@
       const yes = mk('button', 'bp-btn-primary', 'Join'); yes.type = 'button';
       const dismiss = () => { c.remove(); if (inviteCard === c) inviteCard = null; };
       no.addEventListener('click', dismiss);
-      yes.addEventListener('click', () => { dismiss(); window.location.href = '/' + encodeURIComponent(code); });
+      let armed = false;
+      yes.addEventListener('click', () => {
+        // Mid-game, joining gives up your seat: ask once, on the button itself.
+        if (gameInProgress && currentRoomCode && !armed) { armed = true; yes.textContent = 'Leave game and join'; return; }
+        dismiss(); window.location.href = '/' + encodeURIComponent(code);
+      });
       row.append(no, yes); c.appendChild(row);
+      const mute = mk('button', 'bp-invite-mute', `Mute invites from ${String(fromName || 'this player')}`); mute.type = 'button';
+      mute.addEventListener('click', () => { muteInviter(fromId); dismiss(); });
+      c.appendChild(mute);
       document.body.appendChild(c);
       inviteCard = c;
       setTimeout(dismiss, 30000);

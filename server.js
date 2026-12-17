@@ -1484,6 +1484,14 @@ function presenceRemove(uid, sid) { if (uid == null) return; const set = onlineU
 const INVITE_RATE_MAX = 6;            // invites per window, per socket
 const INVITE_RATE_WINDOW_MS = 60000;
 const INVITE_REPEAT_MS = 30000;       // same target again only after this
+const INVITE_INBOX_MAX = 6;           // invites one account can RECEIVE per window, from everyone
+const inviteLog = new Map();          // sender uid -> [{ to, at }] (shared by all their tabs)
+const inviteInbox = new Map();        // target uid -> [at]
+setInterval(() => { // drop stale invite bookkeeping so the maps never grow without bound
+  const now = Date.now();
+  for (const [k, v] of inviteLog) { const f = v.filter(e => now - e.at < INVITE_RATE_WINDOW_MS); if (f.length) inviteLog.set(k, f); else inviteLog.delete(k); }
+  for (const [k, v] of inviteInbox) { const f = v.filter(t => now - t < INVITE_RATE_WINDOW_MS); if (f.length) inviteInbox.set(k, f); else inviteInbox.delete(k); }
+}, 60000).unref();
 
 const DEFAULT_SETTINGS = { timerDuration: 10, startingLives: 3, stringLength: 3, longWordBonus: true, overtime: true, overtimeStart: 20, stringPersistence: true, mode: 'classic' };
 const GAME_MODES = ['classic', 'scramble', 'sabotage']; // game objects carry the mode
@@ -3156,11 +3164,11 @@ io.on('connection', (socket) => {
     socket.to(code).emit('typing', { playerId: current.id, text: String(text == null ? '' : text) });
   });
 
-  // Batch 57: chat gets anti-spam limits only, no content filter. A 300-char cap
-  // and at most CHAT_RATE_MAX messages per CHAT_RATE_WINDOW_MS per socket; excess
-  // is dropped silently. playerId lets clients mute a player locally.
   // Batch 63: invite a recent co-player (signed in, shared a game, online) to
   // this room. The invite carries the room code, so private rooms work too.
+  // Limits are per ACCOUNT (all tabs share them) and every attempt counts, so
+  // the reply cannot be used to probe who is online. "Not a co-player" and
+  // "offline" give the same answer.
   socket.on('invite', async (payload) => {
     const reply = (ok, reason) => socket.emit('invite_result', { toUserId: payload && payload.toUserId, ok, reason: reason || null });
     try {
@@ -3169,36 +3177,52 @@ io.on('connection', (socket) => {
       const code = socket.data.roomCode;
       const room = code && rooms[code];
       if (from == null) return reply(false, 'sign_in');
-      if (!room) return reply(false, 'no_room');
-      if (room.settings.mode === 'sabotage') return reply(false, 'no_room');
+      if (!room || room.settings.mode === 'sabotage') return reply(false, 'no_room');
       if (!Number.isInteger(to) || to <= 0 || to === from) return reply(false, 'invalid');
       const now = Date.now();
-      const log = (socket.data.invites || []).filter(e => now - e.at < INVITE_RATE_WINDOW_MS);
-      if (log.length >= INVITE_RATE_MAX) return reply(false, 'rate');
-      if (log.some(e => e.to === to && now - e.at < INVITE_REPEAT_MS)) return reply(false, 'repeat');
-      const targets = onlineUsers.get(to);
-      if (!targets || !targets.size) return reply(false, 'offline');
-      if (!(await storage.hasPlayedWith(from, to))) return reply(false, 'not_allowed');
-      if (!rooms[code] || socket.data.roomCode !== code) return reply(false, 'no_room'); // left during the await
+      const log = (inviteLog.get(from) || []).filter(e => now - e.at < INVITE_RATE_WINDOW_MS);
+      if (log.length >= INVITE_RATE_MAX) { inviteLog.set(from, log); return reply(false, 'rate'); }
+      if (log.some(e => e.to === to && now - e.at < INVITE_REPEAT_MS)) { inviteLog.set(from, log); return reply(false, 'repeat'); }
+      log.push({ to, at: now }); // reserved before any await: a burst cannot slip past
+      inviteLog.set(from, log);
+      if (!(await storage.hasPlayedWith(from, to))) return reply(false, 'unavailable');
       const acct = await storage.getAccount(from);
       if (!acct || acct.locked) return reply(false, 'not_allowed');
+      // Re-check after the awaits: the sender may have left or the room closed.
+      if (socket.data.uid !== from || socket.data.roomCode !== code || rooms[code] !== room) return reply(false, 'no_room');
+      const targets = onlineUsers.get(to);
+      if (!targets || !targets.size) return reply(false, 'unavailable');
+      const inbox = (inviteInbox.get(to) || []).filter(t => now - t < INVITE_RATE_WINDOW_MS);
+      if (inbox.length >= INVITE_INBOX_MAX) { inviteInbox.set(to, inbox); return reply(false, 'unavailable'); }
       const fromName = isAllowedIdentityText(acct.displayName || '') ? acct.displayName : 'Player';
-      log.push({ to, at: now });
-      socket.data.invites = log;
-      let delivered = 0;
-      for (const sid of onlineUsers.get(to) || []) {
+      let delivered = 0, busy = 0;
+      for (const sid of targets) {
         const s = io.sockets.sockets.get(sid);
         if (!s || s.data.roomCode === code) continue; // already here
-        s.emit('room_invite', { fromId: from, fromName, code, mode: rooms[code].settings.mode });
+        const theirs = s.data.roomCode && rooms[s.data.roomCode];
+        // Never interrupt a sabotage match or someone searching for one.
+        if ((theirs && theirs.settings.mode === 'sabotage') || sabotageQueue.some(e => e.socketId === sid)) { busy++; continue; }
+        s.emit('room_invite', { fromId: from, fromName, code, mode: room.settings.mode });
         delivered++;
       }
-      reply(delivered > 0, delivered > 0 ? null : 'already_here');
+      if (delivered) { inbox.push(now); inviteInbox.set(to, inbox); }
+      reply(delivered > 0, delivered > 0 ? null : (busy ? 'busy' : 'already_here'));
     } catch (err) {
       console.error('invite failed:', err.message);
       reply(false, 'error');
     }
   });
 
+  // Batch 63 review: signing out in a tab drops that socket's identity at once,
+  // so it stops showing online and stops receiving or sending invites.
+  socket.on('signed_out', () => {
+    presenceRemove(socket.data.uid, socket.id);
+    socket.data.uid = null;
+  });
+
+  // Batch 57: chat gets anti-spam limits only, no content filter. A 300-char cap
+  // and at most CHAT_RATE_MAX messages per CHAT_RATE_WINDOW_MS per socket; excess
+  // is dropped silently. playerId lets clients mute a player locally.
   socket.on('chat_message', (payload) => {
     const code = socket.data.roomCode;
     const name = socket.data.name;
