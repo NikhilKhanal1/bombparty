@@ -3185,7 +3185,7 @@ function beginGame(code) {
       players: seats,
       round: 0,
       turnTimer: null,        // reused as the round / reveal timer, so clearTurnTimer catches it
-      wordVotes: {},          // word -> vote count (populated at reveal, then votes)
+      wordVotes: Object.create(null), // word -> vote count (no prototype: "constructor" is a real word) (populated at reveal, then votes)
       voters: new Set(),
       wordSubmitters: new Map(), // word -> submitter id (populated at reveal)
       overtimeAnnounced: false,
@@ -3221,7 +3221,7 @@ function beginGame(code) {
     round: 0,
     turnAttempts: 0,         // invalid attempts in the current turn (for "most contested")
     mostContested: null,     // { word, player, attempts }
-    wordVotes: {},           // word -> vote count ("Word of the Game")
+    wordVotes: Object.create(null), // word -> vote count ("Word of the Game")
     voters: new Set(),       // socket ids that have spent their one vote
     wordSubmitters: new Map(), // word -> submitting socket id (blocks self-votes)
     overtimeAnnounced: false, // has overtime:start fired this game?
@@ -3351,7 +3351,26 @@ io.use((socket, next) => {
   if (liveRarity.isReady()) return next();
   liveRarity.waitReady(LIVE_READY_CAP_MS).then(() => next());
 });
+// Batch 79: nothing a client sends may take the server down. Every socket
+// handler runs inside a guard: a missing or null payload becomes {}, and any
+// error is logged and swallowed instead of crashing every room in memory.
+function guardSocket(socket) {
+  const rawOn = socket.on.bind(socket);
+  socket.on = (event, handler) => rawOn(event, (...args) => {
+    try {
+      if (args.length === 0 || args[0] == null) args[0] = {};
+      const out = handler(...args);
+      if (out && typeof out.catch === 'function') out.catch(err => console.error(`socket handler ${event} failed:`, err && err.message));
+    } catch (err) {
+      console.error(`socket handler ${event} failed:`, err && err.message);
+    }
+  });
+}
+process.on('uncaughtException', (err) => { console.error('uncaught exception (kept running):', err && err.stack || err); });
+process.on('unhandledRejection', (err) => { console.error('unhandled rejection (kept running):', err && err.stack || err); });
+
 io.on('connection', (socket) => {
+  guardSocket(socket);
   console.log('a user connected');
   // Batch 42: read the session once per connection from the handshake cookie.
   // Auth disabled or no cookie yields null; this never throws. Every player /
@@ -3620,6 +3639,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('submit_word', ({ word }) => {
+    if (typeof word !== 'string' || word.length > 64) return; // batch 79: no real word is longer; never relay or store a giant string
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     const game = rooms[code].game;
@@ -3789,6 +3809,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('typing', ({ text }) => {
+    if (typeof text !== 'string') return;
+    if (text.length > 64) text = text.slice(0, 64); // batch 79
     const code = socket.data.roomCode;
     if (!code || !rooms[code]) return;
     const game = rooms[code].game;

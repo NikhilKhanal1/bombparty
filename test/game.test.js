@@ -187,3 +187,19 @@ test('room state never exposes device ids, and guests keep an avatar', async () 
   assert.equal(JSON.stringify(state).includes('secret-device'), false);
   for (const p of state.players) { assert.equal('deviceId' in p, false); assert.ok(p.avatarAnimal, 'guest has an animal'); }
 });
+
+test('malformed socket payloads never take the server down', async () => {
+  const c = client();
+  const joined = once(c, 'room_joined');
+  c.emit('create_room', { name: 'Fuzz', deviceId: 't-fuzz' });
+  await joined;
+  const events = ['sabotage_queue_join', 'create_room', 'join_room', 'quick_play', 'update_settings', 'submit_word', 'typing', 'words:vote', 'chat_message', 'invite'];
+  for (const e of events) { c.emit(e); c.emit(e, null); c.emit(e, 7); c.emit(e, 'x'); c.emit(e, []); c.emit(e, () => {}); }
+  c.emit('submit_word', { word: 'x'.repeat(200000) });
+  c.emit('typing', { text: 'y'.repeat(200000) });
+  // The server must still be up and answering a brand new client.
+  const d = client();
+  const again = once(d, 'room_joined');
+  d.emit('create_room', { name: 'Still here', deviceId: 't-fuzz-2' });
+  assert.match((await again).code, /^[A-Z]{4}$/);
+});
