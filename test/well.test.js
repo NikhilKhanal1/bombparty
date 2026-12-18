@@ -209,9 +209,11 @@ test('well: the rule end to end (held prompt, miss, dry by exhaustion, leaving o
   const d2 = await dry2;
   assert.equal(d2.depth, 3); assert.equal(d2.prompt, TINY); assert.equal(d2.name, null);
   assert.equal(t2.prompt, DEEP, 'a new prompt is drawn');
-  assert.deepEqual(t2.well, { depth: 0 });
+  assert.deepEqual(t2.well, { depth: 0, dry: 3 }, 'the counter says the last well ran dry, in place of a flash');
   assert.equal(t2.players.map(p => p.lives).join(), livesBefore, 'nobody lost a life');
   assert.equal(hear.log.filter(e => e[0] === 'life_lost').length, 1);
+  t2 = await play2(t2);
+  assert.deepEqual(t2.well, { depth: 1 }, 'the dry note clears once a word lands on the new prompt');
 
   // Results carry the room's deepest well; the rejoin log replays the well lines in place.
   const end = once(hear, 'stats:end');
