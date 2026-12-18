@@ -762,6 +762,26 @@
     .bp-dm-note.info { color: var(--text); font-weight: 600; }
     .bp-notice { z-index: 10002; }                       /* notices stay above the chat panel */
     body.dm-open .bp-invite { bottom: 452px; }           /* an invite card sits above the panel, not on its Send row */
+    /* Batch 97: the full-page Messages view. */
+    .bp-msgs { position: fixed; inset: 0; z-index: 9980; display: flex; flex-direction: column; background: var(--bg, var(--surface)); }
+    .bp-msgs-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); color: var(--text); font-size: 16px; }
+    .bp-msgs-btns { display: flex; gap: 8px; }
+    .bp-msgs-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(240px, 320px) 1fr; }
+    .bp-msgs-side { min-height: 0; overflow-y: auto; border-right: 1px solid var(--border); padding: 10px; }
+    .bp-msgs-list { max-height: none; }
+    .bp-msgs-row { width: 100%; text-align: left; background: none; border: 0; box-shadow: none; height: auto; font: inherit; color: inherit; cursor: pointer; border-radius: 8px; }
+    .bp-msgs-row.sel, .bp-msgs-row:hover { background: var(--surface); }
+    .bp-msgs-thread { min-width: 0; min-height: 0; display: flex; }
+    .bp-msgs-pick { margin: auto; }
+    .bp-dm.bp-dm-full { position: static; flex: 1; width: auto; height: auto; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+    .bp-dm.bp-dm-full .bp-dm-msg { max-width: min(85%, 640px); }
+    @media (max-width: 700px) {
+      .bp-msgs-body { grid-template-columns: 1fr; }
+      .bp-msgs-side { border-right: 0; }
+      .bp-msgs:not(.has-thread) .bp-msgs-thread { display: none; }
+      .bp-msgs.has-thread .bp-msgs-side { display: none; }
+    }
+    @media (min-width: 701px) { .bp-dm.bp-dm-full .bp-dm-back { display: none; } }
     @media (max-width: 480px) {
       .bp-dm { height: 45vh; max-height: 340px; }
       body.dm-open .bp-invite { bottom: auto; top: 76px; }
@@ -882,6 +902,21 @@
     .cr-pill { height: 32px; padding: 0 16px; border-radius: 16px; font-size: 13px; display: inline-flex; align-items: center; cursor: pointer; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); }
     .cr-pill.active { background: var(--primary); color: var(--on-primary); font-weight: 500; border-color: transparent; }
     .cr-pill.disabled { opacity: 0.45; cursor: default; }
+    /* Batch 97: History tab, Nemesis card, First Footprint hover. */
+    .cr-hist-tabs { margin-bottom: 14px; }
+    .cr-hist-note { margin-bottom: 10px; }
+    .cr-hist-row { grid-template-columns: 1fr; gap: 8px; }
+    .cr-hist-head { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: baseline; }
+    .cr-hist-words { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+    .cr-hist-word { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; letter-spacing: 0.5px; }
+    .cr-hist-word .daily-tier-badge { transform: scale(0.85); transform-origin: left center; }
+    .cr-hist-more { display: block; margin: 14px auto 0; }
+    .cr-nemesis-who { display: flex; align-items: center; gap: 10px; margin: 6px 0 8px; }
+    .cr-nemesis-name { background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+    .cr-nemesis-name:hover { text-decoration: underline; }
+    .fp-tip { position: fixed; z-index: 400; pointer-events: none; max-width: 240px; padding: 6px 10px; border-radius: 7px;
+      background-color: var(--surface-hi); border: 1px solid var(--border); box-shadow: 0 6px 18px var(--shadow);
+      font-size: 0.78rem; line-height: 1.4; color: var(--text); }
     .cr-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 26px; }
     .cr-tile { background: var(--surface); border-radius: 10px; padding: 16px 18px; }
     .cr-tile-label { font-size: 12px; color: var(--text-muted); }
@@ -7232,6 +7267,7 @@
       }
 
       async function load() {
+        hist = null; // batch 97: History pages are fetched again for each open
         // On a direct load of /player/:id, wait for sign-in to resolve so the
         // profile header knows whether to show Add friend and Block.
         if (BP.authReady) await BP.authReady.catch(() => {});
@@ -7389,7 +7425,136 @@
         if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic, avail ? data.duel : null);
         else if (activeTab === 'trophies') renderTrophyCase(isPublic);
         else if (ACH_UI && activeTab === 'achievements') renderAchievements(isPublic); // batch 80
+        else if (activeTab === 'history' && historyShown()) renderHistory(); // batch 97
         else renderVault(vault, ov, ranks, displayName, isPublic);
+      }
+
+      // ── Batch 97: History tab (behind 'play_history'). Accounts only: recent
+      // games with placement, Daily runs, and legendaries found in room games.
+      // Pages of 20 from /career/history/:id, kept while the profile is open. ──
+      function historyShown() { return BP.feature('play_history') && !!(data && data.available && data.displayName) && careerAccountId(currentPublicId != null) != null; }
+      let hist = null; // { id, section, sections: { games|daily|legendaries: { items, next, loading, error, loaded } } }
+      const HIST_LABEL = { games: 'Recent games', daily: 'Daily runs', legendaries: 'Legendaries found' };
+      function histState() {
+        const id = careerAccountId(currentPublicId != null);
+        if (!hist || hist.id !== id) hist = { id, section: 'games', sections: {} };
+        return hist;
+      }
+      async function histLoad(section, more) {
+        const h = histState();
+        const sec = h.sections[section] || (h.sections[section] = { items: [], next: null, loading: false, error: null, loaded: false });
+        if (sec.loading || (more && !sec.next) || (!more && sec.loaded)) return;
+        sec.loading = true; sec.error = null;
+        const id = h.id;
+        try {
+          const q = '?section=' + section + (more && sec.next ? '&cursor=' + encodeURIComponent(sec.next) : '');
+          const r = await fetch('/career/history/' + encodeURIComponent(id) + q);
+          const b = await r.json().catch(() => null);
+          if (!r.ok || !b) sec.error = r.status === 429 || r.status === 503 ? 'Busy right now. Try again in a moment.' : 'Could not load this.';
+          else if (!b.available) { sec.error = 'History is not available for this player.'; sec.loaded = true; }
+          else {
+            const list = section === 'games' ? b.games : section === 'daily' ? b.runs : b.legendaries;
+            sec.items = sec.items.concat(list || []);
+            sec.next = b.next || null; sec.loaded = true;
+          }
+        } catch (e) { sec.error = 'Could not load this.'; }
+        sec.loading = false;
+        if (hist === h && activeTab === 'history' && screen.style.display !== 'none') render();
+      }
+      const ordinal = (n) => { const v = n % 100; return n + ((v >= 11 && v <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')); };
+      function histWhen(iso) {
+        const d = new Date(iso);
+        if (isNaN(d)) return '';
+        return MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      }
+      function histWords(words) {
+        const wrap = el('div', 'cr-hist-words');
+        if (!words || !words.length) { wrap.appendChild(el('span', 'cr-mid', 'No words')); return wrap; }
+        for (const w of words) {
+          const chip = el('span', 'cr-hist-word');
+          chip.appendChild(el('span', null, upper(w.word)));
+          if (typeof makeTierBadge === 'function') chip.appendChild(makeTierBadge(w.tier));
+          wrap.appendChild(chip);
+        }
+        return wrap;
+      }
+      function renderHistory() {
+        const h = histState();
+        const pills = el('div', 'cr-tabs cr-hist-tabs');
+        for (const k of ['games', 'daily', 'legendaries']) {
+          const p = el('span', 'cr-pill' + (h.section === k ? ' active' : ''), HIST_LABEL[k]);
+          p.addEventListener('click', () => { if (h.section !== k) { h.section = k; render(); } });
+          pills.appendChild(p);
+        }
+        inner.appendChild(pills);
+        const sec = h.sections[h.section];
+        if (!sec || (!sec.loaded && !sec.error)) {
+          inner.appendChild(el('div', 'cr-empty', 'Loading...'));
+          histLoad(h.section, false);
+          return;
+        }
+        if (h.section === 'legendaries') {
+          const n = sec.items.length;
+          inner.appendChild(el('div', 'cr-mid cr-hist-note', n ? (n.toLocaleString() + (n === 1 ? ' legendary' : ' legendaries') + ' found in room games. Daily words are not counted.') : ''));
+        }
+        if (!sec.items.length && sec.loaded && !sec.error) {
+          inner.appendChild(el('div', 'cr-empty', h.section === 'games' ? 'No room games yet.' : h.section === 'daily' ? 'No Daily runs yet.' : 'No legendaries found in room games yet.'));
+        }
+        const list = el('div', 'cr-list');
+        for (const it of sec.items) {
+          if (h.section === 'games') {
+            const row = el('div', 'cr-grid-row cr-hist-row');
+            const head = el('div', 'cr-hist-head');
+            const mode = it.quickplay ? 'Quick Play' + (it.mode === 'scramble' ? ' Scramble' : '') : (MODE_LABEL[it.mode === 'classic' ? 'multiplayer' : it.mode] || it.mode);
+            head.appendChild(el('span', 'cr-word', mode));
+            head.appendChild(el('span', 'cr-mid', histWhen(it.at)));
+            head.appendChild(el('span', 'cr-num', it.place ? (ordinal(it.place) + ' of ' + it.players) : (it.players ? it.players + ' players' : '-')));
+            row.appendChild(head);
+            row.appendChild(histWords(it.words));
+            list.appendChild(row);
+          } else if (h.section === 'daily') {
+            const row = el('div', 'cr-grid-row cr-hist-row');
+            const head = el('div', 'cr-hist-head');
+            head.appendChild(el('span', 'cr-word', fmtMonDayYear(it.date)));
+            head.appendChild(el('span', 'cr-mid', 'Round ' + it.round + '/30'));
+            head.appendChild(el('span', 'cr-num', Number(it.score || 0).toLocaleString()));
+            row.appendChild(head);
+            row.appendChild(histWords(it.words));
+            list.appendChild(row);
+          } else {
+            const row = el('div', 'cr-grid-row cr-best-row');
+            const w = el('div', 'cr-word', upper(it.word)); w.style.color = TT.LEGENDARY || 'var(--gold-1)';
+            row.appendChild(w);
+            row.appendChild(el('div', 'cr-mid', 'First ' + fmtMonDayYear(it.first)));
+            row.appendChild(el('div', 'cr-num', it.n + (it.n === 1 ? ' time' : ' times')));
+            list.appendChild(row);
+          }
+        }
+        if (sec.items.length) inner.appendChild(list);
+        if (sec.error) inner.appendChild(el('div', 'cr-empty', sec.error));
+        if (sec.next || (sec.error && !sec.loaded)) {
+          const b = el('button', 'bp-btn-secondary cr-hist-more', sec.loading ? 'Loading...' : (sec.error ? 'Try again' : 'Load more'));
+          b.type = 'button'; b.disabled = sec.loading;
+          b.addEventListener('click', () => { if (sec.error && !sec.loaded) { delete h.sections[h.section]; render(); } else histLoad(h.section, true); });
+          inner.appendChild(b);
+        }
+      }
+
+      // ── Batch 97: Nemesis card (behind 'nemesis'): who has knocked this player out most. ──
+      function nemesisCard(n, isPublic) {
+        const card = el('div', 'cr-card cr-nemesis');
+        card.appendChild(el('div', 'cr-card-label', 'Nemesis'));
+        const who = el('div', 'cr-nemesis-who');
+        const av = el('div', 'inv-av');
+        if (BP.renderAvatar) BP.renderAvatar(av, n.avatarUrl, n.avatarAnimal || ('u:' + n.id), 28);
+        const name = el('button', 'cr-nemesis-name', n.name); name.type = 'button'; name.title = 'View profile';
+        name.addEventListener('click', () => { const u = '/player/' + encodeURIComponent(n.id); if (typeof currentRoomCode !== 'undefined' && currentRoomCode) window.open(u, '_blank', 'noopener'); else window.location.href = u; });
+        who.append(av, name);
+        card.appendChild(who);
+        const owner = isPublic ? (data.displayName || 'This player') : 'you';
+        card.appendChild(cardRow('Knocked ' + owner + ' out', String(n.them)));
+        card.appendChild(cardRow((isPublic ? owner : 'You') + ' knocked them out', String(n.you)));
+        return card;
       }
 
       // Identity/edit helpers (own account = not public, with a display name).
@@ -7602,6 +7767,7 @@
         tabs.appendChild(mk('overview', 'Overview'));
         tabs.appendChild(mk('vault', 'Vault'));
         tabs.appendChild(mk('trophies', 'Trophy Case'));
+        if (historyShown()) tabs.appendChild(mk('history', 'History')); // batch 97
         // Batch 88: the Achievements tab is hidden until it has a proper design (icons). Tracking continues on the server.
         if (ACH_UI) tabs.appendChild(mk('achievements', 'Achievements')); // batch 80
         return tabs;
@@ -7723,7 +7889,9 @@
           left.appendChild(sec);
         }
         body.appendChild(left);
-        body.appendChild(buildRail(ov));
+        const rail = buildRail(ov);
+        if (BP.feature('nemesis') && data && data.nemesis) rail.appendChild(nemesisCard(data.nemesis, currentPublicId != null)); // batch 97
+        body.appendChild(rail);
         inner.appendChild(body);
       }
 
@@ -7747,10 +7915,12 @@
       }
       // A plain vault row (no percentile chip) with an empty chip column so the
       // grid stays aligned with the competitive rows.
-      function vaultRow(key, value) {
+      function vaultRow(key, value, word) {
         const r = el('div', 'cr-grid-row cr-vault-row');
         r.appendChild(el('div', 'cr-vault-key', key));
-        r.appendChild(el('div', 'cr-vault-val', value));
+        const v = el('div', 'cr-vault-val', value);
+        if (word) v.dataset.fpWord = String(word).toLowerCase(); // batch 97: First Footprint hover
+        r.appendChild(v);
         r.appendChild(el('div', 'cr-vault-chip'));
         return r;
       }
@@ -7820,14 +7990,15 @@
 
         // Curiosities.
         const curRows = [
-          vaultRow('First word ever', cur.firstWord ? (upper(cur.firstWord.word) + ' · ' + fmtMonDayYear(cur.firstWord.date)) : '-'),
-          vaultRow('Favorite word', cur.favoriteWord ? (upper(cur.favoriteWord.word) + ' · ' + cur.favoriteWord.n + (cur.favoriteWord.n === 1 ? ' play' : ' plays')) : '-'),
+          vaultRow('First word ever', cur.firstWord ? (upper(cur.firstWord.word) + ' · ' + fmtMonDayYear(cur.firstWord.date)) : '-', cur.firstWord && cur.firstWord.word),
+          vaultRow('Favorite word', cur.favoriteWord ? (upper(cur.favoriteWord.word) + ' · ' + cur.favoriteWord.n + (cur.favoriteWord.n === 1 ? ' play' : ' plays')) : '-', cur.favoriteWord && cur.favoriteWord.word),
           vaultRow('Words nobody else has ever played', empty ? '-' : (cur.uniqueWords || 0).toLocaleString()),
-          vaultRow('Longest word', cur.longestWord ? (upper(cur.longestWord.word) + ' · ' + cur.longestWord.len + ' letters') : '-'),
+          ...((BP.feature('first_footprint') && data && typeof data.wordsFirstPlayed === 'number') ? [vaultRow('Words first played', data.wordsFirstPlayed.toLocaleString())] : []), // batch 97
+          vaultRow('Longest word', cur.longestWord ? (upper(cur.longestWord.word) + ' · ' + cur.longestWord.len + ' letters') : '-', cur.longestWord && cur.longestWord.word),
           vaultRow('Most common starting letter', cur.modalFirstLetter ? upper(cur.modalFirstLetter) : '-'),
           vaultRow('Letters never used to start a word', empty ? '-' : neverStarted(cur.usedFirstLetters)),
           vaultRow('Answers under one second', empty ? '-' : (cur.subSecond || 0).toLocaleString()),
-          vaultRow('Slowest accepted word', cur.slowestSave ? (upper(cur.slowestSave.word) + ' · ' + secs(cur.slowestSave.ms)) : '-'),
+          vaultRow('Slowest accepted word', cur.slowestSave ? (upper(cur.slowestSave.word) + ' · ' + secs(cur.slowestSave.ms)) : '-', cur.slowestSave && cur.slowestSave.word),
           vaultRow('Longest daily-play streak', empty ? '-' : (cur.longestDayStreak + ' days')),
           vaultRow('Perfect daily runs (30/30)', empty ? '-' : (cur.perfectDailies || 0).toLocaleString()),
           vaultRow('Top 10% daily finishes', empty ? '-' : (cur.top10Dailies || 0).toLocaleString()),
@@ -9354,27 +9525,32 @@
     let dmPanel = null;            // { id, list, add, close } while open
     let dmOwner = null;            // account the panel and counts belong to
     let inboxModal = null;         // batch 84: { render, close } while the inbox is open
-    function dmReset() { if (dmPanel) dmPanel.close(); if (inboxModal) inboxModal.close(); dmUnread.clear(); friendNames.clear(); dmOwner = null; paintFriendBadge(); }
+    let msgPage = null;            // batch 97: { open, render, close } while the full Messages page is up
+    function dmReset() { if (dmPanel) dmPanel.close(); if (inboxModal) inboxModal.close(); if (msgPage) msgPage.close(); dmUnread.clear(); friendNames.clear(); dmOwner = null; paintFriendBadge(); }
     BP.dmReset = dmReset;
     // True while the chat box has focus: the game then leaves focus alone and
     // the panel says it is your turn instead.
     BP.dmTyping = () => !!(dmPanel && document.activeElement === dmPanel.input);
     BP.dmTurnHint = () => { if (dmPanel) dmPanel.hint('Your turn! Click the word box to play.'); };
     socket.on('dm_read', ({ userId }) => { // another of my tabs read this thread
-      if (dmUnread.delete(Number(userId))) { paintFriendBadge(); if (friendsModal) friendsModal.render(); if (inboxModal) inboxModal.render(); }
+      if (dmUnread.delete(Number(userId))) { paintFriendBadge(); if (friendsModal) friendsModal.render(); if (inboxModal) inboxModal.render(); if (msgPage) msgPage.render(); }
     });
     const DM_REASONS = { rate: 'You are sending messages too fast. Wait a few seconds and send again.', not_friends: 'You can only message friends.', sign_in: 'Sign in to send messages.', not_allowed: 'Messaging is turned off for your account.', invalid: 'That message is empty, so it was not sent.', error: 'Could not send. Try again.' };
     function dmTime(ts) { const d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
-    async function openDm(friend) {
+    // Batch 97: `page` (optional) is the full-page Messages view: the thread is
+    // built inside page.pane instead of the small docked panel, and Back goes
+    // to page.onBack. Everything else (live delivery, seen, typing, paging) is shared.
+    async function openDm(friend, page) {
+      if (!page && BP.feature('messages_page') && !currentRoomCode) { openMessagesPage(friend); return; } // batch 97: outside a room, the full page
       if (dmPanel) dmPanel.close();
       const myId = (BP.getUser && BP.getUser() || {}).id;
       if (dmOwner != null && dmOwner !== myId) dmReset(); // a different account signed in
       dmOwner = myId;
-      const box = mk('section', 'bp-dm'); box.setAttribute('aria-label', 'Chat with ' + friend.name);
+      const box = mk('section', page ? 'bp-dm bp-dm-full' : 'bp-dm'); box.setAttribute('aria-label', 'Chat with ' + friend.name);
       const head = mk('div', 'bp-dm-head');
       const back = mk('button', 'bp-dm-back', '\u2039'); back.type = 'button'; back.title = 'All messages'; back.setAttribute('aria-label', 'All messages');
       back.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
-      back.addEventListener('click', () => openInbox());
+      back.addEventListener('click', () => { if (page) page.onBack(); else openInbox(); });
       head.appendChild(back);
       head.appendChild(mk('strong', null, friend.name));
       const x = mk('button', 'bp-dm-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close chat');
@@ -9387,7 +9563,7 @@
       const send = mk('button', 'bp-btn-primary bp-dm-send', 'Send'); send.type = 'submit';
       form.append(input, send);
       box.append(head, list, typing, note, form);
-      document.body.appendChild(box);
+      if (page) { x.style.display = 'none'; page.pane.textContent = ''; page.pane.appendChild(box); } else document.body.appendChild(box);
       let lastDay = '', lastId = 0, loading = true; const held = [];
       const shown = []; // every message on screen, oldest first (batch 71)
       let older = null; // the "Load earlier messages" button, while there may be more
@@ -9471,9 +9647,13 @@
         list.scrollTop = list.scrollHeight - fromBottom;
         if (hadFocus) (older || input).focus({ preventScroll: true });
       }
-      const close = () => { clearTimeout(typingT); box.remove(); document.body.classList.remove('dm-open'); if (dmPanel && dmPanel.box === box) dmPanel = null; };
+      const close = () => {
+        clearTimeout(typingT); box.remove();
+        if (!page) document.body.classList.remove('dm-open');
+        if (dmPanel && dmPanel.box === box) { dmPanel = null; if (page && page.onClosed) page.onClosed(); }
+      };
       x.addEventListener('click', close);
-      document.body.classList.add('dm-open');
+      if (!page) document.body.classList.add('dm-open');
       let hintT = null;
       const hint = (t) => { note.textContent = t; note.classList.add('info'); clearTimeout(hintT); hintT = setTimeout(() => { if (note.textContent === t) { note.textContent = ''; note.classList.remove('info'); } }, 5000); };
       dmPanel = { id: friend.id, box, add, close, input, hint, seen, showTyping, markRead, flushRead };
@@ -9528,15 +9708,17 @@
         dmPanel.add({ ...m, live: true });
         if (m.fromId !== myId) dmPanel.markRead();
         if (inboxModal) inboxModal.render();
+        if (msgPage) msgPage.render(); // batch 97
         return;
       }
-      if (m.fromId === myId) { if (inboxModal) inboxModal.render(); return; } // sent from another of my tabs
+      if (m.fromId === myId) { if (inboxModal) inboxModal.render(); if (msgPage) msgPage.render(); return; } // sent from another of my tabs
       dmUnread.set(other, (dmUnread.get(other) || 0) + 1);
       paintFriendBadge();
       bgBump();
       dmNotice(other);
       if (friendsModal) friendsModal.render();
       if (inboxModal) inboxModal.render();
+      if (msgPage) msgPage.render(); // batch 97
     });
     // Batch 84: the notice never shows the message itself (screen shares,
     // streams). Clicking it opens the conversation.
@@ -9570,6 +9752,7 @@
     async function openInbox() {
       if (inboxModal) return;
       if (!(BP.getUser && BP.getUser())) return;
+      if (BP.feature('messages_page') && !currentRoomCode) { openMessagesPage(null); return; } // batch 97: outside a room, the full page
       const backdrop = mk('div', 'bp-modal-backdrop');
       const card = mk('div', 'bp-modal-card inv-card');
       card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Messages');
@@ -9635,6 +9818,109 @@
       load();
     }
     BP.openInbox = openInbox;
+
+    // ── Batch 97: the full-page Messages view (behind 'messages_page'). The
+    // conversation list on the left, the open thread filling the rest; on
+    // phones the two are separate screens. Only opened outside a room, so it
+    // never covers a game; inside a room the small panel and inbox stay. ──
+    function openMessagesPage(friend) {
+      if (!(BP.getUser && BP.getUser())) return;
+      if (msgPage) { if (friend) msgPage.open(friend); return; }
+      if (dmPanel) dmPanel.close();
+      const wrap = mk('div', 'bp-msgs'); wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-label', 'Messages');
+      const top = mk('div', 'bp-msgs-top');
+      top.appendChild(mk('strong', null, 'Messages'));
+      const fr = mk('button', 'bp-btn-secondary', 'Friends'); fr.type = 'button';
+      const done = mk('button', 'bp-btn-secondary', 'Close'); done.type = 'button';
+      const btns = mk('div', 'bp-msgs-btns'); btns.append(fr, done);
+      top.appendChild(btns);
+      const side = mk('div', 'bp-msgs-side');
+      const list = mk('div', 'inv-list bp-msgs-list');
+      list.appendChild(mk('div', 'inv-empty', 'Loading...'));
+      side.appendChild(list);
+      const pane = mk('div', 'bp-msgs-thread');
+      const empty = () => { pane.textContent = ''; pane.appendChild(mk('div', 'inv-empty bp-msgs-pick', 'Pick a conversation.')); };
+      empty();
+      const body = mk('div', 'bp-msgs-body'); body.append(side, pane);
+      wrap.append(top, body);
+      document.body.appendChild(wrap);
+      document.body.classList.add('msgs-open');
+      let openId = null, seq = 0, lastFetch = 0, waiting = null, drawn = false;
+      const page = {
+        pane,
+        onBack: () => { if (dmPanel) dmPanel.close(); else { openId = null; wrap.classList.remove('has-thread'); empty(); draw(); } },
+        onClosed: () => { openId = null; wrap.classList.remove('has-thread'); empty(); draw(); },
+      };
+      let convs = null;
+      function draw() {
+        if (!convs) return;
+        list.textContent = '';
+        if (!convs.length) { list.appendChild(mk('div', 'inv-empty', 'No friends yet. Add a friend to start a conversation.')); return; }
+        let headed = false;
+        for (const c of convs) {
+          if (!c.last && !headed) { headed = true; list.appendChild(mk('div', 'fr-head', 'Start a conversation')); }
+          const r = mk('button', 'inv-row inbox-row bp-msgs-row' + (c.online ? '' : ' off') + (c.id === openId ? ' sel' : '')); r.type = 'button';
+          r.setAttribute('aria-label', (c.last ? 'Open conversation with ' : 'Chat with ') + c.name);
+          const av = mk('div', 'inv-av');
+          if (BP.renderAvatar) BP.renderAvatar(av, c.avatarUrl, c.avatarAnimal || ('u:' + c.id), 30);
+          if (c.online) av.appendChild(mk('span', 'inv-dot'));
+          const name = mk('div', 'inv-name', c.name);
+          name.appendChild(mk('span', 'inv-meta', c.last ? (ago(c.last.at) + ' \u00b7 ' + (c.last.mine ? 'You: ' : '') + c.last.text) : (c.online ? 'Online' : 'Offline')));
+          r.append(av, name);
+          const un = c.id === openId ? 0 : (dmUnread.get(c.id) || 0);
+          if (un) { const b = mk('span', 'dm-badge', String(un > 99 ? '99+' : un)); b.dataset.fixed = '1'; b.setAttribute('aria-label', un + ' unread'); r.appendChild(b); }
+          r.addEventListener('click', () => open({ id: c.id, name: c.name }));
+          list.appendChild(r);
+        }
+      }
+      // Refreshes are spaced at least 2 s apart (the last one always runs), like the inbox.
+      function render() {
+        const wait = 2000 - (Date.now() - lastFetch);
+        if (wait <= 0) return load();
+        if (!waiting) waiting = setTimeout(() => { waiting = null; if (wrap.isConnected) load(); }, wait);
+      }
+      async function load() {
+        const my = ++seq;
+        lastFetch = Date.now();
+        let got = null, status = 0;
+        try { const r = await fetch('/me/dm/conversations'); status = r.status; if (r.ok) got = (await r.json()).conversations || []; } catch (e) { /* shown below */ }
+        if (my !== seq || !wrap.isConnected) return;
+        if (!got) {
+          if (drawn) return; // keep the list already on screen
+          list.textContent = '';
+          list.appendChild(mk('div', 'inv-empty', status === 429 ? 'Too many refreshes. Wait a moment and try again.' : 'Could not load your messages.'));
+          return;
+        }
+        drawn = true; convs = got;
+        dmUnread.clear();
+        for (const c of convs) { friendNames.set(c.id, c.name); if (c.unread && !(dmPanel && dmPanel.id === c.id)) dmUnread.set(c.id, c.unread); }
+        paintFriendBadge();
+        draw();
+      }
+      function open(f) {
+        if (dmPanel) { const p = dmPanel; dmPanel = null; p.close(); } // switching threads: no list flash
+        openId = f.id;
+        wrap.classList.add('has-thread');
+        draw();
+        openDm(f, page);
+      }
+      function close() {
+        clearTimeout(waiting);
+        if (dmPanel && dmPanel.box && pane.contains(dmPanel.box)) { const p = dmPanel; dmPanel = null; p.close(); }
+        wrap.remove(); document.body.classList.remove('msgs-open'); document.removeEventListener('keydown', onKey);
+        if (msgPage === api) msgPage = null;
+      }
+      const onKey = (e) => { if (e.key === 'Escape' && !(document.activeElement && document.activeElement.classList.contains('bp-dm-input'))) { e.preventDefault(); close(); } };
+      document.addEventListener('keydown', onKey);
+      done.addEventListener('click', close);
+      fr.addEventListener('click', () => { close(); openFriendsModal(); });
+      const api = { open, render, close };
+      msgPage = api;
+      load();
+      if (friend) open(friend);
+    }
+    BP.openMessagesPage = openMessagesPage;
+    socket.on('room_joined', () => { if (msgPage) msgPage.close(); }); // a room never sits under the page
     (function () { // the header Messages button
       const b = document.getElementById('hc-messages-btn');
       if (!b) return;
@@ -14603,6 +14889,67 @@
           clearScorch(); unmarkRows(); showLine(0);
         }
       });
+    })();
+
+    // ── Batch 97: First Footprint hovers (behind 'first_footprint'). Hovering a
+    // word in a word log or a Vault word row shows who first played it on the
+    // site. Looked up on hover only (nothing in any game payload), and never
+    // while the player's own fuse is burning. ──
+    (() => {
+      const cache = new Map(); // word -> text ('' when nobody owns it yet)
+      let tip = null, hoverEl = null, seq = 0;
+      const fuseBurning = () =>
+        (gameInProgress && (currentGameMode === 'scramble' ? scrambleCanSubmit : isMyTurn)) ||
+        dailyTimerRAF != null || prTimerRAF != null;
+      const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const fmt = (iso) => { const [y, m, d] = String(iso || '').split('-').map(Number); return y ? MON[m - 1] + ' ' + d + ', ' + y : ''; };
+      function wordOf(el) {
+        const w = el.dataset.fpWord || el.textContent || '';
+        const x = w.toLowerCase().replace(/[^a-z]/g, '');
+        return /^[a-z]{2,45}$/.test(x) ? x : null;
+      }
+      function hide() { if (tip) { tip.remove(); tip = null; } hoverEl = null; }
+      function show(el, text) {
+        if (!text || hoverEl !== el || !el.isConnected || fuseBurning()) return;
+        if (!tip) { tip = document.createElement('div'); tip.className = 'fp-tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip); }
+        tip.textContent = text;
+        const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+        const left = Math.max(8, Math.min(window.innerWidth - t.width - 8, r.left + r.width / 2 - t.width / 2));
+        const top = r.top - t.height - 8 >= 8 ? r.top - t.height - 8 : r.bottom + 8;
+        tip.style.left = left + 'px'; tip.style.top = top + 'px';
+      }
+      async function lookup(word) {
+        if (cache.has(word)) return cache.get(word);
+        let text = null;
+        try {
+          const r = await fetch('/words/first?w=' + encodeURIComponent(word));
+          if (r.ok) {
+            const b = await r.json();
+            text = b && b.first ? ('first played ' + (b.first.name ? 'by ' + b.first.name + ', ' : '') + fmt(b.first.date)) : '';
+            if (cache.size > 500) cache.clear();
+            cache.set(word, text);
+          }
+        } catch (e) { /* no tooltip */ }
+        return text;
+      }
+      document.addEventListener('mouseover', (e) => {
+        if (!BP.feature('first_footprint')) return;
+        const el = e.target instanceof Element ? e.target.closest('.wl-word, [data-fp-word]') : null;
+        if (el === hoverEl) return;
+        hide();
+        if (!el || fuseBurning()) return;
+        const word = wordOf(el);
+        if (!word) return;
+        hoverEl = el;
+        const my = ++seq;
+        setTimeout(async () => {
+          if (my !== seq || hoverEl !== el) return;
+          const text = await lookup(word);
+          if (my === seq) show(el, text);
+        }, 350);
+      });
+      document.addEventListener('scroll', hide, true);
+      window.addEventListener('bp:features', () => { if (!BP.feature('first_footprint')) hide(); });
     })();
   </script>
 
