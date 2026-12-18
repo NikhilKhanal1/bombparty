@@ -80,15 +80,33 @@ test('records: knockouts credit the last word before the fatal turn (Classic), t
   Rx.gameStart(g);
   const [a, b, c] = g.players;
   Rx.turnStart(g); play(Rx, g, a, 'one');
-  Rx.turnStart(g); play(Rx, g, b, 'two');
+  Rx.turnStart(g); play(Rx, g, b, 'owt');
   Rx.turnStart(g); c.lives = 1; Rx.lifeLost(room, g, c);   // a life, not out: nothing
-  Rx.turnStart(g); out(Rx, room, g, c);                    // out: credit B, the last word
+  Rx.turnStart(g); play(Rx, g, a, 'tre');
+  Rx.turnStart(g); play(Rx, g, b, 'two');
+  Rx.turnStart(g); out(Rx, room, g, c);                    // out: credit B, the word on the turn just before
   const s = mkGame([{ u: 4, d: 'd' }, { u: 5, d: 'e' }], 'sabotage');
   Rx.gameStart(s); Rx.turnStart(s); out(Rx, room, s, s.players[1]);
   const sc = mkGame([{ u: 6, d: 'f' }, { u: 7, d: 'g' }], 'scramble');
   Rx.gameStart(sc); play(Rx, sc, sc.players[0], 'xyz'); out(Rx, room, sc, sc.players[1]);
   await Rx._flush();
   assert.deepEqual(store.knocks.map(k => [k.victim, k.killer, k.n]).sort(), [[3, 2, 1], [5, 4, 1]]);
+});
+
+test('records: no Classic knockout when the last word was not on the turn just before, or the seat was retired as away', async () => {
+  const { Rx, store } = setupRecords();
+  const g = mkGame([{ u: 1, d: 'a' }, { u: 2, d: 'b' }, { u: 3, d: 'c' }]);
+  Rx.gameStart(g);
+  const [a, b, c] = g.players;
+  Rx.turnStart(g); play(Rx, g, a, 'one');
+  Rx.turnStart(g); b.lives = 1; Rx.lifeLost({}, g, b);     // B misses
+  Rx.turnStart(g); out(Rx, {}, g, c);                      // C out: the last word was two turns ago
+  const h = mkGame([{ u: 4, d: 'd' }, { u: 5, d: 'e' }]);
+  Rx.gameStart(h);
+  Rx.turnStart(h); play(Rx, h, h.players[0], 'one');
+  Rx.turnStart(h); h.players[1].afkTimeouts = 3; out(Rx, {}, h, h.players[1]); // retired as away
+  await Rx._flush();
+  assert.deepEqual(store.knocks, []);
 });
 
 test('records: no knockout when every seat is one person, or the killer is a guest', async () => {
@@ -188,6 +206,19 @@ test('secrets: Contagious starts with patient zero and passes on the very next t
   assert.deepEqual(store.contagion.get(3), { from: 2, depth: 2 });
 });
 
+test('secrets: with no patient zero (ADMIN_USER_IDS unset) Contagious has no source and does nothing', async () => {
+  const { S, store, has } = secretsSetup(null);
+  await S._idle();
+  const g = sGame([{ u: 1, d: 'a' }, { u: 2, d: 'b' }]);
+  S.gameStart(g);
+  sPlay(S, g, sTurn(S, g, 0), 'cat'); sMiss(S, g, sTurn(S, g, 1));
+  await S._idle();
+  assert.equal(store.contagion.size, 0);
+  assert.ok(!has(1, 'contagious') && !has(2, 'contagious'));
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  assert.ok(server.includes("patientZero: Number(String(process.env.ADMIN_USER_IDS || '')"), 'no default account 1');
+});
+
 test('secrets: Contagious in Scramble is the same round; guests and one-person games never catch it', async () => {
   const { S, store, has } = secretsSetup(1);
   await S._idle();
@@ -257,8 +288,8 @@ test('page: every new visible part checks its switch; no dashes in what this bat
 
 const DB = process.env.TEST_DATABASE_URL;
 const skip = DB ? false : 'set TEST_DATABASE_URL to run the records database tests';
-const PORT = 3970, PORT_OFF = 3971;
-const URL = `http://localhost:${PORT}`, URL_OFF = `http://localhost:${PORT_OFF}`;
+// Servers boot on PORT=0 and report the port they got (no collisions with other files).
+let URL = null, URL_OFF = null;
 const SECRET = 'records-test-secret';
 const RUN = crypto.randomBytes(4).toString('hex');
 const servers = [], clients = [];
@@ -295,15 +326,19 @@ function once(c, event, pred = () => true, ms = 15000) {
   });
 }
 const connected = c => (c.connected ? Promise.resolve() : once(c, 'connect'));
-function boot(port, features, admin) {
-  const env = { ...process.env, PORT: String(port), DATABASE_URL: DB, SESSION_SECRET: SECRET, DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y',
+function boot(features, admin) {
+  const env = { ...process.env, PORT: '0', DATABASE_URL: DB, SESSION_SECRET: SECRET, DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y',
     BP_GRACE_MS: '300', BP_FEATURES: features, ADMIN_USER_IDS: String(admin), BP_RECORDS_DELAY_MS: '600000' };
   const server = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   servers.push(server);
   server.log = '';
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + server.log)), 30000);
-    const on = d => { server.log += d; if (server.log.includes('persistence: postgres')) { clearTimeout(t); resolve(); } };
+    const on = d => {
+      server.log += d;
+      const m = server.log.match(/Server running at (http:\/\/localhost:\d+)/);
+      if (m && server.log.includes('persistence: postgres')) { clearTimeout(t); resolve(m[1]); }
+    };
     server.stdout.on('data', on); server.stderr.on('data', on);
     server.on('exit', c => reject(new Error('server exited ' + c + '\n' + server.log.slice(-2000))));
   });
@@ -320,7 +355,7 @@ before(async () => {
   const { Client } = require('pg');
   db = new Client(DB); await db.connect();
   // The tables come from the server's migrations: boot once on the way in.
-  await boot(PORT, 'play_history=on,nemesis=on,first_footprint=on,secret_trophies=on,messages_page=on', 999999999);
+  await boot('play_history=on,nemesis=on,first_footprint=on,secret_trophies=on,messages_page=on', 999999999);
   servers.pop().kill();
   await sleep(300);
   for (const name of ['ana', 'ben', 'cy', 'dee', 'eve', 'lok']) {
@@ -328,8 +363,8 @@ before(async () => {
     ids[name] = Number(r.rows[0].id);
   }
   await db.query(`UPDATE accounts SET locked = true WHERE id = $1`, [ids.lok]);
-  await boot(PORT, 'play_history=on,nemesis=on,first_footprint=on,secret_trophies=on,messages_page=on', ids.ana);
-  await boot(PORT_OFF, 'play_history=off,nemesis=off,first_footprint=off,secret_trophies=off,messages_page=off', ids.ana);
+  URL = await boot('play_history=on,nemesis=on,first_footprint=on,secret_trophies=on,messages_page=on', ids.ana);
+  URL_OFF = await boot('play_history=off,nemesis=off,first_footprint=off,secret_trophies=off,messages_page=off', ids.ana);
 });
 after(async () => {
   for (const c of clients) c.close();
@@ -468,6 +503,33 @@ test('database: history pages, Daily runs, room-game legendaries only, and locke
   assert.equal((await get(URL, cy, '/career/history/99999999999?section=games')).status, 404);
 });
 
+test('database: history respects blocks and appear offline; guests see the same as anyone', { skip }, async () => {
+  const { dee, eve, lok } = ids;
+  const g = (i, mins) => db.query(`INSERT INTO game_results (user_id, game_id, mode, place, players, words, ended_at) VALUES ($1, $2, 'classic', 1, 2, 0, now() - ($3 || ' minutes')::interval)`, [dee, 'rec-p' + i + '-' + RUN, String(mins)]);
+  await g(1, 30); await g(2, 60 * 24 * 3);
+  // A guest sees exact times while Dee is visible.
+  const guest = (await get(URL, null, '/career/history/' + dee + '?section=games')).body;
+  assert.equal(guest.games.length, 2);
+  assert.ok(guest.games[0].at.length > 10, 'exact time');
+  // Blocked either way: not available to the other side, still there for the owner.
+  await db.query(`INSERT INTO blocks (user_id, blocked_id) VALUES ($1, $2)`, [dee, lok]);
+  assert.equal((await get(URL, lok, '/career/history/' + dee + '?section=games')).body.available, false);
+  await db.query(`INSERT INTO blocks (user_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [eve, dee]);
+  assert.equal((await get(URL, eve, '/career/history/' + dee + '?section=daily')).body.available, false);
+  assert.equal((await get(URL, dee, '/career/history/' + dee + '?section=games')).body.available, true);
+  // Appear offline: others get the day only and nothing from the last 6 hours; the owner sees everything.
+  await db.query(`UPDATE accounts SET appear_offline = true WHERE id = $1`, [dee]);
+  for (const viewer of [null, ids.ana]) {
+    const b = (await get(URL, viewer, '/career/history/' + dee + '?section=games')).body;
+    assert.equal(b.games.length, 1);
+    assert.match(b.games[0].at, /^\d{4}-\d\d-\d\d$/);
+  }
+  const mine = (await get(URL, dee, '/career/history/' + dee + '?section=games')).body;
+  assert.equal(mine.games.length, 2); assert.ok(mine.games[0].at.length > 10);
+  await db.query(`UPDATE accounts SET appear_offline = false WHERE id = $1`, [dee]);
+  await db.query(`DELETE FROM blocks WHERE user_id = ANY($1)`, [[dee, eve]]);
+});
+
 test('database: the Nemesis card shows the top knockout (3 or more) both ways, skips blocks, and is absent with the switch off', { skip }, async () => {
   const { cy, dee, eve, ana } = ids;
   await db.query(`INSERT INTO knockouts (victim, killer, n) VALUES ($1, $2, 4), ($2, $1, 1), ($1, $3, 2)`, [cy, dee, eve]);
@@ -511,7 +573,8 @@ test('database: the backfill fills first plays, legacy games and play days, resu
   await storage.recordsMetaSet('b97_backfill', { stage: 'firsts', cursor: 0 });
   await storage.recordsMetaSet('b97_gold_through', 20250228);
   const logs = [];
-  const Rx = R.createRecords({ storage, log: (...x) => logs.push(x.join(' ')), now: () => Date.UTC(2025, 2, 3, 12) });
+  const clock = { t: Date.UTC(2025, 2, 3, 12) };
+  const Rx = R.createRecords({ storage, log: (...x) => logs.push(x.join(' ')), now: () => clock.t });
   const res = await Rx.runBackfill({ pauseMs: 0, usersPerStep: 50 });
   assert.equal(res.error, null); assert.equal(res.done, true);
   assert.ok(logs.some(l => l.includes('first footprint done')) && logs.some(l => l.includes('days done')), 'progress is logged');
@@ -525,7 +588,9 @@ test('database: the backfill fills first plays, legacy games and play days, resu
   // Resumable: a second run starts from "done" and does nothing.
   assert.equal((await Rx.runBackfill({ pauseMs: 0 })).done, true);
   const g = await Rx.runGold({ pauseMs: 0 });
-  assert.equal(g.judged, 2, 'Mar 1 and 2 are judged; today (Mar 3) is not over yet');
+  assert.equal(g.judged, 1, 'on Mar 3 only Mar 1 is judged; yesterday waits a day');
+  clock.t = Date.UTC(2025, 2, 4, 0, 5);
+  assert.equal((await Rx.runGold({ pauseMs: 0 })).judged, 1, 'Mar 2, once, the next day');
   const gold = (await db.query(`SELECT user_id, day::text, gold FROM play_days WHERE gold IS NOT NULL AND user_id = ANY($1)`, [[ana, eve]])).rows;
   assert.deepEqual(gold.map(x => [Number(x.user_id), x.day, x.gold]), [[ana, '2025-03-01', 'daily_top1']]);
   // Admin check route only.

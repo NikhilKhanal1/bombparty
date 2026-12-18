@@ -24,6 +24,12 @@ function pg(url) {
   const day = d => d ? new Date(d).toISOString().slice(0, 10) : null;
 
   return {
+    // Ends this file's connections (called from storage close()).
+    async recordsClose() {
+      const a = recPool, b = bfPool; recPool = null; bfPool = null;
+      if (a) await a.end().catch(() => {});
+      if (b) await b.end().catch(() => {});
+    },
     // ── Live writes (records.js batches these) ──
     // rows: [{ userId, gameId, mode, quickplay, place, players, words }]
     async recordGameResults(rows) {
@@ -261,6 +267,7 @@ function pg(url) {
 // No database: nothing is recorded and every read is empty.
 function memory() {
   return {
+    async recordsClose() {},
     async recordGameResults() { return 0; },
     async recordKnockouts() { return 0; },
     async claimFirstWords() { return []; },

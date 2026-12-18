@@ -2227,6 +2227,12 @@ function createMemoryBackend() {
 // Batch 97: history, Nemesis, First Footprint, Contagious and money tree
 // methods live in records-store.js and are mixed in here.
 const recordsStore = require('./records-store');
+function withRecords(backend, extra) {
+  const baseClose = backend.close;
+  Object.assign(backend, extra);
+  backend.close = async function () { await extra.recordsClose(); return baseClose.call(this); };
+  return backend;
+}
 module.exports = process.env.DATABASE_URL
-  ? Object.assign(createPgBackend(process.env.DATABASE_URL), recordsStore.pg(process.env.DATABASE_URL))
-  : Object.assign(createMemoryBackend(), recordsStore.memory());
+  ? withRecords(createPgBackend(process.env.DATABASE_URL), recordsStore.pg(process.env.DATABASE_URL))
+  : withRecords(createMemoryBackend(), recordsStore.memory());

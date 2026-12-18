@@ -66,6 +66,7 @@ function createRecords({
   batchMax = 2000,         // items waiting per kind; when full, new ones are dropped
   ownedMax = 50000,        // words known to have a first owner already
   daysMax = 20000,         // (account, day) pairs already marked
+  afkRetire = 3,           // consecutive silent turns after which the game retires a seat as away
 } = {}) {
   const enabled = !!storage && storage.name === 'postgres' && typeof storage.recordGameResults === 'function';
   const results = [];               // game_results rows
@@ -146,15 +147,17 @@ function createRecords({
     }
   });
   // A life is gone. On elimination: remember the order, and credit the knockout.
-  // Classic: the player who landed the last accepted word before the fatal turn.
-  // Sabotage: the opponent. Scramble: nobody.
+  // Classic: the player who landed a word on the turn just before the fatal
+  // one. Sabotage: the opponent. Scramble: nobody. A seat retired as away
+  // (afk) credits nobody.
   const lifeLost = safe((room, game, p) => {
     if (!game || !game.r97 || !p || p.lives > 0) return;
     const r = game.r97;
     r.outs.push({ p, key: game.mode === 'scramble' ? 'r' + game.round : 's' + r.outs.length });
     if (!r.fair || !okUid(p.userId)) return;
+    if (Number(p.afkTimeouts || 0) >= afkRetire) return;
     let killer = null;
-    if (game.mode === 'classic' && r.lastAcc && r.lastAcc.p !== p) killer = r.lastAcc.p;
+    if (game.mode === 'classic' && r.lastAcc && r.lastAcc.seq === r.seq - 1 && r.lastAcc.p !== p) killer = r.lastAcc.p;
     else if (game.mode === 'sabotage') killer = (game.players || []).find(x => x !== p) || null;
     if (!killer || !okUid(killer.userId) || Number(killer.userId) === Number(p.userId)) return;
     const key = Number(p.userId) + ':' + Number(killer.userId);
@@ -237,12 +240,14 @@ function createRecords({
     goldRunning = true;
     let judged = 0, golds = 0;
     try {
-      const today = dateIntOf(now());
       let through = await storage.recordsMetaGet('b97_gold_through');
       if (through == null) { const range = await storage.dailyDateRange(); if (range.lo == null) return { judged, golds }; through = range.lo - 1; }
       // date ints are not contiguous across months; walk real days.
       let d = nextDateInt(Number(through));
-      for (let guard = 0; d < today && guard < 4000; guard++) {
+      // Only days before yesterday: every run that started before midnight
+      // (and its grace) has long been stored by then.
+      const yesterday = dateIntOf(now() - DAY_MS);
+      for (let guard = 0; d < yesterday && guard < 4000; guard++) {
         const ranks = await storage.dailyRanks(d);
         const uids = goldUids(ranks);
         if (uids.length) golds += await storage.markGold(uids, isoOfDateInt(d), GOLD_KIND);

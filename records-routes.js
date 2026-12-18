@@ -10,6 +10,7 @@
 const HISTORY_TTL_MS = 30 * 1000;
 const HISTORY_MAX = 40, HISTORY_WINDOW_MS = 60 * 1000;   // reads per caller per minute
 const HISTORY_IN_FLIGHT = 4;                             // history reads at once, site-wide
+const HIDE_RECENT_MS = 6 * 60 * 60 * 1000;               // appear offline: recent games hidden from others
 const FIRST_TTL_MS = 5 * 60 * 1000;
 const FIRST_MAX = 120, FIRST_WINDOW_MS = 60 * 1000;      // word hovers per caller per minute
 
@@ -64,8 +65,11 @@ function install(app, d) {
     try {
       const acct = await timeout(storage.getAccount(id), 2000);
       if (!acct) return res.status(404).json({ error: 'not found' });
-      // A locked account's history is for its owner only.
-      if (acct.locked && viewer !== id) return res.json({ available: false });
+      const owner = viewer === id;
+      // A locked account's history is for its owner only, and nobody blocked
+      // either way sees it (to them it simply is not available).
+      if (!owner && acct.locked) return res.json({ available: false });
+      if (!owner && viewer != null && await timeout(storage.isBlockedPair(viewer, id), 2000)) return res.json({ available: false });
       const key = id + '|' + section + '|' + cursor;
       if (inFlight >= HISTORY_IN_FLIGHT) return res.status(503).json({ error: 'busy' });
       inFlight += 1;
@@ -86,6 +90,12 @@ function install(app, d) {
           return { legendaries: list };
         }), 4000);
       } finally { inFlight -= 1; }
+      // An owner who appears offline does not show others when they play:
+      // other viewers get the day only, and nothing from the last few hours.
+      if (!owner && acct.appearOffline && body.games) {
+        const cutoff = Date.now() - HIDE_RECENT_MS;
+        body = { ...body, games: body.games.filter(g => Date.parse(g.at) < cutoff).map(g => ({ ...g, at: String(g.at).slice(0, 10) })) };
+      }
       return res.json({ available: true, section, ...body });
     } catch (err) {
       console.error('GET /career/history failed:', err.message);

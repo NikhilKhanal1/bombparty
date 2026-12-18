@@ -41,14 +41,15 @@ const secrets = secretTrophies.createSecrets({
   storage,
   isValid: (word, prompt, used) => isValidWord(word, prompt, used).valid,
   onNew: (uid) => { if (secretNews.size < 5000) secretNews.add(uid); },
-  // Batch 97: the first admin account starts the Contagious chain.
-  patientZero: Number(String(process.env.ADMIN_USER_IDS ?? '1').split(',')[0].trim()) || null,
+  // Batch 97: the first account listed in ADMIN_USER_IDS starts the Contagious
+  // chain. Unset (or empty) means no patient zero: the trophy then does nothing.
+  patientZero: Number(String(process.env.ADMIN_USER_IDS || '').split(',')[0].trim()) || null,
 });
 // ── Batch 97: records (play history, Nemesis, First Footprint, money tree) ──
 // Tracked for every signed-in account whatever the preview switches say; see
 // records.js. They ride on the secret-trophy hooks, which every room game mode
 // and the Daily already call at the right moments, so no game path changes.
-const records = require('./records').createRecords({ storage });
+const records = require('./records').createRecords({ storage, afkRetire: 3 }); // afkRetire: the same as AFK_RETIRE_TIMEOUTS below
 for (const k of ['gameStart', 'turnStart', 'accepted', 'lifeLost', 'gameEnd', 'dailyEnd']) {
   const first = secrets[k];
   secrets[k] = (...args) => { first(...args); records[k](...args); };
@@ -5024,5 +5025,6 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+  // Batch 97: the real port, so tests can boot with PORT=0 and read it from here.
+  console.log(`Server running at http://localhost:${httpServer.address().port}`);
 });
