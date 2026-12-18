@@ -1729,6 +1729,15 @@ const FEATURE_DEFS = [
   { name: 'duel_rating', label: 'Duel rating and leaderboard', note: 'A visible rating for 1v1 duels, with a leaderboard.' },
   { name: 'the_well', label: 'The Well (held prompt)', note: 'A room setting: the prompt stays until someone fails it.' },
   { name: 'right_there', label: 'It Was Right There', note: 'After you explode, the game shows one word that would have worked.' },
+  // Batch 99: small game-feel touches.
+  { name: 'honk_words', label: 'Honk Words', note: 'About 150 noise words (moo, quack, gong, kazoo...) play a short sound for the room after the turn passes.' },
+  { name: 'rarity_stamp', label: 'Rarity Rubber Stamp', note: 'Your accept sound and a small mark on the word log row scale with the word\'s rarity.' },
+  { name: 'squeaky_button', label: 'Squeaky Button', note: 'Buttons sink 2px when pressed, with a soft thunk on click.' },
+  { name: 'racecar_replay', label: 'Racecar Replay', note: 'A palindrome of 5+ letters slides into the word log, then replays mirrored once.' },
+  { name: 'bomb_lines', label: 'Bomb lines', note: 'Short lines from the bomb (keyboard smash, the prompt itself, hi bomb, mutters, rejections). Lines live in lines.js and are empty until approved.' },
+  { name: 'key_clacks', label: 'Rising Key Clacks (setting)', note: 'Adds a personal setting: each letter typed plays a clack one step higher.' },
+  { name: 'tab_whisper', label: 'Tab Title Whisper', note: 'The tab title says "your turn" while the tab is hidden and it is your turn.' },
+  { name: 'pilot_light', label: 'The Pilot Light', note: 'A home page line: games played somewhere every hour for N days.' },
   // Batch 97
   { name: 'play_history', label: 'Play history (Career tab)', note: 'A History tab on Career: recent games with placement, Daily runs, and legendaries found in room games.' },
   { name: 'messages_page', label: 'Messages full page', note: 'A full-page Messages view: conversations on the left, the open thread on the right. The small panel stays for games.' },
@@ -1790,6 +1799,16 @@ app.post('/admin/api/feature', async (req, res) => {
 // Rules and state live in nuke.js. The list is secret: only the admin routes
 // below ever return it. /nuke/last says only that a rumble happened.
 const nuke = require('./nuke').createNuke({ storage, io, featureOn, validWords });
+// ── Batch 99: Honk Words, bomb lines, The Pilot Light ────────────────────────
+const honk = require('./honk').createHonk({ io, featureOn });
+const bombLines = require('./bomb-lines').createBombLines({ io, featureOn });
+const pilot = require('./pilot-light').createPilotLight({ storage });
+app.get('/pilot-light', (req, res, next) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  if (!featureOn('pilot_light', sess ? sess.uid : null)) return next();
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...pilot.status(), now: Date.now() });
+});
 app.get('/nuke/last', (req, res, next) => {
   const sess = authEnabled() ? readSession(req) : null;
   const uid = sess ? sess.uid : null;
@@ -2371,11 +2390,13 @@ storage.init().then(async () => {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
     }
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91: not awaited, nothing waits on it
+    pilot.init(); // batch 99: not awaited, never throws
     startRankScheduler();
     liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91
+    pilot.init(); // batch 99
     liveRarity.markReady(); // batch 81: no database, living rarity is off
   }
 }).catch(err => {
@@ -3272,6 +3293,7 @@ function endGame(code, winner) {
   // Batch 85: players who left mid-game keep their place in the results.
   const departed = game.departed || [];
   const everyone = [...game.players, ...departed];
+  if (everyone.length >= 2) pilot.onGameEnd(); // batch 99: The Pilot Light (O(1), a save at most once an hour)
   const allWords = [];
   for (const p of everyone) {
     for (const w of p.stats.words) allWords.push({ ...w, player: p.name });
@@ -3606,6 +3628,7 @@ function onScrambleTimeout(code) {
     eliminated,
   });
   try { nuke.showInRoom(code, game, submissions.map(x => x.word)); } catch (err) { console.error('nuke hook failed:', err && err.message); } // batch 91: only words just made public
+  try { honk.onReveal({ code, room, words: submissions.map(x => x.word) }); } catch (err) { console.error('honk failed:', err && err.message); } // batch 99: one per round, at the reveal
 
   // After the reveal pause: advance, or end. The window is full only when a
   // stage-2 loser sequence will play (all-submit round with a lowest-word loss);
@@ -3643,6 +3666,7 @@ function handleScrambleSubmit(code, socket, word) {
     socket.emit('word_rejected', {
       playerId: player.id, playerName: player.name, word: normalized, reason,
     });
+    try { bombLines.onRejected({ code, room, word: normalized, prompt: game.prompt, reason, target: socket }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: private, like the rejection
     storage.recordWordRejection({
       mode: 'scramble', deviceId: player.deviceId, userId: player.userId, gameId: game.gameId,
       word: normalized, reason,
@@ -3724,6 +3748,7 @@ function handleScrambleSubmit(code, socket, word) {
     firstTimeThisGame,
   });
   io.to(code).emit('player_submitted', { id: player.id });
+  try { bombLines.onAccepted({ code, room, word: normalized, prompt: game.prompt, tier, msLeft: null, target: socket }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: to the submitter only
 
   // Alphabet emissions: the strip and the long-word bonus letter are the
   // submitter's private business in scramble (revealing "someone found a 12+
@@ -4512,6 +4537,7 @@ io.on('connection', (socket) => {
           reason: 'restricted',
           letters: offending,
         });
+        try { bombLines.onRejected({ code, room: rooms[code], word: normalized, prompt: game.prompt, reason: 'restricted' }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99
         storage.recordWordRejection({
           mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
           gameId: game.gameId, word: normalized, reason: 'restricted',
@@ -4533,6 +4559,7 @@ io.on('connection', (socket) => {
         word: normalized,
         reason: result.reason,
       });
+      try { bombLines.onRejected({ code, room: rooms[code], word: normalized, prompt: game.prompt, reason: result.reason }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99
       storage.recordWordRejection({
         mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
         gameId: game.gameId, word: normalized, reason: result.reason,
@@ -4651,10 +4678,17 @@ io.on('connection', (socket) => {
       if (game.well.remaining <= 0) wellDry(code, game, null);
     }
 
+    const playedPrompt = game.prompt, msLeft = Math.round((game.effTimer || 0) * 1000) - timeMs; // batch 99
     game.currentIndex = nextAliveIndex(game, game.currentIndex);
     startTurn(code);
     // Batch 91: after the turn has passed, never over the fuse that just ended.
     try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode: (rooms[code].quickplay ? 'quickplay-' : '') + game.mode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
+    // Batch 99: after the turn has passed. The honk skips the player whose fuse just lit.
+    try {
+      const next = game.players[game.currentIndex];
+      honk.onTurnPassed({ code, room: rooms[code], word: normalized, currentId: next && next.id });
+      bombLines.onAccepted({ code, room: rooms[code], word: normalized, prompt: playedPrompt, tier, msLeft });
+    } catch (err) { console.error('batch 99 hook failed:', err && err.message); }
   });
 
   // Batch 91: a player who reconnects, joins late or just got the feature asks
@@ -4854,6 +4888,7 @@ io.on('connection', (socket) => {
       if (s && !chatHidden(s, msg)) s.emit('chat_message', msg);
     }
     done({ ok: true });
+    try { bombLines.onChat({ code, room, text }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: hi bomb
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,
