@@ -319,6 +319,60 @@ const MIGRATIONS = [
     last_hour BIGINT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  // Batch 97: play history, Nemesis, First Footprint, the Contagious trophy and
+  // the money tree. All written off the game's pool (see records-store.js).
+  // One row per signed-in seat per finished room game. place and players are
+  // NULL on rows rebuilt from older word history (legacy = true).
+  `CREATE TABLE IF NOT EXISTS game_results (
+    user_id BIGINT NOT NULL,
+    game_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    quickplay BOOLEAN NOT NULL DEFAULT false,
+    place INTEGER,
+    players INTEGER,
+    words INTEGER NOT NULL DEFAULT 0,
+    legacy BOOLEAN NOT NULL DEFAULT false,
+    ended_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, game_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_gr_user_time ON game_results (user_id, ended_at DESC, game_id DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_we_user_game ON word_events (user_id, game_id) WHERE user_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_we_user_legendary_room ON word_events (user_id, played_at) WHERE tier = 'LEGENDARY' AND mode <> 'daily'`,
+  `CREATE INDEX IF NOT EXISTS idx_dr_user_id ON daily_runs (user_id, id DESC)`,
+  // Who eliminated whom, signed-in accounts only. One row per (victim, killer).
+  `CREATE TABLE IF NOT EXISTS knockouts (
+    victim BIGINT NOT NULL,
+    killer BIGINT NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    last_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (victim, killer)
+  )`,
+  // The first account to play each word in a room game.
+  `CREATE TABLE IF NOT EXISTS word_firsts (
+    word TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    mode TEXT,
+    played_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_wf_user ON word_firsts (user_id)`,
+  // The Contagious trophy: who caught it from whom. depth 0 is patient zero.
+  `CREATE TABLE IF NOT EXISTS contagion (
+    user_id BIGINT PRIMARY KEY,
+    caught_from BIGINT,
+    depth INTEGER NOT NULL DEFAULT 0,
+    game_id TEXT,
+    caught_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  // Money tree (data only for now): one row per account per UTC day played.
+  // gold names the day's gold moment, or NULL.
+  `CREATE TABLE IF NOT EXISTS play_days (
+    user_id BIGINT NOT NULL,
+    day DATE NOT NULL,
+    room BOOLEAN NOT NULL DEFAULT false,
+    daily BOOLEAN NOT NULL DEFAULT false,
+    gold TEXT,
+    PRIMARY KEY (user_id, day)
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -2214,6 +2268,15 @@ function createMemoryBackend() {
   };
 }
 
+// Batch 97: history, Nemesis, First Footprint, Contagious and money tree
+// methods live in records-store.js and are mixed in here.
+const recordsStore = require('./records-store');
+function withRecords(backend, extra) {
+  const baseClose = backend.close;
+  Object.assign(backend, extra);
+  backend.close = async function () { await extra.recordsClose(); return baseClose.call(this); };
+  return backend;
+}
 module.exports = process.env.DATABASE_URL
-  ? createPgBackend(process.env.DATABASE_URL)
-  : createMemoryBackend();
+  ? withRecords(createPgBackend(process.env.DATABASE_URL), recordsStore.pg(process.env.DATABASE_URL))
+  : withRecords(createMemoryBackend(), recordsStore.memory());

@@ -15,7 +15,7 @@
 //     NOTHING. Each (account, trophy) is tried once and then remembered.
 //   - With no database (memory backend) every hook is a no-op.
 //
-// Stored in the existing `trophies` table under opaque ids s01..s21 (the shelf
+// Stored in the existing `trophies` table under opaque ids s01..s23 (the shelf
 // already reads that table once per Career load, so secrets cost no new read).
 
 // Icons: same technique as the twelve shelf trophies in public/index.html
@@ -64,6 +64,12 @@ const DEFS = [
     icon: { f: 'stone', r: [[4, 8, 9, 5, 'base'], [3, 9, 11, 3, 'base'], [5, 7, 6, 1, 'base'], [4, 12, 9, 1, 'shade']] } },
   { id: 's21', key: 'wrong_box', name: 'Wrong Box', note: 'so close. wrong box.',
     icon: { f: 'volume', r: [[8, 7, 7, 7, 'shade'], [9, 8, 5, 5, 'bg'], [1, 9, 5, 5, 'base'], [2, 5, 1, 2, 'base'], [4, 4, 1, 3, 'base'], [2, 10, 1, 1, 'hi']] } },
+  // Batch 97. Contagious: the shelf card's small print is replaced with who it
+  // was caught from and the chain length (see shelf()); this note is the fallback.
+  { id: 's22', key: 'contagious', name: 'Contagious', note: 'caught it in a room game.',
+    icon: { f: 'unique', r: [[5, 5, 6, 6, 'base'], [4, 6, 8, 4, 'base'], [7, 2, 2, 3, 'shade'], [7, 11, 2, 3, 'shade'], [2, 7, 3, 2, 'shade'], [11, 7, 3, 2, 'shade'], [6, 6, 2, 2, 'hi']] } },
+  { id: 's23', key: 'finish_sentence', name: 'Finish Their Sentence', note: 'played the word they were typing.',
+    icon: { f: 'volume', r: [[2, 3, 12, 8, 'base'], [4, 11, 3, 2, 'base'], [4, 6, 2, 2, 'bg'], [7, 6, 2, 2, 'bg'], [10, 5, 1, 4, 'hi']] } },
 ];
 const BY_KEY = new Map(DEFS.map(d => [d.key, d]));
 const BY_ID = new Map(DEFS.map(d => [d.id, d]));
@@ -118,13 +124,16 @@ function countIdentities(seats) {
 
 // What the shelf gets: earned secrets only, oldest first, each with its name,
 // small print and icon. Nothing about the ones not earned, not even a count.
-// The stored id (s01..s21) never leaves the server: it would give away how many
+// The stored id (s01..s23) never leaves the server: it would give away how many
 // there are. Each card carries `key`, whatever opaque string keyOf makes of the id.
-function shelf(earnedRows, keyOf) {
+// Batch 97: notes (optional) replaces the small print per trophy key, e.g.
+// { contagious: 'caught from Ana. chain length 2.' }.
+function shelf(earnedRows, keyOf, notes) {
   const out = [];
   for (const r of earnedRows || []) {
     const d = BY_ID.get(r.id);
-    if (d && r.earned_at) out.push({ key: String(keyOf(d.id)), name: d.name, note: d.note, earned_at: r.earned_at, icon: d.icon });
+    const note = (notes && typeof notes[d && d.key] === 'string') ? notes[d.key] : (d && d.note);
+    if (d && r.earned_at) out.push({ key: String(keyOf(d.id)), name: d.name, note, earned_at: r.earned_at, icon: d.icon });
   }
   out.sort((a, b) => new Date(a.earned_at) - new Date(b.earned_at) || (a.key < b.key ? -1 : 1));
   return out;
@@ -137,8 +146,19 @@ const HOT_POTATO_MS = 2000;
 const GG_WINDOW_MS = 15 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Batch 97: Contagious small print. info is { depth, fromName } (fromName null
+// when the name may not be shown); depth 0 is patient zero.
+function contagiousNote(info) {
+  if (!info) return null;
+  if (!info.depth) return 'started the chain.';
+  return 'caught from ' + (info.fromName || 'another player') + '. chain length ' + info.depth + '.';
+}
+// Batch 97: what Finish Their Sentence compares (the typing relay is raw text).
+const typedWord = t => String(t || '').toLowerCase().replace(/[^a-z]/g, '');
+
 function createSecrets({
   storage,
+  patientZero = null,           // batch 97: the account that starts the Contagious chain
   isValid = () => false,        // (word, prompt, usedWords) -> boolean: the game's own word check
   onNew = null,                 // (uid, id) after a trophy is really new for that account
   now = () => Date.now(),
@@ -158,6 +178,9 @@ function createSecrets({
   const stats = { ops: 0, awarded: 0, failed: 0 };
 
   const okUid = uid => Number.isSafeInteger(uid) && uid > 0;
+  // Batch 97: Contagious. Every carrier, loaded once through the queue; null
+  // until loaded (nothing is caught in the first moments after a boot).
+  let carriers = null;
   function knownSet(uid) {
     let s = known.get(uid);
     if (!s) {
@@ -265,7 +288,8 @@ function createSecrets({
   // ── Room games (Classic, Scramble, Duel) ──
   const gameStart = safe((game) => {
     if (!enabled || !game) return;
-    game.sec = { fair: countIdentities(game.seatIds) >= 2, prev: null, who: new Map(), potato: [], lastOut: null };
+    game.sec = { fair: countIdentities(game.seatIds) >= 2, prev: null, who: new Map(), potato: [], lastOut: null,
+      seq: 0, lastAcc: null, typed: new Map(), finish: null }; // batch 97
     if (!game.sec.fair) return;
     // Full House: sixteen seats, sixteen different people, at least eight of them signed in.
     if (game.players.length >= FULL_HOUSE_SEATS && countIdentities(game.seatIds) >= FULL_HOUSE_SEATS
@@ -278,7 +302,11 @@ function createSecrets({
     if (!fair(game)) return;
     const alive = game.players.filter(p => p.lives > 0);
     if (game.mode === 'scramble') { for (const p of alive) { const s = st(p); s.turns += 1; s.rej = 0; } }
-    else { const cur = game.players[game.currentIndex]; if (cur) st(cur).turns += 1; }
+    else {
+      const cur = game.players[game.currentIndex]; if (cur) st(cur).turns += 1;
+      game.sec.seq = (game.sec.seq || 0) + 1; // batch 97: turn counter
+      if (cur && game.sec.typed) game.sec.typed.delete(cur.id); // batch 97: a fresh turn starts with nothing typed
+    }
     // Photo Finish, part one: down to two, one on a last life, the other untouched.
     if (alive.length === 2) {
       const [a, b] = alive;
@@ -306,6 +334,11 @@ function createSecrets({
     wordHits(p, word, game.prompt, msLeft, rejects, game.gameId);
     sec.who.set(word, p);
     if (scramble) return; // hidden, simultaneous words: no previous player, no lap
+    // Batch 97: Finish Their Sentence. The word the player before was visibly
+    // typing when their fuse ran out, landed on the very next turn.
+    const fin = sec.finish;
+    if (game.mode === 'classic' && fin && fin.seq === sec.seq - 1 && fin.p !== p && fin.word === word) award(p.userId, 'finish_sentence');
+    sec.lastAcc = { p, seq: sec.seq }; // batch 97: Contagious
     if (sec.prev && sec.prev.p !== p && isCopycat(word, sec.prev.word)) award(p.userId, 'copycat');
     sec.prev = { p, word };
     // Hot Potato: every living seat answers in under two seconds, one full lap.
@@ -325,6 +358,13 @@ function createSecrets({
     if (!fair(game) || !p) return;
     const sec = game.sec, s = st(p);
     sec.prev = null; sec.potato = [];
+    // Batch 97: what this player was visibly typing when the fuse ran out (Classic).
+    sec.finish = null;
+    if (game.mode === 'classic' && !submitted) {
+      const w = typedWord(sec.typed && sec.typed.get(p.id));
+      if (w.length >= 2) sec.finish = { word: w, seq: sec.seq || 0, p };
+    }
+    caught(game, p);
     if (s.turns === 1) s.rough = true;
     if (s.box === game.round && !submitted) award(p.userId, 'wrong_box');
     if (p.lives === 0) {
@@ -374,6 +414,56 @@ function createSecrets({
     }
   });
 
+  // ── Batch 97: Contagious ──
+  // Patient zero carries it from the start. Anyone signed in catches it by
+  // losing a life right after a carrier landed a word: Classic and Sabotage,
+  // the very next turn; Scramble, the same round (from the best word a carrier
+  // landed that round). Fair-play games only, like every other secret.
+  function loadCarriers() {
+    if (!enabled || typeof storage.contagionCarriers !== 'function') return;
+    push({ run: async () => {
+      const pz = Number(patientZero);
+      if (okUid(pz)) { await storage.contagionSeed(pz); award(pz, 'contagious'); } // both idempotent
+      const list = await storage.contagionCarriers();
+      carriers = new Set(list.map(Number));
+      if (okUid(pz)) carriers.add(pz);
+    } });
+  }
+  function caught(game, p) {
+    if (!carriers || p.userId == null) return;
+    const uid = Number(p.userId);
+    if (!okUid(uid) || carriers.has(uid)) return;
+    const sec = game.sec;
+    let from = null;
+    if (game.mode === 'scramble') {
+      let best = null;
+      for (const [sid, sub] of game.roundSubs || []) {
+        const x = game.players.find(q => q.id === sid);
+        if (!x || x === p || x.userId == null || !carriers.has(Number(x.userId))) continue;
+        if (!best || sub.points > best.sub.points || (sub.points === best.sub.points && sub.ms < best.sub.ms)) best = { x, sub };
+      }
+      from = best && best.x;
+    } else if (sec.lastAcc && sec.lastAcc.seq === (sec.seq || 0) - 1 && sec.lastAcc.p !== p) {
+      const x = sec.lastAcc.p;
+      if (x.userId != null && carriers.has(Number(x.userId))) from = x;
+    }
+    if (!from || Number(from.userId) === uid) return;
+    const fromUid = Number(from.userId);
+    carriers.add(uid);
+    push({
+      run: async () => { if (await storage.contagionCatch(uid, fromUid, game.gameId)) award(uid, 'contagious'); },
+      undo: () => { if (carriers) carriers.delete(uid); },
+    });
+  }
+  // The Classic typing relay: the last text each seat showed the room this turn.
+  const typing = safe((game, socketId, text) => {
+    if (!fair(game) || game.mode !== 'classic') return;
+    const cur = game.players[game.currentIndex];
+    if (!cur || cur.id !== socketId) return;
+    game.sec.typed.set(socketId, String(text || '').slice(0, 64));
+  });
+  loadCarriers();
+
   // ── Daily (solo by design; the run is the scoring run, one per day) ──
   const dailyReject = safe((session) => { if (enabled && session) session.secRej = (session.secRej || 0) + 1; });
   const dailyWord = safe((session, word, prompt, elapsedMs, timerMs) => {
@@ -404,8 +494,8 @@ function createSecrets({
       await new Promise(r => setTimeout(r, 2));
     }
   }
-  return { enabled, award, gameStart, turnStart, rejected, accepted, lifeLost, gameEnd, chat, dailyReject, dailyWord, dailyEnd, dailyRollover,
-    _idle: idle, _stats: stats, _state: () => ({ queued: queue.length, known: known.size, seen: seenWords.size }) };
+  return { enabled, award, gameStart, turnStart, rejected, accepted, lifeLost, gameEnd, chat, typing, dailyReject, dailyWord, dailyEnd, dailyRollover,
+    _idle: idle, _stats: stats, _state: () => ({ queued: queue.length, known: known.size, seen: seenWords.size, carriers: carriers ? carriers.size : null }) };
 }
 
-module.exports = { createSecrets, shelf, wordSecrets, isSelfTitled, isCopycat, isPalindrome, isGg, countIdentities, DEFS };
+module.exports = { createSecrets, shelf, contagiousNote, typedWord, wordSecrets, isSelfTitled, isCopycat, isPalindrome, isGg, countIdentities, DEFS };
