@@ -2468,6 +2468,31 @@
       border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
     }
     #po-well { margin-top: 8px; font-size: 0.85rem; letter-spacing: 0.5px; color: var(--text-muted); }
+    /* Batch 100: Defuse Together counter and the Haunting label sit in the same
+       spot as the Well counter (the three rules never run together) and step
+       aside the same way. The ghost panel is plain, under the input row. */
+    #coop-count, #haunt-label {
+      position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+      margin-top: 6px; white-space: nowrap; font-size: 0.85rem; letter-spacing: 1px;
+      color: var(--text-muted); pointer-events: none; z-index: 5;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      padding: 4px 12px; border-radius: 6px;
+    }
+    #coop-count[hidden], #haunt-label[hidden], #haunt-panel[hidden] { display: none; }
+    #timeout-example.show ~ #coop-count, #prompt-retired.show ~ #coop-count,
+    #timeout-example.show ~ #haunt-label, #prompt-retired.show ~ #haunt-label { visibility: hidden; }
+    #po-coop { margin-top: 8px; font-size: 0.85rem; letter-spacing: 0.5px; color: var(--text-muted); }
+    #po-coop div { margin-top: 4px; }
+    #haunt-panel {
+      margin: 10px auto 0; max-width: 420px; padding: 10px 12px; text-align: center;
+      font-size: 0.85rem; color: var(--text-muted);
+      border: 1px solid var(--border); border-radius: 8px;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+    }
+    #haunt-panel .hp-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 8px; }
+    #haunt-panel button { font-size: 0.85rem; padding: 6px 12px; }
+    #haunt-panel .hp-card { min-width: 52px; letter-spacing: 2px; font-weight: 600; }
+    #haunt-panel .hp-prompt { color: var(--text); font-weight: 600; letter-spacing: 2px; }
     #timeout-example.show { animation: exampleFlash 4s ease forwards; }
     /* "Nobody solved X" retire reveal: same spot, slightly more prominent -
        the group payoff when a passed string exhausts every alive player. */
@@ -4630,6 +4655,8 @@
               <div id="timeout-example" aria-live="polite"></div>
               <div id="prompt-retired" aria-live="polite"></div>
               <div id="well-depth" hidden></div>
+              <div id="coop-count" hidden></div>
+              <div id="haunt-label" hidden></div>
             </div>
             <!-- player nodes injected here -->
           </div>
@@ -4662,6 +4689,11 @@
             <button id="word-submit-btn" class="btn-primary">Submit</button>
           </div>
           <div id="word-feedback"></div>
+          <!-- Batch 100: Haunting. Only ever shown to a ghost (a player out of the game). -->
+          <div id="haunt-panel" hidden>
+            <div id="haunt-status"></div>
+            <div class="hp-row" id="haunt-actions"></div>
+          </div>
 
         </div>
 
@@ -4763,6 +4795,16 @@
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="8 12 12 16 16 12"/><line x1="12" y1="8" x2="12" y2="16"/></svg>
               <label for="well-checkbox">The Well: prompt stays until a miss</label>
               <input type="checkbox" id="well-checkbox" />
+            </div>
+            <div class="setting-row" id="coop-row" style="display:none">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <label for="coop-checkbox">Defuse Together: co-op, 3 shared lives, 40 prompts</label>
+              <input type="checkbox" id="coop-checkbox" />
+            </div>
+            <div class="setting-row" id="haunt-row" style="display:none">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              <label for="haunt-checkbox">Haunting: players who are out pick prompts</label>
+              <input type="checkbox" id="haunt-checkbox" />
             </div>
             <div class="setting-row">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 8 12 12 14 14"/><path d="M9 2h6"/></svg>
@@ -7287,7 +7329,7 @@
 
       const TT = { COMMON: 'var(--text)', UNCOMMON: 'var(--success)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
       const TIER_ORDER = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'];
-      const MODE_LABEL = { multiplayer: 'Classic', scramble: 'Scramble', sabotage: 'Sabotage', daily: 'Daily' };
+      const MODE_LABEL = { multiplayer: 'Classic', scramble: 'Scramble', sabotage: 'Sabotage', daily: 'Daily', coop: 'Co-op' }; // batch 100: co-op
       const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       const ZERO_OV = { words: 0, points: 0, games: 0, distinctWords: 0, tiers: { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 }, best: [], medianMs: null, fastest: null, slowest: null, modes: { multiplayer: 0, scramble: 0, sabotage: 0, daily: 0 }, maxRounds: { multiplayer: null, scramble: null, sabotage: null, daily: null }, daily: { runs: 0, best: 0, bestRound: 0, perfect: 0, avgRound: 0 } };
       const ZERO_VAULT = {
@@ -12015,6 +12057,7 @@
         overtimeStart: Number(overtimeStartInput.value),
         stringPersistence: persistenceCheckbox.checked,
         ...(BP.wellSetting ? BP.wellSetting() : null), // batch 94
+        ...(BP.b100Settings ? BP.b100Settings() : null), // batch 100
       });
     }
     timerSlider.addEventListener('input',  () => { timerVal.textContent  = timerSlider.value; });
@@ -14200,6 +14243,177 @@
       box.addEventListener('change', () => { if (rowShown && !box.disabled) emitSettings(); });
     })();
 
+    // ── Batch 100: Defuse Together and Haunting ─────────────────────────────
+    // Two Classic room settings, gated like The Well: the host sees a toggle when
+    // the feature is on for them; once a room has one on, everyone in the room
+    // sees and plays it. Only one of Well / Defuse Together / Haunting at a time.
+    // Nothing here appears while your own fuse burns: the co-op counter and the
+    // "prompt picked by" label are part of the turn state sent at turn start, and
+    // the ghost panel only exists for a player who is out.
+    (() => {
+      const coopRow = document.getElementById('coop-row'), coopBox = document.getElementById('coop-checkbox');
+      const hauntRow = document.getElementById('haunt-row'), hauntBox = document.getElementById('haunt-checkbox');
+      const wellBox = document.getElementById('well-checkbox');
+      const countEl = document.getElementById('coop-count');
+      const labelEl = document.getElementById('haunt-label');
+      const panel = document.getElementById('haunt-panel');
+      const statusEl = document.getElementById('haunt-status');
+      const actionsEl = document.getElementById('haunt-actions');
+      let coopShown = false, hauntShown = false, lastRoom = null;
+
+      // ── Room settings ──
+      function syncRows() {
+        const r = lastRoom;
+        const isHost = !!(r && mySocketId === r.hostId);
+        const classic = !!r && (r.settings.mode || 'classic') === 'classic' && !r.quickplay;
+        const coopOn = !!(r && r.settings && r.settings.coop), hauntOn = !!(r && r.settings && r.settings.haunting);
+        coopShown = classic && (coopOn || (isHost && BP.feature('defuse_together')));
+        hauntShown = classic && (hauntOn || (isHost && BP.feature('haunting')));
+        coopRow.style.display = coopShown ? '' : 'none';
+        hauntRow.style.display = hauntShown ? '' : 'none';
+        coopBox.checked = coopOn; hauntBox.checked = hauntOn;
+        coopBox.disabled = !isHost; hauntBox.disabled = !isHost;
+        // The pool is always 3 in co-op, so the lives slider would only mislead.
+        const livesRow = document.getElementById('lives-slider').closest('.setting-row');
+        if (livesRow) livesRow.style.display = coopOn ? 'none' : '';
+      }
+      socket.on('room_updated', (r) => { lastRoom = r; syncRows(); });
+      window.addEventListener('bp:features', syncRows);
+      BP.b100Settings = () => ({
+        ...(coopShown ? { coop: coopBox.checked } : null),
+        ...(hauntShown ? { haunting: hauntBox.checked } : null),
+      });
+      // Turning one rule on unticks the others here at once, so a quick second
+      // change never sends a stale tick (the server keeps them apart as well).
+      function exclusive(on) {
+        if (!on.checked) return;
+        for (const b of [coopBox, hauntBox, wellBox]) if (b && b !== on) b.checked = false;
+      }
+      coopBox.addEventListener('change', () => { if (coopShown && !coopBox.disabled) { exclusive(coopBox); emitSettings(); } });
+      hauntBox.addEventListener('change', () => { if (hauntShown && !hauntBox.disabled) { exclusive(hauntBox); emitSettings(); } });
+      if (wellBox) wellBox.addEventListener('change', () => exclusive(wellBox), true);
+
+      // ── Defuse Together: the shared counter under the prompt ──
+      function setCount(c) {
+        if (!c || typeof c.cleared !== 'number') { countEl.hidden = true; countEl.textContent = ''; return; }
+        countEl.textContent = 'Cleared ' + c.cleared + ' of ' + c.goal + ' · ' + c.lives + (c.lives === 1 ? ' life' : ' lives') + ' left';
+        countEl.hidden = false;
+      }
+      function coopTurn(d) {
+        setCount(d && d.coop);
+        if (d && d.coop) alphabetTracker.style.display = 'none'; // no alphabet lives in co-op
+      }
+      socket.on('turn_start', coopTurn);
+      socket.on('rejoin_state', coopTurn);
+      socket.on('life_lost', (d) => {
+        if (!d || !d.coop) return;
+        for (const p of currentPlayers) p.lives = d.coop.lives; // one pool: every heart on the table
+        renderIngamePlayers();
+        setCount(d.coop);
+        // Nobody is out on their own in co-op: say what the table lost instead.
+        flash(d.coop.lives > 0 ? d.playerName + ' missed. ' + d.coop.lives + (d.coop.lives === 1 ? ' life' : ' lives') + ' left.' : 'Out of lives.', 'var(--danger)');
+      });
+      socket.on('game_start', () => { setCount(null); setLabel(null); hidePanel(); });
+      // Winner screen: there is no winner in co-op, only the table's result.
+      const winnerHead = document.querySelector('#winner-screen h2');
+      const winnerHeadText = winnerHead ? winnerHead.textContent : '';
+      socket.on('game_over', (d) => {
+        setCount(null); setLabel(null); hidePanel();
+        if (winnerHead) winnerHead.textContent = (d && d.coop) ? 'Defuse Together' : winnerHeadText;
+      });
+      // Results header: prompts cleared, words by each player, the room's best run.
+      BP.coopHeader = (d, line) => {
+        const c = d.coop;
+        line.innerHTML = '';
+        const chip = mk('span', 'po-winner-chip', c.won ? 'Defused' : 'Out of lives');
+        line.append(chip, document.createTextNode(' ' + c.cleared + ' of ' + c.goal + ' prompts cleared'));
+        let box = document.getElementById('po-coop');
+        if (!box) { box = mk('div'); box.id = 'po-coop'; document.getElementById('po-header').appendChild(box); }
+        box.innerHTML = '';
+        const words = (c.words || []).map(w => w.name + ' ' + w.count).join(', ');
+        if (words) box.appendChild(mk('div', null, 'Words: ' + words));
+        if (c.best) box.appendChild(mk('div', null, 'Best run in this room: ' + c.best.cleared + ' of ' + c.goal));
+      };
+      socket.on('stats:end', (d) => { if (!(d && d.coop)) { const el = document.getElementById('po-coop'); if (el) el.remove(); } });
+
+      // ── Haunting: the label on a turn whose prompt a ghost picked ──
+      function setLabel(by) {
+        if (!by) { labelEl.hidden = true; labelEl.textContent = ''; return; }
+        labelEl.textContent = 'prompt picked by ' + by;
+        labelEl.hidden = false;
+      }
+      // A new turn only redraws the ghost panel when who is still in changed.
+      let livingSig = '';
+      const sigNow = () => currentPlayers.filter(p => p.lives > 0).map(p => p.id).join() + '|' + amGhost();
+      socket.on('turn_start', (d) => { setLabel(d && d.hauntedBy); if (sigNow() !== livingSig) renderPanel(); });
+      socket.on('rejoin_state', (d) => { setLabel(d && d.hauntedBy); hstate = null; renderPanel(); });
+
+      // ── Haunting: the ghost panel (only a player who is out ever gets state) ──
+      let hstate = null, deadline = 0, tick = null, note = '';
+      function hidePanel() { hstate = null; note = ''; panel.hidden = true; if (tick) { clearInterval(tick); tick = null; } }
+      function amGhost() {
+        const me = currentPlayers.find(p => p.id === mySocketId);
+        return !!(me && me.lives <= 0);
+      }
+      function btn(text, on, cls, disabled) {
+        const b = mk('button', cls || null, text);
+        b.type = 'button';
+        b.disabled = !!disabled;
+        b.addEventListener('click', on);
+        return b;
+      }
+      function secsLeft() { return Math.max(0, Math.ceil((deadline - Date.now()) / 1000)); }
+      // The clock ticks in its own span, so the buttons are never rebuilt under a click.
+      const secsEl = () => mk('span', 'hp-secs', ' ' + secsLeft() + 's');
+      function tickSecs() { const el = panel.querySelector('.hp-secs'); if (el) el.textContent = ' ' + secsLeft() + 's'; }
+      function renderPanel() {
+        livingSig = sigNow();
+        if (!hstate || !amGhost()) { panel.hidden = true; return; }
+        panel.hidden = false;
+        actionsEl.innerHTML = '';
+        statusEl.innerHTML = '';
+        const o = hstate.offer;
+        const living = currentPlayers.filter(p => p.lives > 0);
+        if (o && o.flipped == null) {
+          statusEl.append(document.createTextNode('Turn one card over.'), secsEl());
+          for (let i = 0; i < o.cards; i++) actionsEl.appendChild(btn('?', () => socket.emit('haunt:flip', { card: i }), 'hp-card'));
+        } else if (o) {
+          statusEl.append(mk('span', 'hp-prompt', String(o.prompt || '').toUpperCase()),
+            document.createTextNode(' goes to whose next turn?'), secsEl());
+          if (note) statusEl.append(document.createElement('br'), document.createTextNode(note));
+          const taken = new Set(hstate.taken || []);
+          for (const p of living) actionsEl.appendChild(btn(p.name, () => socket.emit('haunt:assign', { victimId: p.id }), null, taken.has(p.id)));
+        } else if (hstate.canPick) {
+          statusEl.textContent = 'You are out. Once per lap you can pick the prompt for a living player\'s next turn.';
+          actionsEl.appendChild(btn('Pick a prompt', () => socket.emit('haunt:open'), 'btn-primary'));
+        } else if (hstate.last && hstate.last.landed) {
+          statusEl.textContent = hstate.last.victimName + ' got it. You can pick again next lap.';
+        } else if (hstate.last) {
+          statusEl.append(mk('span', 'hp-prompt', String(hstate.last.prompt).toUpperCase()),
+            document.createTextNode(' goes to ' + hstate.last.victimName + ' on their next turn. You can pick again next lap.'));
+        } else {
+          statusEl.textContent = living.length >= 2 ? 'You can pick again next lap.' : '';
+        }
+      }
+      socket.on('haunt:state', (st) => {
+        if (!st || typeof st !== 'object') return;
+        hstate = st;
+        if (!st.offer || st.offer.flipped == null) note = '';
+        if (st.offer) {
+          deadline = Date.now() + (st.offer.msLeft || 0);
+          if (!tick) tick = setInterval(() => { if (!hstate || !hstate.offer) { clearInterval(tick); tick = null; return; } tickSecs(); }, 500);
+        }
+        renderPanel();
+      });
+      socket.on('haunt:result', (r) => {
+        if (r && !r.ok && r.reason === 'taken') {
+          const v = currentPlayers.find(p => p.id === r.victimId);
+          note = (v ? v.name : 'That player') + '\'s next turn is already taken. Pick someone else.';
+          renderPanel();
+        }
+      });
+    })();
+
     // ── It Was Right There (batch 94) ───────────────────────────────────────
     // After your own fuse runs out, the server may send one word that would
     // have worked. It takes the place of the "e.g." line under the bomb for
@@ -14272,7 +14486,7 @@
       });
     }
 
-    socket.on('game_over', ({ winner, winningWord }) => {
+    socket.on('game_over', ({ winner, winningWord, coop }) => {
       gameInProgress = false;
       overtimeActive = false;
       document.body.classList.remove('in-game', 'overtime', 'scramble-game', 'sabotage-game');
@@ -14296,7 +14510,7 @@
       preGame.style.display = 'none'; // lobby stays hidden until the stats screen is dismissed
       lastWordEl.textContent = '';
 
-      winnerNameEl.textContent = winner ? winner.name : 'No one';
+      winnerNameEl.textContent = winner ? winner.name : (coop ? (coop.won ? 'Defused' : 'Out of lives') : 'No one'); // batch 100: co-op
       // restart the elastic zoom each game over
       winnerNameEl.style.animation = 'none';
       void winnerNameEl.offsetWidth;
@@ -14479,6 +14693,7 @@
       nameChip.className = 'po-winner-chip';
       nameChip.textContent = d.winner ? d.winner.name : 'No one';
       poWinnerLine.append(nameChip, document.createTextNode(' wins'));
+      if (d.coop && BP.coopHeader) BP.coopHeader(d, poWinnerLine); // batch 100: a co-op game has no winner
       // Scramble marker (muted). Most Contested is already hidden on scramble:
       // the server sends records.mostContested = null and computeAwards guards on it.
       if (d.mode === 'scramble') {
