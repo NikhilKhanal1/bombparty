@@ -311,6 +311,39 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_created ON duel_results (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_pair ON duel_results (LEAST(winner_id, loser_id), GREATEST(winner_id, loser_id), created_at DESC)`,
+  // Batch 98: Dare Notes. One row per dare (a prompt and the word its creator
+  // played on it), and one row per device that took the dare. device_key is a
+  // hash of the device id, never the id itself.
+  `CREATE TABLE IF NOT EXISTS dares (
+    id TEXT PRIMARY KEY,
+    prompt TEXT NOT NULL,
+    word TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    points INTEGER NOT NULL,
+    fuse_ms INTEGER NOT NULL,
+    creator_id BIGINT,
+    creator_name TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS dare_plays (
+    dare_id TEXT NOT NULL,
+    device_key TEXT NOT NULL,
+    user_id BIGINT,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    word TEXT,
+    tier TEXT,
+    points INTEGER,
+    exploded BOOLEAN,
+    PRIMARY KEY (dare_id, device_key)
+  )`,
+  // Batch 98: Half Burnt Slip. Only the latest unfinished word per account.
+  `CREATE TABLE IF NOT EXISTS burnt_slips (
+    user_id BIGINT PRIMARY KEY,
+    text TEXT NOT NULL,
+    prompt TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -353,6 +386,11 @@ function runFromRow(row) {
   };
 }
 
+// Batch 98: a dare_plays row in the shape the dare routes use.
+function darePlayRow(r) {
+  return { created: false, startedAt: new Date(r.started_at).getTime(), finished: r.finished_at != null,
+    word: r.word || null, tier: r.tier || null, points: r.points != null ? r.points : null, exploded: !!r.exploded };
+}
 const duelRating = require('./duelRating'); // batch 93
 function createPgBackend(url) {
   const { Pool } = require('pg');
@@ -986,6 +1024,57 @@ function createPgBackend(url) {
         SELECT l.id, l.action, l.target_user_id, l.detail, l.created_at, a.display_name AS target_name
         FROM admin_log l LEFT JOIN accounts a ON a.id = l.target_user_id
         ORDER BY l.created_at DESC LIMIT 100`)).rows;
+    },
+    // ── Batch 98: Dare Notes, Half Burnt Slip, Map Of Everything Said ──
+    async createDare(d) {
+      await pool.query(
+        `INSERT INTO dares (id, prompt, word, tier, points, fuse_ms, creator_id, creator_name) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [d.id, d.prompt, d.word, d.tier, d.points, d.fuseMs, d.creatorId ?? null, d.creatorName || null]);
+      return true;
+    },
+    async getDare(id) {
+      const r = (await pool.query(`SELECT * FROM dares WHERE id = $1`, [id])).rows[0];
+      return r ? { id: r.id, prompt: r.prompt, word: r.word, tier: r.tier, points: r.points, fuseMs: r.fuse_ms,
+        creatorId: r.creator_id != null ? Number(r.creator_id) : null, creatorName: r.creator_name || null, createdAt: r.created_at } : null;
+    },
+    // The one attempt of this device: inserted if new, else the stored one.
+    async startDarePlay(dareId, deviceKey, userId) {
+      const ins = (await pool.query(
+        `INSERT INTO dare_plays (dare_id, device_key, user_id, started_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING started_at`,
+        [dareId, deviceKey, userId ?? null, new Date()])).rows[0]; // the server's clock times the attempt
+      if (ins) return { created: true, startedAt: new Date(ins.started_at).getTime(), finished: false };
+      const r = (await pool.query(`SELECT * FROM dare_plays WHERE dare_id = $1 AND device_key = $2`, [dareId, deviceKey])).rows[0];
+      return r ? darePlayRow(r) : null;
+    },
+    async getDarePlay(dareId, deviceKey) {
+      const r = (await pool.query(`SELECT * FROM dare_plays WHERE dare_id = $1 AND device_key = $2`, [dareId, deviceKey])).rows[0];
+      return r ? darePlayRow(r) : null;
+    },
+    async finishDarePlay(dareId, deviceKey, res) {
+      await pool.query(
+        `UPDATE dare_plays SET finished_at = now(), word = $3, tier = $4, points = $5, exploded = $6 WHERE dare_id = $1 AND device_key = $2 AND finished_at IS NULL`,
+        [dareId, deviceKey, res.word || null, res.tier || null, res.points ?? null, !!res.exploded]);
+    },
+    async saveBurntSlip(userId, slip) {
+      await pool.query(
+        `INSERT INTO burnt_slips (user_id, text, prompt, created_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id) DO UPDATE SET text = EXCLUDED.text, prompt = EXCLUDED.prompt, created_at = EXCLUDED.created_at`,
+        [userId, slip.text, slip.prompt || null, new Date(slip.at || Date.now())]);
+    },
+    async getBurntSlip(userId) {
+      const r = (await pool.query(`SELECT text, prompt, created_at FROM burnt_slips WHERE user_id = $1`, [userId])).rows[0];
+      return r ? { text: r.text, prompt: r.prompt || null, at: new Date(r.created_at).toISOString() } : null;
+    },
+    // Word events in id order, a page at a time (the word map's boot build).
+    async wordEventsPage(afterId, limit) {
+      const rows = (await pool.query(
+        `SELECT id, word FROM word_events WHERE id > $1 AND mode IN ('multiplayer', 'sabotage', 'daily') ORDER BY id LIMIT $2`,
+        [afterId, limit])).rows;
+      return rows.map(r => ({ id: Number(r.id), word: r.word }));
+    },
+    async maxWordEventId() {
+      const r = (await pool.query(`SELECT COALESCE(MAX(id), 0) AS m FROM word_events`)).rows[0];
+      return Number(r.m);
     },
     async getFeatureFlags() {
       return (await pool.query(`SELECT name, state FROM feature_flags`)).rows;
@@ -2022,6 +2111,7 @@ function emptyCareer() {
 }
 
 function createMemoryBackend() {
+  const memDares = new Map(), memPlays = new Map(), memSlips = new Map(); // batch 98
   // The pre-database daily board, verbatim in behavior: one day's entries
   // keyed by sessionId, wiped when the UTC day rolls over.
   let board = { dateInt: 0, entries: new Map() };
@@ -2107,6 +2197,27 @@ function createMemoryBackend() {
     async adminLog() { return []; },
     async adminHandle() { return false; },
     async getFeatureFlags() { return []; },
+    // Batch 98: dares and burnt slips live in memory without a database (lost on restart).
+    async createDare(d) { if (memDares.size >= 5000) memDares.delete(memDares.keys().next().value); memDares.set(d.id, { ...d, createdAt: new Date() }); return true; },
+    async getDare(id) { return memDares.get(id) || null; },
+    async startDarePlay(dareId, deviceKey) {
+      const k = dareId + '|' + deviceKey;
+      const cur = memPlays.get(k);
+      if (cur) return { ...cur, created: false };
+      if (memPlays.size >= 20000) memPlays.delete(memPlays.keys().next().value);
+      const row = { startedAt: Date.now(), finished: false, word: null, tier: null, points: null, exploded: false };
+      memPlays.set(k, row);
+      return { ...row, created: true };
+    },
+    async getDarePlay(dareId, deviceKey) { const r = memPlays.get(dareId + '|' + deviceKey); return r ? { ...r, created: false } : null; },
+    async finishDarePlay(dareId, deviceKey, res) {
+      const r = memPlays.get(dareId + '|' + deviceKey);
+      if (r && !r.finished) Object.assign(r, { finished: true, word: res.word || null, tier: res.tier || null, points: res.points ?? null, exploded: !!res.exploded });
+    },
+    async saveBurntSlip(userId, slip) { memSlips.set(Number(userId), { text: slip.text, prompt: slip.prompt || null, at: new Date(slip.at || Date.now()).toISOString() }); },
+    async getBurntSlip(userId) { return memSlips.get(Number(userId)) || null; },
+    async wordEventsPage() { return []; },
+    async maxWordEventId() { return 0; },
     async setFeatureFlag() { return false; },
     // Batch 93: duel rating is postgres-only (no accounts without a database).
     async recordDuelResult() { return null; },

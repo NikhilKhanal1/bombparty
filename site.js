@@ -76,7 +76,10 @@ function homeMeta() {
 
 // room: null when no such room is open right now, else { mode, players, playing }.
 // Counts and mode only: never names, never whether the room is public or private.
-function roomMeta(code, room) {
+// Batch 98: `facts` (only when the link_facts switch is on) is
+// { seats, max, streak: { name, count } | null }; the server sets streak only for
+// public rooms and names the filters allow.
+function roomMeta(code, room, facts) {
   const c = /^[A-Z]{4}$/.test(String(code)) ? String(code) : '';
   const path = c ? '/' + c : '/';
   if (!room) {
@@ -86,7 +89,40 @@ function roomMeta(code, room) {
   const label = MODE_LABELS[room.mode];
   const parts = [label ? `${label} room` : 'Room', n === 1 ? '1 player' : `${n} players`];
   if (room.playing) parts.push('game in progress');
+  if (facts && Number.isFinite(Number(facts.seats)) && Number(facts.max) > 0) {
+    const seats = Math.max(0, Math.min(99, Math.floor(Number(facts.seats))));
+    parts[1] = `${seats} of ${Math.floor(Number(facts.max))} seats taken`;
+    let line = `${parts.join(', ')}.`;
+    const st = facts.streak;
+    const name = st ? cleanText(st.name, 20) : '';
+    if (name && Number(st.count) >= 2) line += ` ${name} has won ${Math.min(999, Math.floor(Number(st.count)))} in a row.`;
+    return { title: `Join my room on ${SITE.name}`, description: line, path };
+  }
   return { title: `Join my room on ${SITE.name}`, description: `${parts.join(', ')}. ${SITE.tagline}`, path };
+}
+
+// Batch 98: a dare link. facts: { prompt, length, tier } or null. Never the word.
+const TIER_LABELS = { COMMON: 'Common', UNCOMMON: 'Uncommon', RARE: 'Rare', EPIC: 'Epic', LEGENDARY: 'Legendary' };
+function dareMeta(id, facts) {
+  const path = /^[A-Za-z0-9_-]{8}$/.test(String(id)) ? '/dare/' + id : '/';
+  const prompt = facts && /^[a-z]{1,8}$/i.test(String(facts.prompt)) ? String(facts.prompt).toUpperCase() : '';
+  const n = facts ? Math.floor(Number(facts.length)) : 0;
+  const tier = facts ? TIER_LABELS[facts.tier] : '';
+  if (!prompt || !(n > 0 && n < 100) || !tier) {
+    return { title: `A dare on ${SITE.name}`, tabTitle: `Dare on ${SITE.name}`, description: 'One attempt at one prompt, on the same fuse.', path };
+  }
+  const article = /^(8|11|18)$/.test(String(n)) || String(n).startsWith('8') ? 'an' : 'a';
+  return {
+    title: `Dare: prompt ${prompt}, ${article} ${n}-letter ${tier} word`,
+    tabTitle: `Dare on ${SITE.name}`,
+    description: 'One attempt, same fuse. The word stays hidden until you answer or the bomb goes off.',
+    path,
+  };
+}
+
+// Batch 98: the map of every word played.
+function wordMapMeta() {
+  return { title: `Every word played on ${SITE.name}`, tabTitle: `Word map on ${SITE.name}`, description: 'The whole dictionary, one pixel per word, lit once anyone has played it.', path: '/wordmap' };
 }
 
 // account: null (missing, locked, or name not showable) gives the generic card.
@@ -187,4 +223,4 @@ function manifest() {
   };
 }
 
-module.exports = { SITE, escapeHtml, cleanText, originFor, homeMeta, roomMeta, playerMeta, dailyMeta, careerMeta, headHtml, compileTemplate, renderPage, manifest };
+module.exports = { SITE, escapeHtml, cleanText, originFor, homeMeta, roomMeta, playerMeta, dailyMeta, careerMeta, dareMeta, wordMapMeta, headHtml, compileTemplate, renderPage, manifest };
