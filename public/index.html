@@ -6181,6 +6181,9 @@
     // Micro tick on every button press (quietest tier alongside keystrokes)
     document.addEventListener('click', (e) => {
       if (!e.target.closest('button')) return;
+      // Batch 105: with Recorded sounds on, the recorded tick replaces both the synth
+      // tick and the Squeaky Button thunk (the synth tick stays as the fallback).
+      if (BP.feature('real_sounds')) { if (!BP.realSound('button')) Sound.ui(); return; }
       if (BP.squeakClick && BP.squeakClick(e)) return; // batch 99: Squeaky Button played its thunk instead
       Sound.ui();
     });
@@ -6948,6 +6951,54 @@
     BP.feature = (name) => BP.features[name] === true;
     BP.setFeatures = (f) => { BP.features = (f && typeof f === 'object') ? f : {}; try { window.dispatchEvent(new CustomEvent('bp:features')); } catch (e) {} };
     fetch('/features', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).then(v => { if (v && v.features) BP.setFeatures(v.features); }).catch(() => {});
+
+    // Batch 105: Recorded sounds (switch real_sounds). Button press, word accepted
+    // and word rejected play CC0 recordings from Kenney's Interface Sounds pack
+    // (public/sfx) instead of the synth. Files load once, only after the switch is
+    // on, and decode on the shared AudioContext. Each play gets its own buffer
+    // source and gain at zzfxV times its level, so the effects slider and mute
+    // apply as they do to every other sound. Ogg where the browser plays it, mp3
+    // otherwise (older Safari). BP.realSound(kind) returns true when it played;
+    // false means the caller plays its old synth sound (switch off, not loaded
+    // yet, muted or audio locked).
+    (function recordedSounds() {
+      const LEVEL = { button: 0.35, 'word-ok': 0.6, 'word-bad': 0.55 }; // button sits under the word sounds
+      let ext = 'mp3';
+      try { if (new Audio().canPlayType('audio/ogg; codecs="vorbis"')) ext = 'ogg'; } catch (e) {}
+      const bufs = {};
+      let loading = false;
+      function load() {
+        if (loading) return;
+        loading = true;
+        for (const kind of Object.keys(LEVEL)) {
+          fetch('/sfx/' + kind + '.' + ext)
+            .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+            .then(buf => new Promise((res, rej) => zzfxX.decodeAudioData(buf, res, rej)))
+            .then(b => { bufs[kind] = b; })
+            .catch(err => console.warn('Recorded sound unavailable:', kind, err && err.message));
+        }
+      }
+      function warm() { if (BP.feature('real_sounds')) load(); }
+      window.addEventListener('bp:features', warm);
+      warm();
+      BP.realSound = (kind) => {
+        if (!BP.feature('real_sounds')) return false;
+        load();
+        const buf = bufs[kind];
+        if (!buf || !soundOn || !(zzfxV > 0) || zzfxX.state !== 'running') return false;
+        if (Sound.slot && !Sound.slot()) return true; // over the shared cap: skip, as the synth would
+        try {
+          const src = zzfxX.createBufferSource();
+          const g = zzfxX.createGain();
+          g.gain.value = zzfxV * LEVEL[kind];
+          src.buffer = buf;
+          src.connect(g); g.connect(zzfxX.destination);
+          src.onended = () => { try { g.disconnect(); } catch (e) {} };
+          src.start();
+          return true;
+        } catch (e) { return false; }
+      };
+    })();
 
     (function accountSurface(){
       const slot = document.getElementById('lh-account');
@@ -9349,7 +9400,7 @@
           // Reasons quote the prompt and word in lower case; show them as they look on screen.
           const reason = String(resp.reason || 'Not a word.').replace(/"([a-z]+)"/g, (m, w) => '"' + w.toUpperCase() + '"');
           note.className = 'tut-note bad'; note.textContent = reason + ' Try another.';
-          if (typeof Sound !== 'undefined' && Sound.invalid) { try { Sound.invalid(); } catch (e) {} }
+          if (!BP.realSound('word-bad') && typeof Sound !== 'undefined' && Sound.invalid) { try { Sound.invalid(); } catch (e) {} } // batch 105
           input.select();
           if (timed) runFuse(remaining);
           return;
@@ -9358,7 +9409,7 @@
         clearTimeout(pending); pending = null;
         lock(true);
         note.className = 'tut-note good'; note.textContent = s.good || '';
-        if (typeof Sound !== 'undefined' && Sound.valid) { try { Sound.valid(word.length); } catch (e) {} }
+        if (!BP.realSound('word-ok') && typeof Sound !== 'undefined' && Sound.valid) { try { Sound.valid(word.length); } catch (e) {} } // batch 105
         later(() => showStep(stepIdx + 1), 1000);
       }
       function close() {
@@ -10837,7 +10888,7 @@
       if (resp.gameOver) { finishDaily(resp); return; }
       if (resp.valid === false) {
         // Free retry: no penalty, keep typing on the same fuse.
-        Sound.invalid();
+        if (!BP.realSound('word-bad')) Sound.invalid(); // batch 105
         if (!reducedMotion.matches) {
           dailyWordRow.classList.remove('shake');
           void dailyWordRow.offsetWidth;
@@ -10860,7 +10911,7 @@
         addLiveTag(soloLog, resp.live);
         const grail = isGrailWord(tier, loggedWord, earned, dailyMaxWordScore);
         dailyMaxWordScore = Math.max(dailyMaxWordScore, earned);
-        rarityEffects(tier, dailyInput, { grail });
+        rarityEffects(tier, dailyInput, { grail, own: true });
         flyPointsToScore(earned, tier); // points fly into the running score
         // Alphabet tracker: ripple this word's letters; a full A-Z celebrates.
         lastDailyWord = loggedWord.toLowerCase();
@@ -11645,7 +11696,7 @@
         return;
       }
       if (resp.valid === false) {
-        Sound.invalid();
+        if (!BP.realSound('word-bad')) Sound.invalid(); // batch 105
         if (!reducedMotion.matches) {
           prWordRow.classList.remove('shake');
           void prWordRow.offsetWidth;
@@ -11665,7 +11716,7 @@
         soloLog.prepend(buildDailyWordRow(resp.word, tier, resp.points, solvedPrompt)); // newest on top
         addLiveTag(soloLog, resp.live);
         soloLog.scrollTop = 0;
-        rarityEffects(tier, prInput, {});
+        rarityEffects(tier, prInput, { own: true });
         prLastWordPlayed = resp.word.toLowerCase();
         applyAlphabetTiles(prAlphaTiles, resp.alphabet || [], prLastWordPlayed);
         // Long-word bonus letter: same gold pulse as the multiplayer tracker.
@@ -13043,11 +13094,15 @@
     // Batch 99: a silent stand-in for the tier sounds (Rarity Rubber Stamp).
     const SOUND_ALL = Sound;
     const STAMP_QUIET = { alphabet() {}, longBonus() {}, valid() {}, winner() {} };
+    // Batch 105: Recorded sounds. My own plain accept (COMMON and UNCOMMON, the
+    // tiers that play Sound.valid() with no argument) uses the recorded file;
+    // RARE and up keep their tier sounds.
+    const SOUND_REAL_OK = Object.assign({}, SOUND_ALL, { valid(bright) { if (bright || !BP.realSound('word-ok')) SOUND_ALL.valid(bright); } });
     function rarityEffects(tier, originEl, opts = {}) {
       const pos = centerOf(originEl);
       // Batch 99: Rarity Rubber Stamp. For my own word the stamp sound takes the
       // place of the tier sound; the particles are unchanged.
-      const Sound = opts.stamp ? STAMP_QUIET : SOUND_ALL;
+      const Sound = opts.stamp ? STAMP_QUIET : (opts.own ? SOUND_REAL_OK : SOUND_ALL);
       if (opts.stamp && BP.stampSound) BP.stampSound(tier);
       if (tier === 'LEGENDARY') {
         if (opts.grail) {
@@ -13136,8 +13191,8 @@
       liveTyping.classList.toggle('active', text.length > 0);
     });
 
-    socket.on('word_rejected', ({ playerName, word, reason, letters }) => {
-      Sound.invalid();
+    socket.on('word_rejected', ({ playerId, playerName, word, reason, letters }) => {
+      if (!(playerId === mySocketId && BP.realSound('word-bad'))) Sound.invalid(); // batch 105: recorded for my own rejections
       const wordRow = document.getElementById('word-row');
       if (!reducedMotion.matches) {
         wordRow.classList.remove('shake');
@@ -13185,7 +13240,7 @@
         if (playerId === mySocketId) snuffStation(mySocketId); // snuff my own station immediately
         const grail = isGrailWord(tier, word, score, gameMaxWordScore);
         if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
-        rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp') });
+        rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp'), own: playerId === mySocketId });
         return;
       }
 
@@ -13195,7 +13250,7 @@
       if (BP.wordRowAdded) BP.wordRowAdded(word, tier, playerId === mySocketId); // batch 99: stamp mark, racecar replay
       const grail = isGrailWord(tier, word, score, gameMaxWordScore);
       if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
-      rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp') }); // tier sound + particles (whole room sees these)
+      rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp'), own: playerId === mySocketId }); // tier sound + particles (whole room sees these)
     });
 
     // Reveal the in-game view. The first reveal (game start, or a spectator
