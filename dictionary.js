@@ -370,6 +370,64 @@ function generatePrompt(length) {
   return word.slice(start, start + length);
 }
 
+// ── The Well (batch 94): prompts deep enough to be held ─────────────────────
+// A Well prompt stays on screen until someone fails it, so it needs many
+// answers. Same weighting as generatePrompt (cut from a random word), kept only
+// when at least minWords dictionary words contain it (substringCounts, built
+// once at boot above). Falls back to the deepest prompts of that length.
+const _wellDeepest = {};
+function generateWellPrompt(minWords, length) {
+  const len = [2, 3, 4].includes(length) ? length : 3;
+  const min = Math.max(1, minWords | 0);
+  for (let i = 0; i < 300; i++) {
+    const p = generatePrompt(len);
+    if ((substringCounts[len].get(p) || 0) >= min) return p;
+  }
+  if (!_wellDeepest[len]) {
+    _wellDeepest[len] = [...substringCounts[len]].sort((a, b) => b[1] - a[1]).slice(0, 40);
+  }
+  const deep = _wellDeepest[len].filter(x => x[1] >= min);
+  const pool = deep.length ? deep : _wellDeepest[len].slice(0, 10);
+  return pool[Math.floor(Math.random() * pool.length)][0];
+}
+// Number of playable answers for a prompt that have not been used yet, without
+// walking the dictionary: the boot-time count, less a two-letter word that is the
+// prompt itself (too short to play), adjusted for admin word decisions made since
+// boot (_answerDelta, kept by applyWordOverride), less the used words that contain
+// it. Cheap enough to call on every accepted word.
+const _answerDelta = new Map(); // prompt -> playable answers gained or lost since boot
+const _twoLetterWords = new Set();
+for (const w of validWords) if (w.length === 2) _twoLetterWords.add(w);
+function _noteAnswerChange(w, by) {
+  if (w.length < 3) return;
+  const seen = new Set();
+  for (let len = 2; len <= 4; len++) {
+    for (let i = 0; i + len <= w.length; i++) {
+      const sub = w.slice(i, i + len);
+      if (seen.has(sub)) continue;
+      seen.add(sub);
+      const v = (_answerDelta.get(sub) || 0) + by;
+      if (v) _answerDelta.set(sub, v); else _answerDelta.delete(sub);
+    }
+  }
+}
+function unplayedCount(prompt, usedWords) {
+  const p = String(prompt).toLowerCase();
+  const m = substringCounts[p.length];
+  if (!m) return 0;
+  let n = (m.get(p) || 0) - (_twoLetterWords.has(p) ? 1 : 0) + (_answerDelta.get(p) || 0);
+  if (usedWords) for (const w of usedWords) if (w.length >= 3 && w.includes(p) && validWords.has(w)) n--;
+  return Math.max(0, n);
+}
+// The same number by a full pass over the dictionary. Tests only (about 25 ms).
+function unplayedCountScan(prompt, usedWords) {
+  let n = 0;
+  for (const w of wordsByMinLen[2]) {
+    if (w.length >= 3 && w.includes(prompt) && validWords.has(w) && !(usedWords && usedWords.has(w))) n++;
+  }
+  return n;
+}
+
 // ── Sabotage: restriction-aware prompt generation ────────────────────────────
 // In sabotage, a submitted word disables its distinct letters for the
 // opponent's next turn. Prompts must stay solvable under whatever letters are
@@ -507,12 +565,14 @@ function applyWordOverride(word, action) {
   const want = action === 'add' ? true : action === 'remove' ? false : base; // anything else = back to the base files
   if (want && !validWords.has(w)) {
     validWords.add(w);
+    _noteAnswerChange(w, 1); // batch 94
     if (!base) {
       if (!tierV2.has(w)) { tierV2.set(w, ADDED_TIER); rarityV2.set(w, ADDED_RARITY); }
       for (const len of [2, 3, 4]) if (w.length >= len && !wordsByMinLen[len].includes(w)) wordsByMinLen[len].push(w);
     }
   } else if (!want && validWords.has(w)) {
     validWords.delete(w); // base words stay in the arrays; every reader checks validWords
+    _noteAnswerChange(w, -1); // batch 94
     if (!base) { // an admin-added word going away again leaves no trace
       for (const len of [2, 3, 4]) { const i = wordsByMinLen[len].indexOf(w); if (i >= 0) wordsByMinLen[len].splice(i, 1); }
       if (tierV2.get(w) === ADDED_TIER && rarityV2.get(w) === ADDED_RARITY) { tierV2.delete(w); rarityV2.delete(w); }
@@ -529,6 +589,9 @@ module.exports = {
   substringCounts,
   playablePrompts,
   generatePrompt,
+  generateWellPrompt,
+  unplayedCount,
+  unplayedCountScan,
   generateSabotagePrompt,
   sabotageLegalStats,
   generatePracticePrompt,
