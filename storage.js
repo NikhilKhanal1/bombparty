@@ -434,6 +434,10 @@ const MIGRATIONS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE INDEX IF NOT EXISTS idx_coop_runs_room ON coop_runs (room_hash, cleared DESC)`,
+  // Batch 101: Legendary counts are different words, not plays. These serve the
+  // per-identity COUNT(DISTINCT word) and first-play-per-word reads.
+  `CREATE INDEX IF NOT EXISTS idx_we_user_legendary_word ON word_events (user_id, word, played_at) WHERE tier = 'LEGENDARY' AND user_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_we_dev_legendary_word ON word_events (device_id, word, played_at) WHERE tier = 'LEGENDARY' AND user_id IS NULL`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -518,7 +522,70 @@ function createPgBackend(url) {
     name: 'postgres',
     async init() {
       for (const sql of MIGRATIONS) await pool.query(sql);
+      // Batch 101: one-time grandfather pass before Legendary counts switch to
+      // different words. Never fatal: a failure is retried on the next start.
+      try { await this.grandfatherLegendaries(); }
+      catch (e) { console.error('legendary grandfather pass failed:', e.message); }
       return 'postgres';
+    },
+    // Batch 101: Legendary trophies and Hall of Legends used to count plays.
+    // They now count different words. Anything a player had already qualified
+    // for under the old rule is written down once, here, so it is never taken
+    // away (earned rows are only ever inserted, never deleted). Guarded by a
+    // marker in snapshot_meta so it runs exactly once per database.
+    // Returns { ran, trophies, achievements }.
+    async grandfatherLegendaries() {
+      const MARK = 'b101_legendary_grandfather';
+      const done = await pool.query(`SELECT 1 FROM snapshot_meta WHERE key = $1`, [MARK]);
+      if (done.rowCount) return { ran: false, trophies: 0, achievements: 0 };
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Lock the marker row first so two starting processes cannot both run it.
+        const claim = await client.query(
+          `INSERT INTO snapshot_meta (key, value) VALUES ($1, '{}'::jsonb) ON CONFLICT (key) DO NOTHING RETURNING key`, [MARK]);
+        if (!claim.rowCount) { await client.query('ROLLBACK'); return { ran: false, trophies: 0, achievements: 0 }; }
+        // Old trophy rule: the Nth Legendary PLAY, dated when it happened. The
+        // identity key matches awardTrophies (account rows, else unclaimed device rows).
+        const t = await client.query(`
+          WITH ev AS (
+            SELECT COALESCE('u:' || user_id::text, 'd:' || device_id) AS ik, played_at,
+                   ROW_NUMBER() OVER (PARTITION BY COALESCE('u:' || user_id::text, 'd:' || device_id) ORDER BY played_at, id) AS tn
+            FROM word_events WHERE tier = 'LEGENDARY'
+          )
+          INSERT INTO trophies (identity_key, trophy_id, earned_at)
+          SELECT ik, CASE tn WHEN 10 THEN 'leg_10' ELSE 'leg_25' END, played_at
+          FROM ev WHERE ik IS NOT NULL AND tn IN (10, 25)
+          ON CONFLICT (identity_key, trophy_id) DO NOTHING`);
+        // Old Hall of Legends rule: 100 Legendary plays, counted the way the
+        // achievement history did (room games, plus each date's first scoring
+        // Daily run), or a live counter that already reached 100.
+        const a = await client.query(`
+          WITH first_runs AS (
+            SELECT DISTINCT ON (user_id, date_int) user_id, session_id FROM daily_runs
+            WHERE user_id IS NOT NULL AND score > 0 ORDER BY user_id, date_int, created_at, id
+          ), plays AS (
+            SELECT w.user_id, COUNT(*)::int AS n FROM word_events w
+            WHERE w.tier = 'LEGENDARY' AND w.user_id IS NOT NULL
+              AND (w.mode <> 'daily' OR EXISTS (SELECT 1 FROM first_runs f WHERE f.user_id = w.user_id AND f.session_id = w.game_id))
+            GROUP BY w.user_id
+          ), who AS (
+            SELECT user_id FROM plays WHERE n >= 100
+            UNION SELECT user_id FROM achievement_progress WHERE stat = 'legendary_words' AND value >= 100
+          )
+          INSERT INTO achievements_earned (user_id, achievement_id)
+          SELECT who.user_id, 'legendary_100' FROM who JOIN accounts ac ON ac.id = who.user_id
+          ON CONFLICT (user_id, achievement_id) DO NOTHING`);
+        await client.query(`UPDATE snapshot_meta SET value = $2 WHERE key = $1`,
+          [MARK, JSON.stringify({ at: new Date().toISOString(), trophies: t.rowCount, achievements: a.rowCount })]);
+        await client.query('COMMIT');
+        return { ran: true, trophies: t.rowCount, achievements: a.rowCount };
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
     },
     // Batch 83: one row per tutorial start / finish / skip.
     async recordTutorialEvent({ event, step, source, deviceId, userId }) {
@@ -697,7 +764,9 @@ function createPgBackend(url) {
       const v = isAccount ? identity.userId : identity.deviceId;
       const SCOPE = isAccount ? `user_id = $1` : `device_id = $1 AND user_id IS NULL`;
       const res = await pool.query(
-        `SELECT COUNT(*)::int words, COUNT(*) FILTER (WHERE tier = 'LEGENDARY')::int legendaries FROM word_events WHERE ${SCOPE}`,
+        // Batch 101: legendaries = different Legendary words, not plays.
+        // The subquery reads the Legendary partial index (idx_we_*_legendary_word).
+        `SELECT COUNT(*)::int words, (SELECT COUNT(DISTINCT word) FROM word_events WHERE tier = 'LEGENDARY' AND ${SCOPE})::int legendaries FROM word_events WHERE ${SCOPE}`,
         [v]
       );
       return { words: res.rows[0].words, legendaries: res.rows[0].legendaries };
@@ -725,6 +794,16 @@ function createPgBackend(url) {
       await pool.query(
         `UPDATE daily_runs SET user_id = $2 WHERE device_id = $1 AND user_id IS NULL`,
         [deviceId, accountId]
+      );
+      // Batch 101: Legendary trophies the guest already held come along, so a
+      // play-count award from before the different-words rule is never lost
+      // by claiming (the account recomputes the rest from the claimed words).
+      await pool.query(
+        `INSERT INTO trophies (identity_key, trophy_id, earned_at)
+         SELECT 'u:' || $2::text, trophy_id, earned_at FROM trophies
+         WHERE identity_key = 'd:' || $1 AND trophy_id IN ('leg_1', 'leg_10', 'leg_25')
+         ON CONFLICT (identity_key, trophy_id) DO NOTHING`,
+        [deviceId, String(accountId)]
       );
       return { words: res.rowCount };
     },
@@ -1556,7 +1635,7 @@ function createPgBackend(url) {
                  COUNT(DISTINCT (played_at AT TIME ZONE 'UTC')::date)::int days,
                  COALESCE(SUM(points),0)::int pts,
                  COUNT(DISTINCT game_id)::int games,
-                 COUNT(*) FILTER (WHERE tier = 'LEGENDARY')::int legendaries,
+                 COUNT(DISTINCT word) FILTER (WHERE tier = 'LEGENDARY')::int legendaries, -- batch 101: different words
                  COALESCE(SUM(LENGTH(word)),0)::int letters,
                  COUNT(*) FILTER (WHERE ms IS NOT NULL AND ms < 1000)::int subsec
           FROM word_events
@@ -1843,7 +1922,11 @@ function createPgBackend(url) {
         // Fresh identity: 200 with the shape intact, everything zeroed/null.
         return emptyCareer();
       }
-      const tierRows = await rows(`SELECT tier, COUNT(*)::int n FROM word_events WHERE ${IDENT} GROUP BY tier`);
+      // Batch 101: the tier breakdown (Legendary tile, tier bar, Legendary
+      // trophies) counts different words found per tier, not plays. A word
+      // whose grade moved counts once in each tier it was played at.
+      // (Hash form: about twice as fast as COUNT(DISTINCT) on a 22k-word career.)
+      const tierRows = await rows(`SELECT tier, COUNT(*)::int n FROM (SELECT DISTINCT tier, word FROM word_events WHERE ${IDENT}) t GROUP BY tier`);
       const tiers = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
       for (const r of tierRows) if (r.tier in tiers) tiers[r.tier] = r.n;
 
@@ -1964,21 +2047,30 @@ function createPgBackend(url) {
 
       const q1 = (await pool.query(`
         WITH ev AS (
-          SELECT tier, ms, played_at,
+          SELECT ms, played_at,
                  ROW_NUMBER() OVER (ORDER BY played_at, id) AS wn,
-                 ROW_NUMBER() OVER (PARTITION BY tier ORDER BY played_at, id) AS tn,
                  CASE WHEN ms IS NOT NULL AND ms < 1000 THEN ROW_NUMBER() OVER (PARTITION BY (ms IS NOT NULL AND ms < 1000) ORDER BY played_at, id) END AS sn
           FROM word_events WHERE ${SCOPE}
         )
         SELECT
-          MIN(played_at) FILTER (WHERE tier='LEGENDARY' AND tn=1)  AS leg_1,
-          MIN(played_at) FILTER (WHERE tier='LEGENDARY' AND tn=10) AS leg_10,
-          MIN(played_at) FILTER (WHERE tier='LEGENDARY' AND tn=25) AS leg_25,
           MIN(played_at) FILTER (WHERE sn=1)  AS subsec_1,
           MIN(played_at) FILTER (WHERE sn=25) AS subsec_25,
           MIN(played_at) FILTER (WHERE wn=1000)  AS words_1k,
           MIN(played_at) FILTER (WHERE wn=10000) AS words_10k
         FROM ev
+      `, [v])).rows[0] || {};
+
+      // Batch 101: Legendary trophies count DIFFERENT words. Each word's first
+      // Legendary play, in order; the Nth trophy is dated when the Nth different
+      // word was first played. (Earlier play-count awards stay: see
+      // grandfatherLegendaries; rows here are only inserted, never removed.)
+      const qLeg = (await pool.query(`
+        WITH f AS (SELECT word, MIN(played_at) AS first_at FROM word_events WHERE tier = 'LEGENDARY' AND ${SCOPE} GROUP BY word),
+        n AS (SELECT first_at, ROW_NUMBER() OVER (ORDER BY first_at, word) AS k FROM f)
+        SELECT MIN(first_at) FILTER (WHERE k = 1) AS leg_1,
+               MIN(first_at) FILTER (WHERE k = 10) AS leg_10,
+               MIN(first_at) FILTER (WHERE k = 25) AS leg_25
+        FROM n
       `, [v])).rows[0] || {};
 
       const q2 = (await pool.query(`
@@ -2012,7 +2104,7 @@ function createPgBackend(url) {
 
       const earned = [];
       const add = (id, at) => { if (at) earned.push({ id, at }); };
-      add('leg_1', q1.leg_1); add('leg_10', q1.leg_10); add('leg_25', q1.leg_25);
+      add('leg_1', qLeg.leg_1); add('leg_10', qLeg.leg_10); add('leg_25', qLeg.leg_25);
       add('subsec_1', q1.subsec_1); add('subsec_25', q1.subsec_25);
       add('words_1k', q1.words_1k); add('words_10k', q1.words_10k);
       add('streak_7', q2.streak7_earned); add('streak_30', q2.streak30_earned);
@@ -2054,13 +2146,28 @@ function createPgBackend(url) {
     async achLoad(uid) {
       const acct = (await ach().query(`SELECT 1 FROM accounts WHERE id = $1`, [uid])).rowCount;
       if (!acct) return null;
-      const [c, e] = await Promise.all([
+      const [c, e, lw] = await Promise.all([
         ach().query(`SELECT stat, value FROM achievement_progress WHERE user_id = $1`, [uid]),
         ach().query(`SELECT achievement_id, earned_at FROM achievements_earned WHERE user_id = $1`, [uid]),
+        this.achLegendaryWords(uid), // batch 101
       ]);
       const counters = {};
       for (const r of c.rows) counters[r.stat] = Number(r.value);
-      return { counters, earned: e.rows.map(r => ({ id: r.achievement_id, earned_at: r.earned_at })) };
+      return { counters, earned: e.rows.map(r => ({ id: r.achievement_id, earned_at: r.earned_at })), legendaryWords: lw };
+    },
+    // Batch 101: every different Legendary word this account has played, by
+    // the same rule as the other achievement word counters (room games, plus
+    // each date's first scoring Daily run). The tracker keeps it as a set, so
+    // a word already counted live is never counted twice.
+    async achLegendaryWords(uid) {
+      const r = await ach().query(`
+        SELECT DISTINCT w.word FROM word_events w
+        WHERE w.user_id = $1 AND w.tier = 'LEGENDARY'
+          AND (w.mode <> 'daily' OR w.game_id IN (
+            SELECT DISTINCT ON (date_int) session_id FROM daily_runs
+            WHERE user_id = $1 AND score > 0 ORDER BY date_int, created_at, id))
+      `, [uid]);
+      return r.rows.map(x => x.word);
     },
     // Write changed counters (absolute values) and award ids. Returns only the
     // ids that were not already earned: [{ id, earned_at }].
@@ -2215,6 +2322,9 @@ function createPgBackend(url) {
       const out = { ...w, ...d, ...r, ...s };
       for (const k of Object.keys(out)) out[k] = Number(out[k]) || 0;
       out.games = g3 ? out.classic_games + out.scramble_games + out.duel_games : 0;
+      // Batch 101: the different Legendary words (a list, not a counter; the
+      // tracker merges it into its set, so no time cut is needed).
+      out.legendaryWords = await this.achLegendaryWords(uid);
       return out;
     },
     async achAccountIds() {
@@ -2430,6 +2540,7 @@ function createMemoryBackend() {
     async careerSummary() { return { words: 0, legendaries: 0 }; },
     // ── Achievements (batch 80) ── postgres-only, same posture as accounts.
     async achLoad() { return null; },
+    async achLegendaryWords() { return []; }, // batch 101
     async achSave() { return []; },
     async achEarned() { return []; },
     async secretAward() { return false; }, // batch 92

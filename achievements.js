@@ -83,7 +83,9 @@ const CATALOGUE = [
   // 25%), so the gold Epic target sits well above the silver Rare one.
   a('rare_100', 'Rare Collector', 'Play 100 Rare words.', 'words', 'silver', 'rare_words', 100),
   a('epic_250', 'Epic Saga', 'Play 250 Epic words.', 'words', 'gold', 'epic_words', 250),
-  a('legendary_100', 'Hall of Legends', 'Play 100 Legendary words.', 'words', 'platinum', 'legendary_words', 100),
+  // Batch 101: different Legendary words, not plays (the tracker keeps the set;
+  // see LEGENDARY_DISTINCT). Earlier play-count awards stay earned.
+  a('legendary_100', 'Hall of Legends', 'Play 100 different Legendary words.', 'words', 'platinum', 'legendary_distinct', 100),
   a('q_10', 'Mind Your Qs', 'Play 10 words with a Q.', 'words', 'bronze', 'q_words', 10),
   a('z_25', 'Catching Zs', 'Play 25 words with a Z.', 'words', 'silver', 'z_words', 25),
   a('x_25', 'X Marks the Spot', 'Play 25 words with an X.', 'words', 'silver', 'x_words', 25),
@@ -149,6 +151,11 @@ const CATALOGUE = [
   a('daily_round_score', 'On the Nose', 'Finish a Daily with a score that is an exact multiple of 100.', 'hidden', 'silver', 'daily_round_score', 1, true),
 ];
 const BY_ID = new Map(CATALOGUE.map(x => [x.id, x]));
+
+// Batch 101: how many DIFFERENT Legendary words an account has played. Not a
+// play counter, so it is not built by wordOps: achievement-tracker.js keeps a
+// per-account set of the words and sets this to the set's size (a max op).
+const LEGENDARY_DISTINCT = 'legendary_distinct';
 
 // Bookkeeping counters that are not progress toward anything by themselves.
 const BF_STAT = '_bf';          // history backfill version already merged for this account
@@ -432,7 +439,7 @@ function publicView(earnedRows) {
 }
 
 module.exports = {
-  CATALOGUE, CATEGORIES, TIERS, BY_ID, BF_STAT, BACKFILL_VERSION, MIN_WIN_WORDS, MIN_PRACTICE_WORDS, countIdentities,
+  CATALOGUE, CATEGORIES, TIERS, BY_ID, BF_STAT, BACKFILL_VERSION, LEGENDARY_DISTINCT, MIN_WIN_WORDS, MIN_PRACTICE_WORDS, countIdentities,
   dayNumber, dateIntToDay,
   dayOps, wordOps, gameOps, socialOps, dailyOps, practiceOps, inviteOps, historyOps,
   derived, applyOps, isMet, newlyEarned, ownView, publicView, publicDef,
