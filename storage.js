@@ -1067,10 +1067,11 @@ function createPgBackend(url) {
     },
     // Word events in id order, a page at a time (the word map's boot build).
     async wordEventsPage(afterId, limit) {
+      // mode and time come along so the map can hold back today's Daily words.
       const rows = (await pool.query(
-        `SELECT id, word FROM word_events WHERE id > $1 AND mode IN ('multiplayer', 'sabotage', 'daily') ORDER BY id LIMIT $2`,
+        `SELECT id, word, mode, played_at FROM word_events WHERE id > $1 AND mode IN ('multiplayer', 'sabotage', 'daily') ORDER BY id LIMIT $2`,
         [afterId, limit])).rows;
-      return rows.map(r => ({ id: Number(r.id), word: r.word }));
+      return rows.map(r => ({ id: Number(r.id), word: r.word, mode: r.mode, at: new Date(r.played_at).getTime() }));
     },
     async maxWordEventId() {
       const r = (await pool.query(`SELECT COALESCE(MAX(id), 0) AS m FROM word_events`)).rows[0];

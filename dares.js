@@ -1,6 +1,7 @@
 // ── Batch 98: Dare Notes ─────────────────────────────────────────────────────
 // After a room game a player may turn one prompt they answered into a dare link.
-// Anyone who opens the link gets exactly one attempt per device at that prompt,
+// Anyone who opens the link gets exactly one attempt per device (and per
+// account when signed in, and at most a few per address) at that prompt,
 // on the same fuse, and sees only the dared word's length and tier until the
 // attempt ends. The server times the attempt (like the Daily: the clock starts
 // when the attempt is handed out, and a late answer past the fuse plus a small
@@ -17,6 +18,7 @@ const MAX_OFFERS = 4000;
 const MAX_CACHE = 1000;
 const CREATE_LIMITS = [[10 * 60 * 1000, 5], [24 * 60 * 60 * 1000, 40]]; // per creator: 5 in 10 min, 40 a day
 const START_LIMIT = [60 * 1000, 20]; // attempts started per address per minute
+const IP_PER_DARE = 3;              // attempts at one dare from one address (a coarse stop on device id swapping)
 const MAX_TRIES = 80;               // wrong words in one attempt (free retries, like the Daily)
 const DB_WAIT_MS = 1500;
 const ID_RE = /^[A-Za-z0-9_-]{8}$/;
@@ -28,13 +30,22 @@ function within(promise, ms) {
   return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timed out')), ms); })]).finally(() => clearTimeout(t));
 }
 
-function createDares({ storage, isValidWord, getWordTier, getWordScore, isAllowedIdentityText, now = () => Date.now() }) {
+function createDares({ storage, isValidWord, getWordTier, getWordScore, isAllowedIdentityText, nameAllowed = async () => true, now = () => Date.now() }) {
   const offers = new Map();   // token -> { words, uid, name, expires, dareId }
   const cache = new Map();    // dare id -> dare row (insertion order = age)
-  const attempts = new Map(); // dareId|deviceKey -> { startedAt, finished, result, tries }
+  const attempts = new Map(); // dareId|key -> { startedAt, finished, result, tries, rowKeys }
   const hits = new Map();     // rate limit key -> [timestamps]
+  const ipDare = new Map();   // dareId|ip -> attempts started
 
-  const deviceKey = (dev) => createHash('sha256').update('dare:' + String(dev)).digest('base64url').slice(0, 32);
+  // One attempt per dare per device, and per account when signed in. Keys are
+  // hashes: the device id itself is never stored.
+  const hashKey = (s) => createHash('sha256').update('dare:' + s).digest('base64url').slice(0, 32);
+  function keysFor(dev, uid) {
+    const keys = [];
+    if (uid != null) keys.push(hashKey('u:' + uid));
+    if (dev) keys.push(hashKey('d:' + dev));
+    return keys;
+  }
 
   function limited(key, windows) {
     const t = now();
@@ -91,7 +102,9 @@ function createDares({ storage, isValidWord, getWordTier, getWordScore, isAllowe
     const who = uid != null ? 'u:' + uid : 'ip:' + String(ip || '');
     if (limited('c:' + who, CREATE_LIMITS)) return { error: 'rate' };
     const id = randomBytes(6).toString('base64url');
-    const dare = { id, prompt: w.prompt, word: w.word, tier: w.tier, points: w.points, fuseMs: w.fuseMs, creatorId: o.uid, creatorName: o.name };
+    let name = o.name;
+    if (o.uid != null && !(await nameAllowed(o.uid))) name = 'Player'; // locked accounts are not named
+    const dare = { id, prompt: w.prompt, word: w.word, tier: w.tier, points: w.points, fuseMs: w.fuseMs, creatorId: o.uid, creatorName: name };
     await within(storage.createDare(dare), DB_WAIT_MS);
     o.dareId = id;
     remember({ ...dare, createdAt: new Date(now()) });
@@ -110,78 +123,92 @@ function createDares({ storage, isValidWord, getWordTier, getWordScore, isAllowe
     };
   }
 
-  async function loadAttempt(d, key) {
-    const k = d.id + '|' + key;
-    let a = attempts.get(k);
-    if (a) return a;
-    const row = await within(storage.getDarePlay(d.id, key), DB_WAIT_MS);
-    if (!row) return null;
-    a = { startedAt: row.startedAt, finished: row.finished, result: row.finished ? row : null, tries: 0 };
-    attempts.set(k, a);
-    return a;
+  // The attempt any of these keys already has (memory first, then storage).
+  async function loadAttempt(d, keys) {
+    for (const key of keys) { const a = attempts.get(d.id + '|' + key); if (a) return a; }
+    for (const key of keys) {
+      const row = await within(storage.getDarePlay(d.id, key), DB_WAIT_MS);
+      if (!row) continue;
+      const a = { startedAt: row.startedAt, finished: row.finished, result: row.finished ? row : null, tries: 0, rowKeys: [key] };
+      for (const k of keys) attempts.set(d.id + '|' + k, a);
+      return a;
+    }
+    return null;
   }
-  async function finish(d, key, a, result) {
+  async function finish(d, a, result) {
     a.finished = true;
     a.result = result;
-    try { await within(storage.finishDarePlay(d.id, key, result), DB_WAIT_MS); } catch (err) { console.error('dare result save failed:', err.message); }
+    for (const key of a.rowKeys) {
+      try { await within(storage.finishDarePlay(d.id, key, result), DB_WAIT_MS); } catch (err) { console.error('dare result save failed:', err.message); }
+    }
     return reveal(d, result);
   }
   // An attempt whose fuse ran out while nobody was answering is an explosion.
-  async function settle(d, key, a) {
+  async function settle(d, a) {
     if (a.finished) return reveal(d, a.result);
-    if (now() - a.startedAt > d.fuseMs + GRACE_MS) return finish(d, key, a, { exploded: true });
+    if (now() - a.startedAt > d.fuseMs + GRACE_MS) return finish(d, a, { exploded: true });
     return null;
   }
+  const live = (d, a) => ({ ...publicDare(d), state: 'live', remainingMs: Math.max(0, d.fuseMs - (now() - a.startedAt)) });
 
-  async function info(id, dev) {
+  async function info(id, dev, uid) {
     const d = await getDare(id);
     if (!d) return null;
     const out = { ...publicDare(d), state: 'new' };
-    if (!dev) return out;
-    const key = deviceKey(dev);
-    const a = await loadAttempt(d, key);
+    const keys = keysFor(dev, uid);
+    if (!keys.length) return out;
+    const a = await loadAttempt(d, keys);
     if (!a) return out;
-    const done = await settle(d, key, a);
-    if (done) return { ...out, ...done };
-    return { ...out, state: 'live', remainingMs: Math.max(0, d.fuseMs - (now() - a.startedAt)) };
+    const done = await settle(d, a);
+    return done ? { ...out, ...done } : live(d, a);
   }
 
   async function start(id, dev, uid, ip) {
     const d = await getDare(id);
     if (!d) return null;
     if (!dev) return { error: 'no_device' };
-    const key = deviceKey(dev);
-    const k = d.id + '|' + key;
-    let a = attempts.get(k);
+    const keys = keysFor(dev, uid);
+    let a = await loadAttempt(d, keys);
     if (!a) {
+      const ipKey = d.id + '|' + String(ip || '');
+      if ((ipDare.get(ipKey) || 0) >= IP_PER_DARE) return { error: 'rate' };
       if (limited('s:' + String(ip || ''), [START_LIMIT])) return { error: 'rate' };
-      const row = await within(storage.startDarePlay(d.id, key, uid), DB_WAIT_MS);
+      const row = await within(storage.startDarePlay(d.id, keys[0], uid), DB_WAIT_MS);
       if (!row) return { error: 'unavailable' };
-      a = attempts.get(k) || { startedAt: row.startedAt, finished: row.finished, result: row.finished ? row : null, tries: 0 };
-      attempts.set(k, a);
-      if (attempts.size > 20000) attempts.delete(attempts.keys().next().value);
+      a = attempts.get(d.id + '|' + keys[0]);
+      if (!a) {
+        a = { startedAt: row.startedAt, finished: row.finished, result: row.finished ? row : null, tries: 0, rowKeys: [keys[0]] };
+        // Signed in: the device is marked too, so signing out does not give a second try.
+        if (row.created && keys.length > 1) {
+          try { const r2 = await within(storage.startDarePlay(d.id, keys[1], uid), DB_WAIT_MS); if (r2 && r2.created) a.rowKeys.push(keys[1]); } catch (err) { console.error('dare device mark failed:', err.message); }
+        }
+        for (const k of keys) attempts.set(d.id + '|' + k, a);
+        if (attempts.size > 20000) attempts.delete(attempts.keys().next().value);
+      }
+      if (row.created) {
+        if (ipDare.size > 50000) ipDare.clear();
+        ipDare.set(ipKey, (ipDare.get(ipKey) || 0) + 1);
+      }
     }
-    const done = await settle(d, key, a);
-    if (done) return { ...publicDare(d), ...done };
-    return { ...publicDare(d), state: 'live', remainingMs: Math.max(0, d.fuseMs - (now() - a.startedAt)) };
+    const done = await settle(d, a);
+    return done ? { ...publicDare(d), ...done } : live(d, a);
   }
 
-  async function answer(id, dev, word, timeout) {
+  async function answer(id, dev, word, timeout, uid) {
     const d = await getDare(id);
     if (!d) return null;
     if (!dev) return { error: 'no_device' };
-    const key = deviceKey(dev);
-    const a = await loadAttempt(d, key);
+    const a = await loadAttempt(d, keysFor(dev, uid));
     if (!a) return { error: 'not_started' };
-    const done = await settle(d, key, a);
+    const done = await settle(d, a);
     if (done) return done;
-    if (timeout === true) return finish(d, key, a, { exploded: true });
+    if (timeout === true) return finish(d, a, { exploded: true });
     const w = String(word || '').trim().toLowerCase().slice(0, 64);
     a.tries += 1;
-    if (a.tries > MAX_TRIES) return finish(d, key, a, { exploded: true });
+    if (a.tries > MAX_TRIES) return finish(d, a, { exploded: true });
     const v = isValidWord(w, d.prompt, new Set());
     if (!v.valid) return { state: 'live', valid: false, reason: v.reason, remainingMs: Math.max(0, d.fuseMs - (now() - a.startedAt)) };
-    return finish(d, key, a, { word: w, tier: getWordTier(w), points: getWordScore(w) });
+    return finish(d, a, { word: w, tier: getWordTier(w), points: getWordScore(w) });
   }
 
   // For the link preview: the prompt, the length and the tier, from the cache or

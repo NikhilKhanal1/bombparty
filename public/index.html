@@ -4065,7 +4065,7 @@
     .b98-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
     .b98-actions .btn-primary { width: auto; margin: 0; padding: 9px 22px; font-size: 0.95rem; display: inline-block; }
     .wm-wrap { position: relative; display: inline-block; max-width: 100%; }
-    .wm-canvas { image-rendering: pixelated; display: block; max-width: 100%; height: auto; background: #000; border: 1px solid var(--border); }
+    .wm-canvas { image-rendering: pixelated; display: block; max-width: 100%; height: auto; background: var(--bg); border: 1px solid var(--border); touch-action: manipulation; }
     .wm-tip { position: fixed; pointer-events: none; z-index: 950; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; display: none; }
     .b98-slip { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
     .b98-slip .bs-word { font-weight: 700; letter-spacing: 1px; }
@@ -15032,6 +15032,9 @@
         const img = g.createImageData(W, H);
         const rgb = (css) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = css; c.fillRect(0, 0, 1, 1); return c.getImageData(0, 0, 1, 1).data; };
         const pal = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'].map(t => rgb(tierColor(t)));
+        // Unlit pixels: the theme's background nudged a little toward its muted text, so every theme reads.
+        const bgc = rgb(cssVar('--bg', '#17191d')), mut = rgb(cssVar('--text-muted', '#9aa0ab'));
+        const dark = [0, 1, 2].map(j => Math.round(bgc[j] * 0.86 + mut[j] * 0.14));
         const tierAt = new Uint8Array(total); // 0 = dark, 1..5 = tier + 1
         let k = 0;
         for (let i = 0; i < total; i++) {
@@ -15043,19 +15046,23 @@
             k++;
             tierAt[i] = t + 1;
             img.data[o] = pal[t][0]; img.data[o + 1] = pal[t][1]; img.data[o + 2] = pal[t][2];
-          } else { img.data[o] = 14; img.data[o + 1] = 15; img.data[o + 2] = 18; }
+          } else { img.data[o] = dark[0]; img.data[o + 1] = dark[1]; img.data[o + 2] = dark[2]; }
         }
         g.putImageData(img, 0, 0);
         // Hover: the word comes from the ordered list (loaded lazily on first
         // hover), the count from one small lookup, cached here.
         const counts = new Map();
         let hoverSeq = 0, timer = 0;
-        canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; clearTimeout(timer); });
-        canvas.addEventListener('mousemove', (e) => {
+        let hideTimer = 0;
+        canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { tip.style.display = 'none'; clearTimeout(timer); } });
+        // Mouse: hover. Touch and pen: a tap shows the word for a few seconds.
+        const show = (e) => {
+          clearTimeout(hideTimer);
+          if (e.pointerType && e.pointerType !== 'mouse') hideTimer = setTimeout(() => { tip.style.display = 'none'; }, 3000);
           const rc = canvas.getBoundingClientRect();
           const x = Math.floor((e.clientX - rc.left) / rc.width * W), y = Math.floor((e.clientY - rc.top) / rc.height * H);
           const i = y * W + x;
-          tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+          tip.style.left = Math.max(4, Math.min(e.clientX + 14, window.innerWidth - 220)) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
           if (x < 0 || y < 0 || x >= W || i >= total || !tierAt[i]) { tip.style.display = 'none'; return; }
           const seq = ++hoverSeq;
           clearTimeout(timer);
@@ -15076,7 +15083,9 @@
               tip.textContent = up(word) + ' \u00B7 played ' + c.count.toLocaleString() + (c.count === 1 ? ' time' : ' times') + (c.first ? ' \u00B7 first by ' + c.first : '');
             } catch (err) { /* hover is a bonus */ }
           }, 90);
-        });
+        };
+        canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(e); });
+        canvas.addEventListener('pointerdown', show);
       }
 
       // ── Vault: the burnt slip and the map link (own Vault only) ──

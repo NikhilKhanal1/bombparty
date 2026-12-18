@@ -110,8 +110,8 @@ function fakeStore() {
   };
 }
 const clock = { t: 1e12 };
-function makeDares(store) {
-  return createDares({ storage: store, isValidWord: dict.isValidWord, getWordTier: dict.getWordTier, getWordScore: dict.getWordScore, isAllowedIdentityText: () => true, now: () => clock.t });
+function makeDares(store, nameAllowed) {
+  return createDares({ storage: store, isValidWord: dict.isValidWord, getWordTier: dict.getWordTier, getWordScore: dict.getWordScore, isAllowedIdentityText: () => true, nameAllowed, now: () => clock.t });
 }
 const PLAYER = { name: 'Mango', stats: { words: [
   { word: 'absorbable', prompt: 'ab', tier: 'EPIC', points: 30, fuseMs: 8000 },
@@ -168,6 +168,30 @@ test('batch 98: a dare hides its word until the one attempt ends, times on the s
   // Answering without starting is refused.
   assert.deepEqual(await d.answer(made.id, 'devD', 'about', false), { error: 'not_started' });
   assert.equal(await d.info('missing1', 'x'), null);
+  // A fourth device from the same address gets no attempt at this dare.
+  assert.deepEqual(await d.start(made.id, 'devE', null, 'ip'), { error: 'rate' });
+  assert.equal((await d.start(made.id, 'devE', null, 'other-ip')).state, 'live');
+});
+
+test('batch 98: signed in, one attempt per account across devices, and the device is marked too; locked creators are not named', async () => {
+  const store = fakeStore();
+  const d = makeDares(store, async (uid) => uid !== 13);
+  const o = d.offer(PLAYER, 12);
+  const { id } = await d.create({ token: o.token, index: 0, uid: 12, ip: 'a' });
+  assert.equal((await d.info(id, 'x')).by, 'Mango');
+  const o2 = d.offer(PLAYER, 13);
+  const locked = await d.create({ token: o2.token, index: 0, uid: 13, ip: 'a' });
+  assert.equal((await d.info(locked.id, 'x')).by, 'Player');
+  assert.equal(store.dares.get(locked.id).creatorName, 'Player');
+  await d.start(id, 'phone', 50, 'ip1');
+  const done = await d.answer(id, 'phone', 'about', false, 50);
+  assert.equal(done.state, 'done');
+  assert.equal((await d.start(id, 'laptop', 50, 'ip2')).you.word, 'about', 'same account, other device: the stored result');
+  assert.equal((await d.start(id, 'phone', null, 'ip3')).you.word, 'about', 'same device signed out: the stored result');
+  const fresh = makeDares(store);
+  assert.equal((await fresh.info(id, 'laptop', 50)).state, 'done', 'after a restart too');
+  assert.equal((await fresh.info(id, 'phone', null)).state, 'done');
+  assert.equal((await fresh.info(id, 'tablet', null)).state, 'new');
 });
 
 test('batch 98: dare creation is rate limited per creator', async () => {
@@ -201,7 +225,7 @@ test('batch 98: the word map is a bitset in dictionary order, built from word ev
   const wm = createWordMap({ storage, validWords: dict.validWords, baseWordTier: dict.baseWordTier, pageDelayMs: 1, rebuildMs: 0 });
   await wm.boot();
   assert.ok(pages >= 4, 'paged');
-  let b = decodeBits(wm.bitsPayload().raw);
+  let b = decodeBits((await wm.getBits()).raw);
   assert.equal(b.total, dict.validWords.size);
   assert.equal(b.lit, 2);
   assert.equal(b.complete, true);
@@ -210,21 +234,52 @@ test('batch 98: the word map is a bitset in dictionary order, built from word ev
   assert.deepEqual(b.tiers, ['about', 'zebra'].map(w => ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'].indexOf(dict.baseWordTier(w))));
   wm.onWord({ mode: 'practice', word: 'cabin' });
   wm.onWord({ mode: 'daily', word: 'cabin' });
+  assert.equal(decodeBits((await wm.getBits()).raw).lit, 2, 'a word from today\'s Daily stays dark');
   wm.onWord({ mode: 'multiplayer', word: 'cabin' });
-  b = decodeBits(wm.bitsPayload().raw);
+  b = decodeBits((await wm.getBits()).raw);
   assert.equal(b.lit, 3);
   const i = wm.indexOf('cabin');
-  assert.deepEqual(await wm.lookup(i), { i, word: 'cabin', count: 2 });
+  assert.deepEqual(await wm.lookup(i), { i, word: 'cabin', count: 1 });
+  wm.onWord({ mode: 'daily', word: 'quietly' });
+  assert.equal((await wm.lookup(wm.indexOf('quietly'))).count, 0);
+  wm.dailyRollover();
+  assert.equal((await wm.lookup(wm.indexOf('quietly'))).count, 1, 'lit once the day rolled over');
+  assert.equal((await wm.lookup(i)).count, 2, 'held Daily plays are counted at rollover');
+  assert.equal(decodeBits((await wm.getBits()).raw).lit, 4);
   assert.equal((await wm.lookup(wm.indexOf('about'))).count, events.filter(e => e.id <= 10 && e.word === 'about').length);
   assert.equal(await wm.lookup(-1), null);
-  const words = zlib.gunzipSync(wm.wordsPayload().gz).toString('utf8').split('\n');
+  const words = zlib.gunzipSync((await wm.getWords()).gz).toString('utf8').split('\n');
   assert.equal(words[0], 'v' + b.version);
   assert.equal(words[i + 1], 'cabin');
-  const bits = wm.bitsPayload();
+  const bits = await wm.getBits();
   assert.ok(bits.gz.length < 60000, 'small: ' + bits.gz.length);
-  // Speed: a payload rebuild and a word add stay cheap.
+  // Speed: adds are O(log n), and a rebuild keeps the main thread free (gzip runs in the pool).
+  let t0 = Date.now();
   for (let n = 0; n < 30000; n++) wm.add(order[(n * 9) % order.length]);
-  const t0 = Date.now(); wm.bitsPayload(); assert.ok(Date.now() - t0 < 500, 'rebuild took ' + (Date.now() - t0) + ' ms');
+  assert.ok(Date.now() - t0 < 300, '30k adds took ' + (Date.now() - t0) + ' ms');
+  t0 = Date.now();
+  const p = wm.getBits(); // the scan is short; the gzip runs off the main thread
+  const sync = Date.now() - t0;
+  assert.ok(sync < 60, 'main thread held ' + sync + ' ms');
+  await p;
+  await sleep(50);
+  assert.ok(decodeBits((await wm.getBits()).raw).lit > 4);
+});
+
+test('batch 98: at boot, Daily events from today are held back and older ones light', async () => {
+  const today = Date.UTC(2026, 11, 18), now = today + 3600 * 1000;
+  const events = [
+    { id: 1, word: 'about', mode: 'daily', at: today - 1000 },
+    { id: 2, word: 'zebra', mode: 'daily', at: today + 1000 },
+    { id: 3, word: 'cabin', mode: 'multiplayer', at: today + 1000 },
+  ];
+  const storage = { async maxWordEventId() { return 3; }, async wordEventsPage(after) { return events.filter(e => e.id > after); } };
+  const wm = createWordMap({ storage, validWords: dict.validWords, baseWordTier: dict.baseWordTier, pageDelayMs: 1, rebuildMs: 0, now: () => now });
+  await wm.boot();
+  const order = [...dict.validWords].sort();
+  assert.deepEqual(decodeBits((await wm.getBits()).raw).litIdx.map(i => order[i]), ['about', 'cabin']);
+  wm.dailyRollover();
+  assert.deepEqual(decodeBits((await wm.getBits()).raw).litIdx.map(i => order[i]), ['about', 'cabin', 'zebra']);
 });
 
 // ── Server: switches off ──
@@ -275,6 +330,10 @@ test('batch 98: red pen covers only the rounds a finished run reached, for the d
   assert.ok(pen.body.rows[2].explodedHere >= 1);
   assert.ok(pen.body.rows[0].common && pen.body.rows[0].rarest);
   assert.equal(pen.body.rows[0].star, pen.body.rows[0].rarest.word === mine[0]);
+  // The word map does not show today's Daily answers.
+  const bm = decodeBits(Buffer.from(await (await fetch(ON + '/wordmap/bits')).arrayBuffer()));
+  const order = [...dict.validWords].sort();
+  for (const w of mine) assert.ok(!bm.litIdx.includes(order.indexOf(w)), w + ' stays dark today');
   // Leaderboard ids are public: another device gets nothing.
   assert.equal((await get(ON + `/daily/redpen?id=${s.body.sessionId}&dev=other`)).body.rows, null);
   assert.equal((await get(ON + `/daily/redpen?id=${s.body.sessionId}`)).body.rows, null);
@@ -396,7 +455,22 @@ test('batch 98 (db): the last unfinished word is kept per account, only for its 
     const maxId = await pg.maxWordEventId();
     assert.ok(maxId >= 1, 'the game wrote word events');
     const page = await pg.wordEventsPage(0, 5);
-    assert.ok(page.length >= 1 && page[0].id > 0 && typeof page[0].word === 'string');
+    assert.ok(page.length >= 1 && page[0].id > 0 && typeof page[0].word === 'string' && page[0].mode && page[0].at > 0);
+    await db.query(`DELETE FROM burnt_slips WHERE user_id = ANY($1)`, [ids]);
+    // With the switch off for the player, unsent typing is not kept at all.
+    {
+      const url3 = await boot(3984, ALL.replace('burnt_slip=on', 'burnt_slip=off'), { DATABASE_URL: DB, SESSION_SECRET: SECRET, DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y' });
+      const g = await duel(url3, [{ cookie: cookie(ids[0]) }, { cookie: cookie(ids[1]) }]);
+      const f = g.turn.currentId === g.a.id ? g.a : g.b;
+      const typer = f === g.a ? g.b : g.a;
+      const nx = once(g.a, 'turn_start', t => t.currentId === typer.id);
+      f.emit('submit_word', { word: answerFor(g.turn.prompt) });
+      await nx;
+      typer.emit('typing', { text: 'secretword' });
+      await once(g.a, 'stats:end', () => true, 15000);
+      await sleep(600);
+      assert.equal((await db.query(`SELECT count(*)::int AS n FROM burnt_slips WHERE user_id = ANY($1)`, [ids])).rows[0].n, 0);
+    }
     await db.query(`DELETE FROM dare_plays WHERE dare_id = $1`, [did]);
     await db.query(`DELETE FROM dares WHERE id = $1`, [did]);
     await db.query(`DELETE FROM burnt_slips WHERE user_id = ANY($1)`, [ids]);
