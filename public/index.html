@@ -3169,7 +3169,7 @@
     #scramble-stage > .b99-bubble { left: calc(50% + 40px); top: calc(50% - 96px); }
     /* The Pilot Light: one muted line under the multiplayer buttons. */
     #pilot-light-line { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
-    #pilot-light-line .icon { width: 14px; height: 14px; flex: none; }
+    #pilot-light-line .icon { width: 16px; height: 16px; flex: none; }
 
     /* ── Join Room: minimal centered column in the daily/practice pregame
        language. Manual code entry only; /CODE deep links never come here. ── */
@@ -5034,6 +5034,8 @@
         yourTurn:   () => raw([.15, .01, 660, .01, .05, .12, 0, 1, 0, 0, 220, .08]),
         // sharp rising two-tone alert - overtime is starting
         overtime:   () => { note(740, .26, .12); setTimeout(() => note(1245, .3, .22), 120); },
+        // Batch 99: the synth sounds take a slot under the same cap as everything else.
+        slot:       () => { if (!soundOn || active >= MAX_ACTIVE) return false; active++; setTimeout(() => active--, 250); return true; },
       };
     })();
 
@@ -14699,6 +14701,7 @@
         if (!soundOn || !(zzfxV > 0) || !recipe) return false;
         const ctx = zzfxX;
         if (!ctx || ctx.state !== 'running') return false;
+        if (SOUND_ALL.slot && !SOUND_ALL.slot()) return false; // the shared MAX_ACTIVE cap
         try {
           const t0 = ctx.currentTime + 0.01;
           const master = ctx.createGain();
@@ -14869,6 +14872,15 @@
         afterMyFuse(() => showLine(text), 8000, 150); // held while my fuse burns, dropped after 8 s
       });
       socket.on('game_over', () => { if (bubble) { bubble.remove(); bubble = null; } });
+      // My fuse is lighting: nothing that started just before may stay on screen,
+      // and buttons stop sinking at once (not only at the next poll).
+      function myFuseLit() {
+        if (bubble) { bubble.remove(); bubble = null; clearTimeout(bubbleTimer); }
+        document.querySelectorAll('.b99-racecar').forEach(e => e.classList.remove('b99-racecar'));
+        squeakSync();
+      }
+      socket.on('turn_start', (d) => { if (d && d.currentId === mySocketId) myFuseLit(); else squeakSync(); });
+      socket.on('round_start', () => { if (scrambleCanSubmit) myFuseLit(); else squeakSync(); });
 
       // ── 6. Rising Key Clacks (a personal setting, shown only with the feature) ──
       const CLACK_KEY = 'bp-key-clacks';
@@ -14878,7 +14890,7 @@
         if (!BP.feature('key_clacks') || !clacksWanted()) return false;
         const step = PENTA[Math.max(0, Math.min(PENTA.length - 1, (n || 1) - 1))];
         const f = 392 * Math.pow(2, step / 12);
-        play([{ w: 'triangle', f, d: 0.035, v: 0.45 }, { w: 'noise', d: 0.012, hp: 3000, v: 0.15 }], 0.25, false);
+        play([{ w: 'triangle', f, d: 0.035, v: 0.45 }, { w: 'noise', d: 0.012, hp: 3000, v: 0.15 }], 0.1, false); // about the keystroke tick's level
         return true;
       };
       BP.clackMenuRow = (pop) => {
@@ -14911,7 +14923,11 @@
       document.addEventListener('visibilitychange', whisperSync);
 
       // ── 8. The Pilot Light ──
-      const CANDLE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="11" width="6" height="10"/><path d="M12 11V9"/><path d="M12 2.5c1.4 1.5 2 2.6 2 3.6a2 2 0 0 1-4 0c0-1 .6-2.1 2-3.6z"/></svg>';
+      // 16x16 rect sprite, same technique as the trophy shelf.
+      const CANDLE_RECTS = [[7, 1, 1, 1, 'var(--primary)'], [7, 2, 2, 3, 'var(--primary)'], [7, 4, 1, 1, 'var(--gold-hi)'], [7, 5, 2, 1, 'var(--border)'],
+        [6, 6, 4, 8, 'var(--text-muted)'], [6, 6, 1, 7, 'var(--text)'], [4, 14, 8, 1, 'var(--border)'], [5, 15, 6, 1, 'var(--border)']];
+      const CANDLE = '<svg class="icon" viewBox="0 0 16 16" shape-rendering="crispEdges" style="image-rendering:pixelated" aria-hidden="true">' +
+        CANDLE_RECTS.map(([x, y, w, h, c]) => '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" fill="' + c + '"/>').join('') + '</svg>';
       let pilotEl = null, pilotTimer = null;
       function pilotText(j) {
         if (!j || !j.lit || !(j.hours >= 1)) return null;

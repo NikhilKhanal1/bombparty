@@ -34,7 +34,7 @@ const FAMILIES = {
   bang: ['bang', 'bangs', 'banged'],
   boom: ['boom', 'booms', 'boomed'],
   ding: ['ding', 'dinged', 'xylophone'],
-  gong: ['gong', 'gongs', 'dong', 'bong'],
+  gong: ['gong', 'gongs'],
   click: ['click', 'clicked', 'clack', 'tick'],
   clang: ['clang', 'clanged', 'clank', 'clink'],
   thud: ['thud', 'thump', 'thumped', 'knock', 'knocked'],
@@ -44,7 +44,7 @@ const FAMILIES = {
   // instruments
   drum: ['drum', 'drums', 'drummed'],
   bell: ['bell', 'bells', 'ring', 'rang', 'chime', 'chimes'],
-  horn: ['horn', 'toot', 'tooted', 'bugle', 'trumpet', 'tuba', 'tubas'],
+  horn: ['horn', 'bugle', 'trumpet', 'tuba', 'tubas'],
   pluck: ['banjo', 'banjos', 'twang', 'harp', 'harps'],
   flute: ['flute', 'flutes', 'whistle', 'whistled'],
   kazoo: ['kazoo', 'kazoos'],

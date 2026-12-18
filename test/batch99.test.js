@@ -38,6 +38,7 @@ test('honk: 100 to 150 words in 30 to 40 sound families, all real dictionary wor
   assert.equal(new Set(all).size, all.length);
   for (const w of all) assert.ok(validWords.has(w), w + ' is not playable');
   for (const w of ['moo', 'quack', 'quacks', 'quacked', 'woof', 'gong', 'kazoo', 'boing', 'drum', 'piano']) assert.ok(honkMod.familyFor(w), w);
+  for (const w of ['dong', 'dongs', 'bong', 'bongs', 'toot', 'toots', 'tooted']) assert.equal(honkMod.familyFor(w), null, w);
   assert.equal(honkMod.familyFor('Quacked'), 'quack');
   assert.equal(honkMod.familyFor('house'), null);
 });
@@ -123,6 +124,9 @@ test('bomb lines: triggers, rotation, gaps, hi bomb once per room per UTC day, a
   const b = bl.createBombLines({ io: fio, featureOn, lines, now: () => t });
   const a = sock('a', 1, 'R'), off = sock('c', 3, 'R'), other = sock('o', 2, 'X');
   const room = {};
+  // A lobby (no game running): hi bomb says nothing and does not spend the day's slot.
+  assert.equal(b.onChat({ code: 'R', room, text: 'hi bomb' }), false);
+  room.game = { started: true };
   const texts = s => s.got.filter(g => g[0] === 'bomb_line').map(g => g[1].text);
   assert.equal(b.onRejected({ code: 'R', room, word: 'asdfghjk', prompt: 'ing', reason: 'x' }), true);
   assert.equal(b.onRejected({ code: 'R', room, word: 'asdfghjk', prompt: 'ing', reason: 'x' }), false, 'any line: one per 5 s per room');
@@ -198,6 +202,31 @@ test('pilot light: lit while every clock hour has a finished game; a missed hour
   assert.equal(pilot.status().hours, 0);
 });
 
+test('pilot light: a game that ends while the saved run is still loading never overwrites it', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const clock = { t: Date.UTC(2026, 11, 18, 10, 30, 0) };
+  const savedSince = clock.t - 30 * HOUR;
+  const store = { row: { since: savedSince, lastHour: Math.floor(clock.t / HOUR) - 1 }, saves: 0 };
+  const storage = {
+    async getPilotLight() { await gate; return store.row; },
+    async setPilotLight(v) { store.saves++; store.row = { ...v }; },
+    async pilotLightHours() { return []; },
+  };
+  const pilot = createPilotLight({ storage, now: () => clock.t });
+  const loading = pilot.init();
+  pilot.onGameEnd(); // during boot
+  assert.equal(store.saves, 0, 'nothing saved before the run is read');
+  release();
+  await loading;
+  await sleep(5);
+  assert.equal(pilot.status().lit, true);
+  assert.equal(pilot.status().since, savedSince, 'the saved run is kept and extended');
+  assert.equal(pilot.status().hours, 30);
+  assert.equal(store.row.since, savedSince);
+  assert.equal(store.row.lastHour, Math.floor(clock.t / HOUR));
+});
+
 test('pilot light: a restart keeps the run; with nothing saved it is rebuilt once from word event hours', async () => {
   const a = pilotRig();
   await a.pilot.init();
@@ -222,11 +251,10 @@ test('pilot light: a restart keeps the run; with nothing saved it is rebuilt onc
 });
 
 // ── The real server (memory backend) ─────────────────────────────────────────
-const BASE = 3990;
 const servers = [], clients = [];
 const ALL = 'honk_words=on,rarity_stamp=on,squeaky_button=on,racecar_replay=on,bomb_lines=on,key_clacks=on,tab_whisper=on,pilot_light=on,the_well=on';
-function boot(port, features, extra) {
-  const env = { ...process.env, PORT: String(port), BP_GRACE_MS: '4000', BP_FEATURES: features, BP_WELL_FORCE_PROMPTS: 'qua', ...(extra || {}) };
+function boot(features, extra) {
+  const env = { ...process.env, PORT: '0', BP_GRACE_MS: '4000', BP_FEATURES: features, BP_WELL_FORCE_PROMPTS: 'qua', ...(extra || {}) };
   delete env.DATABASE_URL;
   if (!extra || !extra.BP_BOMB_LINES_TEST) delete env.BP_BOMB_LINES_TEST;
   const s = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -234,14 +262,14 @@ function boot(port, features, extra) {
   s.log = '';
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + s.log)), 30000);
-    const on = d => { s.log += d; if (s.log.includes('Server running')) { clearTimeout(t); resolve('http://localhost:' + port); } };
+    const on = d => { s.log += d; const m = s.log.match(/Server running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve('http://localhost:' + m[1]); } };
     s.stdout.on('data', on); s.stderr.on('data', on);
     s.on('exit', c => reject(new Error('server exited ' + c + '\n' + s.log.slice(-1500))));
   });
 }
 let ON, OFF, EMPTY;
 before(async () => {
-  [ON, OFF, EMPTY] = await Promise.all([boot(BASE, ALL, { BP_BOMB_LINES_TEST: '1' }), boot(BASE + 1, 'the_well=on'), boot(BASE + 2, ALL)]);
+  [ON, OFF, EMPTY] = await Promise.all([boot(ALL, { BP_BOMB_LINES_TEST: '1' }), boot('the_well=on'), boot(ALL)]);
 });
 after(() => { for (const c of clients) c.close(); for (const s of servers) s.kill(); });
 
@@ -326,6 +354,10 @@ test('server: bomb lines for a keyboard smash and for hi bomb; nothing with empt
     else for (const c of cs) assert.deepEqual(evs(c, 'bomb_line'), []);
   }
   const { cs } = await room(ON, 2);
+  cs[1].emit('chat_message', { text: 'hi bomb' }); // lobby: no game, nothing, and the day's slot is kept
+  await ping(cs[0]);
+  assert.deepEqual(evs(cs[0], 'bomb_line'), []);
+  await start(cs[0]);
   cs[1].emit('chat_message', { text: 'hi bomb' });
   await once(cs[0], 'bomb_line');
   cs[0].emit('chat_message', { text: 'HI BOMB' });

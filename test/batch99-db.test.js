@@ -13,14 +13,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const procs = [], clients = [];
 after(() => { for (const c of clients) c.close(); for (const p of procs) p.kill(); });
 
+// PORT=0: the server picks a free port and prints it.
 function boot(port) {
-  const env = { ...process.env, PORT: String(port), DATABASE_URL: DB, BP_FEATURES: 'pilot_light=on' };
+  const env = { ...process.env, PORT: String(port || 0), DATABASE_URL: DB, BP_FEATURES: 'pilot_light=on' };
   const s = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   procs.push(s);
   s.log = '';
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + s.log)), 30000);
-    const on = d => { s.log += d; if (s.log.includes('Server running')) { clearTimeout(t); resolve(s); } };
+    const on = d => { s.log += d; const m = s.log.match(/Server running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); s.port = Number(m[1]); resolve(s); } };
     s.stdout.on('data', on); s.stderr.on('data', on);
   });
 }
@@ -47,9 +48,11 @@ test('pilot light storage: one row, saved and read back; the boot rebuild query 
 });
 
 test('pilot light: a finished game lights it, and a restart keeps the run', { skip }, async () => {
-  const port = 3996;
-  let srv = await boot(port);
+  let srv = await boot(0);
+  const port = srv.port; // reused after the restart
   const url = 'http://localhost:' + port;
+  // pilot.init runs after the migrations: wait until it has loaded.
+  const lit = async () => { for (let i = 0; i < 50; i++) { const j = await (await fetch(url + '/pilot-light')).json(); if (j.lit) return j; await sleep(100); } return { lit: false }; };
   // Start from a clean slate for this test.
   const a = client(url);
   a.emit('create_room', { name: 'A', deviceId: 'b99db-a' });
@@ -65,14 +68,13 @@ test('pilot light: a finished game lights it, and a restart keeps the run', { sk
   const over = once(a, 'game_over');
   b.emit('leave_room');
   await over;
-  const j1 = await (await fetch(url + '/pilot-light')).json();
+  const j1 = await lit();
   assert.equal(j1.lit, true);
-  await sleep(300); // the save is fire and forget
+  await sleep(500); // the save is fire and forget
   srv.kill();
   await new Promise(r => srv.on('exit', r));
   srv = await boot(port);
-  await sleep(300);
-  const j2 = await (await fetch(url + '/pilot-light')).json();
+  const j2 = await lit();
   assert.equal(j2.lit, true);
   assert.equal(j2.since, j1.since);
 });

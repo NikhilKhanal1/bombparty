@@ -95,9 +95,11 @@ function createBombLines({ io, featureOn, lines, now = Date.now }) {
     return false;
   }
 
-  // Room chat. "hi bomb" gets an answer once per room per UTC day.
+  // Room chat. "hi bomb" gets an answer once per room per UTC day, and only
+  // while a game is running (a lobby has no bomb to answer, so the day's slot
+  // is not spent there).
   function onChat({ code, room, text }) {
-    if (!room || !/^\s*hi[,\s]+bomb\s*[.!?]*\s*$/i.test(String(text || ''))) return false;
+    if (!room || !room.game || !room.game.started || !/^\s*hi[,\s]+bomb\s*[.!?]*\s*$/i.test(String(text || ''))) return false;
     const st = state(room), day = utcDay(now());
     if (st.hiDay === day) return false;
     const ok = say(code, room, 'hi_bomb', 'room');

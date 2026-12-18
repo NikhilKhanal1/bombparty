@@ -5027,5 +5027,5 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+  console.log(`Server running at http://localhost:${httpServer.address().port}`); // batch 99: the real port, so tests can use PORT=0
 });
