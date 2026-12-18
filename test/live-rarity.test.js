@@ -9,6 +9,7 @@ const DB = process.env.TEST_DATABASE_URL;
 if (DB) process.env.DATABASE_URL = DB; // storage.js picks its backend at require time
 const dictionary = require('../dictionary');
 const lr = require('../live-rarity');
+const daySwitch = require('../day-switch'); // batch 96
 
 // A tiny dictionary so every number in the tests can be checked by hand.
 const TIER = { cat: 'COMMON', cats: 'COMMON', catnip: 'UNCOMMON', scat: 'RARE', catalpa: 'EPIC', muscat: 'LEGENDARY', ducat: 'RARE', bobcat: 'UNCOMMON' };
@@ -124,6 +125,7 @@ test('the Daily is scored from the table of its own day, identically for everyon
   const D = 20300102, E = 20300103;
   const rows = [{ word: 'antidisestablishmentarianism', delta: -2 }, { word: 'zyzzyva', delta: -1 }, { word: 'cannoli', delta: 1 }, { word: 'perspicacious', delta: 1 }, { word: 'happily', delta: -2 }];
   try {
+    daySwitch.setOverride('living_rarity', 'on'); // batch 96: the switch is on for every day
     lr.activate();
     lr.setTable(D, rows);
     const scoreDaily = () => words.map(w => [dictionary.getWordTier(w, D), dictionary.getWordScore(w, D)]);
@@ -157,6 +159,7 @@ test('the Daily is scored from the table of its own day, identically for everyon
     assert.equal(dictionary.getWordTier('perspicacious', D), 'UNCOMMON');
   } finally {
     lr.deactivate();
+    daySwitch.setOverride('living_rarity', null);
   }
   // Flag off (no provider): exactly the base grades, whatever tables existed.
   assert.deepEqual(words.map(w => [dictionary.getWordTier(w, D), dictionary.getWordScore(w, D)]), base);
@@ -439,6 +442,7 @@ test('postgres: the rebuild counts qualified distinct players, stores once, and 
   assert.equal(snap.rows.length, 1, 'the Daily answer is not a mover');
   assert.deepEqual([snap.rows[0].word, snap.rows[0].base, snap.rows[0].live, snap.rows[0].delta, snap.rows[0].players, snap.rows[0].plays], [SHOW, 'EPIC', 'UNCOMMON', -2, 49, 548]);
   try {
+    daySwitch.setOverride('living_rarity', 'on'); // batch 96: the admin switch, forced on for this test
     lr.activate();
     assert.equal(dictionary.getWordTier(SHOW, DAY), 'UNCOMMON');
     const scoreThatDay = dictionary.getWordScore(SHOW, DAY);
@@ -462,6 +466,7 @@ test('postgres: the rebuild counts qualified distinct players, stores once, and 
     assert.equal(lr.hasTable(DAY), false);
   } finally {
     lr.deactivate();
+    daySwitch.setOverride('living_rarity', null);
   }
   // Stored points are never rescored: the events still carry what was earned.
   const kept = await pool.query(`SELECT DISTINCT tier, points FROM word_events WHERE game_id = $1 AND word = $2`, [GID, SHOW]);
