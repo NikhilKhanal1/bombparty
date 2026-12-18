@@ -400,6 +400,29 @@
         const dayLabel = n => { const t = String(n); return /^\d{8}$/.test(t) ? weekday(t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8)) : t; };
         main.appendChild(bars(d.dailyRuns, { key: 'runs', title: 'Runs per Daily (last 30 Dailies)', label: r => dayLabel(r.date_int),
           tip: r => [dayLabel(r.date_int), [['Runs', num(r.runs)], ['Best score', num(r.best)], ['Average score', num(r.avg_score)], ['Average round reached', r.avg_round == null ? '-' : String(r.avg_round) + ' of 30']]] }));
+        // Batch 93: duel ratings. Recorded for everyone whether or not the feature is released.
+        try {
+          const dr = await api('/admin/api/duel-ratings'); if (stale()) return;
+          const q = dr.duel;
+          if (q) {
+            const WHY = { pair_cap: 'played each other 5 times in 24 hours', not_queue: 'not paired by the queue', rematch: 'rematch', no_play: 'winner played no word', no_device: 'no device id', same_device: 'same device', both_disconnected: 'both players disconnected' };
+            const signed = n => (n > 0 ? '+' : '') + n;
+            main.appendChild(el('h2', '', 'Duel ratings'));
+            main.appendChild(el('div', 'muted', 'Rated duels: ' + num(q.rated_today) + ' in the last 24 hours, ' + num(q.rated_week) + ' in the last 7 days. Friendly duels between two accounts: '
+              + num(q.friendly_today) + ' and ' + num(q.friendly_week) + '. Players with a rating: ' + num(q.players) + '.'));
+            main.appendChild(el('h2', '', 'Duel ratings: top 10'));
+            main.appendChild(table(['Player', 'Rating', 'Rated duels', 'Won', 'Lost', 'Peak'], q.top || [], r => {
+              const tr = el('tr'); tr.appendChild(td(profileCell(r.display_name, r.user_id, r.locked))); tr.appendChild(td(r.rating)); tr.appendChild(td(r.games)); tr.appendChild(td(r.wins)); tr.appendChild(td(r.losses)); tr.appendChild(td(r.peak)); return tr;
+            }));
+            main.appendChild(el('h2', '', 'Duel ratings: last 20 results'));
+            main.appendChild(table(['When', 'Winner', 'Loser', 'Result'], q.recent || [], r => {
+              const tr = el('tr'); tr.appendChild(td(new Date(r.created_at).toLocaleString()));
+              tr.appendChild(td((r.winner_name || '#' + r.winner_id) + '  ' + r.winner_before + (r.rated ? ' to ' + (r.winner_before + r.delta_w) + ' (' + signed(r.delta_w) + ')' : '')));
+              tr.appendChild(td((r.loser_name || '#' + r.loser_id) + '  ' + r.loser_before + (r.rated ? ' to ' + (r.loser_before + r.delta_l) + ' (' + signed(r.delta_l) + ')' : '')));
+              tr.appendChild(td(r.rated ? 'Rated' : 'Friendly: ' + (WHY[r.reason] || r.reason || 'no reason given'))); return tr;
+            }));
+          }
+        } catch (e) { main.appendChild(el('div', 'empty', 'Duel ratings could not be loaded.')); }
       } else if (tab === 'reports') {
         const d = await api('/admin/api/reports'); if (stale()) return;
         main.innerHTML = '';
