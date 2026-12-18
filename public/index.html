@@ -997,6 +997,10 @@
     .tc-prog { font-size: 11px; color: var(--text-muted); }
     /* Batch 92: secret trophies (same cards; one extra line of small print) */
     .tc-note { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
+    /* Batch 109: how a found secret was earned, shown on hover, focus or tap. */
+    .tc-tip { position: fixed; z-index: 9999; max-width: 240px; padding: 8px 10px; border-radius: 6px; background: var(--surface-2, var(--surface)); border: 1px solid var(--border); color: var(--text); font-size: 12px; line-height: 1.4; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
+    .tc-tip .tc-tip-name { font-weight: 600; margin-bottom: 2px; }
+    .tc-tip .tc-tip-how { color: var(--text-muted); }
     .tc-secrets-head { margin-top: -14px; }
     .secret-line { font-size: 12px; color: var(--text-muted); text-align: center; margin: 0 0 10px; }
     #stats-screen .secret-line { margin: 24px 0 -14px; }
@@ -8394,6 +8398,29 @@
         if (!icon || !TROPHY_PALETTE[icon.f] || !Array.isArray(icon.r)) return { f: 'stone', r: [] };
         return { f: icon.f, r: icon.r.slice(0, 24).map(q => [n(q[0]), n(q[1]), n(q[2]), n(q[3]), SECRET_ROLES[q[4]] ? q[4] : 'base']) };
       }
+      let secretTipEl = null;
+      function hideSecretTip() { if (secretTipEl) { secretTipEl.remove(); secretTipEl = null; } }
+      function showSecretTip(card, name, how) {
+        hideSecretTip();
+        const tip = el('div', 'tc-tip');
+        tip.setAttribute('role', 'tooltip');
+        tip.appendChild(el('div', 'tc-tip-name', name));
+        tip.appendChild(el('div', 'tc-tip-how', how));
+        document.body.appendChild(tip);
+        const r = card.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+        const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+        const top = r.top - h - 8 >= 8 ? r.top - h - 8 : Math.min(window.innerHeight - h - 8, r.bottom + 8);
+        tip.style.left = left + 'px'; tip.style.top = top + 'px';
+        secretTipEl = tip;
+      }
+      function secretTip(card, name, how) {
+        card.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') showSecretTip(card, name, how); });
+        card.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hideSecretTip(); });
+        card.addEventListener('focus', () => showSecretTip(card, name, how));
+        card.addEventListener('blur', hideSecretTip);
+        card.addEventListener('click', () => { if (secretTipEl) hideSecretTip(); else showSecretTip(card, name, how); });
+      }
+      window.addEventListener('scroll', hideSecretTip, { passive: true, capture: true });
       function buildSecretCard(t) {
         if (!t) { // not found yet
           const card = el('div', 'tc-card tc-locked');
@@ -8413,7 +8440,10 @@
         d.style.color = TROPHY_PALETTE[icon.f].accent;
         card.appendChild(d);
         if (t.note) card.appendChild(el('div', 'tc-note', String(t.note)));
-        if (t.how) { card.title = String(t.how); card.setAttribute('aria-label', String(t.name || '') + '. ' + String(t.how)); card.tabIndex = 0; } // how it was earned, on hover
+        if (t.how) { // batch 109: how it was earned, in a tooltip on hover, focus or tap (the native title did not show reliably)
+          card.setAttribute('aria-label', String(t.name || '') + '. ' + String(t.how)); card.tabIndex = 0;
+          secretTip(card, String(t.name || ''), String(t.how));
+        }
         return card;
       }
       function renderSecrets(isPublic) {
