@@ -2366,7 +2366,7 @@ app.get('/admin/api/achievements', adminRead(async () => {
   const n = new Map(d.counts.map(r => [r.id, r.n]));
   return {
     accounts: d.accounts, earners: d.earners, unlocks: d.unlocks, backfill: achBackfillState,
-    achievements: achievements.CATALOGUE.map(c => ({ id: c.id, name: c.name, category: c.category, tier: c.tier, hidden: c.hidden, count: n.get(c.id) || 0 })),
+    achievements: achievements.CATALOGUE.map(c => ({ id: c.id, name: c.name, desc: c.desc || '', category: c.category, tier: c.tier, hidden: c.hidden, count: n.get(c.id) || 0 })),
   };
 }));
 let achBackfillState = { running: false, progress: null, last: null };
