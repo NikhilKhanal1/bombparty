@@ -4128,6 +4128,52 @@
     }
     [data-scheme="tide"] .btn-primary { box-shadow: inset 0 2px 0 rgba(255, 214, 200, 0.5), 0 2px 0 rgba(7, 16, 25, 0.5); }
     [data-scheme="tide"] .btn-ghost { background: #1d3850; border: 1px solid #3a5c7c; color: var(--text); box-shadow: inset 0 1px 0 rgba(140, 220, 235, 0.2); }
+    /* ── Batch 98: Daily review and sharing ── */
+    #b98-redpen { max-width: 640px; margin: 0 auto 30px; text-align: left; }
+    #b98-redpen[hidden] { display: none; }
+    .rp-row { display: grid; grid-template-columns: 22px 44px minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 52px; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .rp-row.rp-head { color: var(--text-muted); font-size: 11px; letter-spacing: 0.5px; text-transform: uppercase; }
+    .rp-row .rp-n { color: var(--text-muted); font-size: 12px; }
+    .rp-row .rp-prompt { font-family: var(--font-pixel); font-size: 10px; letter-spacing: 1px; color: var(--text-muted); }
+    .rp-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .rp-cell .rp-w { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rp-cell .rp-c { color: var(--text-muted); font-size: 11px; flex: none; }
+    .rp-mine { font-weight: 700; }
+    .rp-boom { color: var(--danger); font-weight: 700; }
+    .rp-star { color: var(--gold-1); flex: none; }
+    .rp-x { text-align: right; color: var(--text-muted); }
+    @media (max-width: 560px) { .rp-row { grid-template-columns: 18px 36px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 34px; gap: 5px; font-size: 12px; } }
+    #b98-save-img { margin-left: 0; }
+    #b98-dare { max-width: 520px; margin: 0 auto 18px; text-align: center; }
+    #b98-dare select { max-width: 100%; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px; font: inherit; }
+    #b98-dare .b98-row { display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+    #b98-dare input[readonly] { width: 260px; max-width: 100%; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px; font: inherit; }
+    .b98-note { color: var(--text-muted); font-size: 13px; margin-top: 6px; }
+    .b98-page { position: fixed; inset: 0; z-index: 900; background: var(--bg); color: var(--text); overflow-y: auto; padding: 28px 16px 40px; text-align: center; }
+    .b98-page h2 { margin: 0 0 6px; }
+    .b98-page .b98-sub { color: var(--text-muted); font-size: 14px; margin-bottom: 18px; }
+    .dare-prompt { font-family: var(--font-pixel); font-size: 28px; letter-spacing: 3px; margin: 10px 0 14px; }
+    .dare-len { display: flex; gap: 4px; justify-content: center; margin: 0 0 8px; flex-wrap: wrap; }
+    .dare-len span { width: 14px; height: 14px; border-radius: 2px; }
+    .dare-fuse { height: 6px; max-width: 360px; margin: 14px auto; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+    .dare-fuse > span { display: block; height: 100%; background: var(--primary); width: 100%; }
+    .dare-input { width: 280px; max-width: 90%; font: inherit; font-size: 18px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); text-transform: uppercase; }
+    .dare-msg { min-height: 20px; color: var(--text-muted); font-size: 13px; margin-top: 8px; }
+    .dare-vs { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin: 18px 0; }
+    .dare-card { min-width: 180px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+    .dare-card .dc-who { color: var(--text-muted); font-size: 12px; margin-bottom: 6px; }
+    .dare-card .dc-word { font-weight: 700; font-size: 18px; letter-spacing: 0.5px; margin-bottom: 6px; word-break: break-all; }
+    .dare-card .dc-pts { color: var(--text-muted); font-size: 13px; margin-top: 6px; }
+    .b98-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+    .b98-actions .btn-primary { width: auto; margin: 0; padding: 9px 22px; font-size: 0.95rem; display: inline-block; }
+    .wm-wrap { position: relative; display: inline-block; max-width: 100%; }
+    .wm-canvas { image-rendering: pixelated; display: block; max-width: 100%; height: auto; background: var(--bg); border: 1px solid var(--border); touch-action: manipulation; }
+    .wm-tip { position: fixed; pointer-events: none; z-index: 950; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; display: none; }
+    .b98-slip { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
+    .b98-slip .bs-word { font-weight: 700; letter-spacing: 1px; }
+    .b98-slip .bs-meta { color: var(--text-muted); font-size: 12px; margin-top: 4px; }
+    .b98-maplink { margin-top: 12px; background: none; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+    .b98-maplink:hover { background: var(--surface-2); }
   </style>
 <script data-goatcounter="https://bombparty.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </head>
@@ -8093,6 +8139,7 @@
           vaultRow('Top 10% daily finishes', empty ? '-' : (cur.top10Dailies || 0).toLocaleString()),
         ];
         left.appendChild(vaultSection('Curiosities', curRows));
+        if (BP.b98Vault) BP.b98Vault(left, isPublic); // batch 98: burnt slip + word map link (behind their switches)
 
         body.appendChild(left);
         body.appendChild(buildRail(ov));
@@ -9023,6 +9070,11 @@
     // Auto-join a room when the page is opened directly at /<CODE>.
     (function routeOnLoad() {
       if (window.location.pathname === '/daily') { enterDaily(); return; }
+      // Batch 98: dare links and the word map open once the whole script has run.
+      if (/^\/dare\/[A-Za-z0-9_-]{8}$/.test(window.location.pathname) || window.location.pathname === '/wordmap') {
+        setTimeout(() => { if (BP.b98Route) BP.b98Route(); }, 0);
+        return;
+      }
       const code = codeFromPath();
       // Batch 85: an address that is no page of ours lands on the home screen with a notice.
       if (!code) {
@@ -10944,6 +10996,7 @@
       dailyCopyBtn._shareText = state.shareText || '';
       fetchDailyLeaderboard(state);
       fetchDailyInsights(state); // batch 60
+      if (BP.b98DailyResults) BP.b98DailyResults(state); // batch 98: red pen + day card (each behind its switch)
       if (state.completed && !fromCache) {
         Sound.winner();
         Particles.confettiRain(true);
@@ -14830,6 +14883,7 @@
       if (!statsEndData) { dismissStatsToLobby(); return; }
       winnerScreen.style.display = 'none';
       buildStatsScreen(statsEndData);
+      if (BP.b98Stats) BP.b98Stats(); // batch 98: dare notes (behind its switch)
       statsScreen.style.display = 'block';
     }
 
@@ -15208,6 +15262,458 @@
           clearScorch(); unmarkRows(); showLine(0);
         }
       });
+    })();
+
+    // ── Batch 98: Daily review and sharing ──────────────────────────────────
+    // Red Pen Answer Key and Screenshot Day Card on the Daily results, Dare
+    // Notes after a room game and on /dare/<id>, the Half Burnt Slip card and a
+    // word map link on your own Vault, and the /wordmap page. Each part shows
+    // only when its preview switch is on for this player.
+    (() => {
+      const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+      const up = (w) => String(w || '').toUpperCase();
+      const tierCls = (t) => 'tier-' + String(t || 'COMMON').toLowerCase();
+      const TIER_NAME = { COMMON: 'Common', UNCOMMON: 'Uncommon', RARE: 'Rare', EPIC: 'Epic', LEGENDARY: 'Legendary' };
+      const dot = (t) => make('span', 'drd-dot ' + tierCls(t));
+      const cssVar = (n, fb) => { const v = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return v || fb; };
+      const TIER_VAR = { COMMON: ['--text-muted', '#9aa0ab'], UNCOMMON: ['--success', '#8ac926'], RARE: ['--blue', '#46b8ff'], EPIC: ['--purple', '#a874ff'], LEGENDARY: ['--gold-1', '#ffd23f'] };
+      const tierColor = (t) => { const v = TIER_VAR[t] || TIER_VAR.COMMON; return cssVar(v[0], v[1]); };
+      async function features() {
+        try { const r = await fetch('/features', { credentials: 'same-origin' }); const v = r.ok ? await r.json() : null; if (v && v.features) BP.setFeatures(v.features); } catch (e) {}
+      }
+
+      // ── Red Pen Answer Key ──
+      let redpen = document.getElementById('b98-redpen');
+      if (!redpen) {
+        redpen = make('section'); redpen.id = 'b98-redpen'; redpen.hidden = true;
+        dailyRoundsWrap.insertAdjacentElement('afterend', redpen);
+      }
+      let redpenSeq = 0;
+      async function fetchRedPen(state) {
+        const seq = ++redpenSeq;
+        redpen.hidden = true; redpen.textContent = '';
+        if (!BP.feature('red_pen') || !state || !state.finished) return;
+        const id = state.sessionId || dailySessionId || '';
+        if (!id) return;
+        try {
+          const r = await fetch('/daily/redpen?id=' + encodeURIComponent(id) + '&dev=' + encodeURIComponent(deviceId()));
+          if (!r.ok) return;
+          const data = await r.json();
+          if (seq !== redpenSeq || !data || !Array.isArray(data.rows) || !data.rows.length) return;
+          if (state.date && data.date && data.date !== state.date) return;
+          renderRedPen(data.rows);
+        } catch (e) { /* the results screen stands without it */ }
+      }
+      function wordCell(w, extraCls) {
+        const c = make('span', 'rp-cell' + (extraCls ? ' ' + extraCls : ''));
+        if (!w) { c.appendChild(make('span', 'rp-c', '-')); return c; }
+        c.append(dot(w.tier), make('span', 'rp-w', up(w.word)));
+        return c;
+      }
+      function renderRedPen(rows) {
+        redpen.textContent = '';
+        redpen.appendChild(make('h3', 'stats-subtitle', 'Answer key'));
+        redpen.appendChild(make('p', 'dins-sub', 'Every prompt you reached. A star marks your word when it was the rarest played on that prompt today.'));
+        const head = make('div', 'rp-row rp-head');
+        head.append(make('span', '', '#'), make('span', '', 'Prompt'), make('span', '', 'You'), make('span', '', 'Most played'), make('span', '', 'Rarest'), make('span', 'rp-x', 'Blew up'));
+        redpen.appendChild(head);
+        for (const r of rows) {
+          const row = make('div', 'rp-row');
+          let mine;
+          if (r.mine) {
+            mine = wordCell(r.mine, 'rp-mine');
+            if (r.star) { const st = make('span', 'rp-star', '\u2605'); st.title = 'Rarest word played on this prompt today'; mine.appendChild(st); }
+          } else {
+            mine = make('span', 'rp-cell rp-boom', r.exploded ? 'exploded' : '-');
+          }
+          const common = wordCell(r.common);
+          if (r.common) common.appendChild(make('span', 'rp-c', String(r.common.count)));
+          row.append(make('span', 'rp-n', String(r.i + 1)), make('span', 'rp-prompt', up(r.prompt)), mine, common, wordCell(r.rarest), make('span', 'rp-x', String(r.explodedHere || 0)));
+          redpen.appendChild(row);
+        }
+        redpen.hidden = false;
+      }
+
+      // ── Screenshot Day Card ──
+      // 30 squares: tier of your word, X where the bomb went off, blank past that.
+      const SQ = { COMMON: '\u26AA', UNCOMMON: '\uD83D\uDFE2', RARE: '\uD83D\uDD35', EPIC: '\uD83D\uDFE3', LEGENDARY: '\u2B50' };
+      const SQ_BOOM = '\u274C', SQ_NONE = '\u2B1B';
+      function dayCells(state) {
+        const total = state.total || 30, tiles = state.tiles || [];
+        const cells = [];
+        for (let i = 0; i < total; i++) {
+          if (i < tiles.length) cells.push(tiles[i] || 'COMMON');
+          else if (i === tiles.length && !state.completed) cells.push('BOOM');
+          else cells.push(null);
+        }
+        return cells;
+      }
+      function dayCardText(state, old) {
+        const lines = String(old || '').split('\n');
+        const title = lines[0] || 'Daily';
+        const addr = lines[lines.length - 1] || (location.host + '/daily');
+        const cells = dayCells(state).map(c => c === 'BOOM' ? SQ_BOOM : c ? (SQ[c] || SQ.COMMON) : SQ_NONE);
+        const rows = [];
+        for (let i = 0; i < cells.length; i += 10) rows.push(cells.slice(i, i + 10).join(''));
+        return [title, state.date ? prettyDate(state.date) : '', ...rows, addr].filter(Boolean).join('\n');
+      }
+      function dayCardImage(state, title) {
+        const cells = dayCells(state);
+        const S = 44, G = 8, P = 36, cols = 10, nrows = Math.ceil(cells.length / cols);
+        const W = P * 2 + cols * S + (cols - 1) * G, H = 150 + nrows * S + (nrows - 1) * G + 70;
+        const c = document.createElement('canvas');
+        const k = 2; c.width = W * k; c.height = H * k;
+        const g = c.getContext('2d'); g.scale(k, k);
+        const font = getComputedStyle(document.body).fontFamily || 'sans-serif';
+        g.fillStyle = cssVar('--bg', '#17191d'); g.fillRect(0, 0, W, H);
+        g.fillStyle = cssVar('--text', '#e9eaee'); g.textBaseline = 'top';
+        g.font = '700 24px ' + font; g.fillText(String(title || 'Daily').replace(/\s+\d+\s*pts$/, ''), P, P);
+        g.fillStyle = cssVar('--text-muted', '#9aa0ab'); g.font = '16px ' + font;
+        g.fillText(state.date ? prettyDate(state.date) : '', P, P + 34);
+        g.fillStyle = cssVar('--primary', '#ff9f1c'); g.font = '700 22px ' + font;
+        g.fillText(state.score + ' pts', P, P + 62);
+        const top = 150;
+        const empty = cssVar('--surface-2', '#202228'), muted = cssVar('--text-muted', '#9aa0ab'), boom = cssVar('--danger', '#ff4757');
+        cells.forEach((t, i) => {
+          const x = P + (i % cols) * (S + G), y = top + Math.floor(i / cols) * (S + G);
+          g.globalAlpha = 1;
+          if (t === 'BOOM') {
+            g.fillStyle = '#000'; g.fillRect(x, y, S, S);
+            g.strokeStyle = boom; g.lineWidth = 4; g.beginPath();
+            g.moveTo(x + 12, y + 12); g.lineTo(x + S - 12, y + S - 12); g.moveTo(x + S - 12, y + 12); g.lineTo(x + 12, y + S - 12); g.stroke();
+          } else if (t) {
+            if (t === 'COMMON') { g.fillStyle = empty; g.fillRect(x, y, S, S); g.globalAlpha = 0.6; }
+            g.fillStyle = tierColor(t); g.fillRect(x, y, S, S);
+          } else {
+            g.strokeStyle = muted; g.globalAlpha = 0.35; g.lineWidth = 2; g.strokeRect(x + 1, y + 1, S - 2, S - 2);
+          }
+        });
+        g.globalAlpha = 1;
+        g.fillStyle = muted; g.font = '15px ' + font;
+        g.fillText(location.host + '/daily', P, top + nrows * S + (nrows - 1) * G + 26);
+        return c;
+      }
+      let saveBtn = null;
+      function applyDayCard(state) {
+        if (saveBtn) { saveBtn.remove(); saveBtn = null; }
+        if (!BP.feature('day_card') || !state || !state.finished) return;
+        const old = state.shareText || dailyCopyBtn._shareText || '';
+        dailyCopyBtn._shareText = dayCardText(state, old);
+        saveBtn = make('button', 'btn-ghost', 'Save image'); saveBtn.id = 'b98-save-img'; saveBtn.type = 'button';
+        saveBtn.addEventListener('click', () => {
+          const canvas = dayCardImage(state, (old.split('\n')[0]) || 'Daily');
+          canvas.toBlob((blob) => {
+            if (!blob) return;
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'daily-' + (state.date || 'today') + '.png';
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+          }, 'image/png');
+        });
+        dailyCopyBtn.insertAdjacentElement('afterend', saveBtn);
+      }
+      let lastDailyState = null;
+      BP.b98DailyResults = (state) => { lastDailyState = state; applyDayCard(state); fetchRedPen(state); };
+      // The switches can arrive after a cached results screen was drawn.
+      window.addEventListener('bp:features', () => {
+        if (lastDailyState && dailyResults.style.display === 'block') { applyDayCard(lastDailyState); fetchRedPen(lastDailyState); }
+      });
+
+      // ── Dare Notes: the offer on the results screen ──
+      let dareOffer = null;
+      socket.on('dare_offer', (o) => { if (o && o.token && Array.isArray(o.words)) dareOffer = o; });
+      socket.on('game_start', () => { dareOffer = null; });
+      async function copyText(text) {
+        try { await navigator.clipboard.writeText(text); return true; } catch (e) {
+          const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (_) {} ta.remove(); return true;
+        }
+      }
+      BP.b98Stats = () => {
+        const old = document.getElementById('b98-dare'); if (old) old.remove();
+        if (!BP.feature('dare_notes') || !dareOffer || !dareOffer.words.length) return;
+        const o = dareOffer;
+        const box = make('div'); box.id = 'b98-dare';
+        box.appendChild(make('h3', 'po-label', 'Dare someone'));
+        box.appendChild(make('div', 'b98-note', 'Pick one of your words. Anyone with the link gets one try at that prompt on the same fuse.'));
+        const row = make('div', 'b98-row');
+        const sel = document.createElement('select');
+        o.words.forEach(w => { const op = document.createElement('option'); op.value = String(w.i); op.textContent = up(w.prompt) + ': ' + up(w.word) + ' (' + (TIER_NAME[w.tier] || w.tier) + ')'; sel.appendChild(op); });
+        const go = make('button', 'btn-ghost', 'Make dare link'); go.type = 'button';
+        row.append(sel, go);
+        box.appendChild(row);
+        const out = make('div', 'b98-row'); box.appendChild(out);
+        const msg = make('div', 'b98-note', ''); box.appendChild(msg);
+        go.addEventListener('click', async () => {
+          go.disabled = true; msg.textContent = '';
+          try {
+            const r = await fetch('/dare/create', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ token: o.token, i: Number(sel.value) }) });
+            const d = await r.json().catch(() => null);
+            if (!r.ok || !d || !d.id) {
+              msg.textContent = d && d.error === 'rate' ? 'Too many dares for now. Try again later.' : d && d.error === 'expired' ? 'This game is too old for a dare.' : 'Could not make the link.';
+              go.disabled = false; return;
+            }
+            const url = location.origin + '/dare/' + d.id;
+            out.textContent = '';
+            const inp = document.createElement('input'); inp.readOnly = true; inp.value = url;
+            const cp = make('button', 'btn-ghost', 'Copy'); cp.type = 'button';
+            cp.addEventListener('click', async () => { await copyText(url); cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500); });
+            out.append(inp, cp);
+            sel.disabled = true;
+            msg.textContent = 'One dare per game.';
+          } catch (e) { msg.textContent = 'Could not make the link.'; go.disabled = false; }
+        });
+        const actions = document.getElementById('stats-actions');
+        if (actions) actions.insertAdjacentElement('beforebegin', box); else statsScreen.appendChild(box);
+      };
+
+      // ── Pages: /dare/<id> and /wordmap, as a layer over the app ──
+      let page = null;
+      function closePage(toHome) {
+        if (page) { if (page._stop) page._stop(); page.remove(); page = null; }
+        if (toHome && location.pathname !== '/') history.pushState({}, '', '/');
+      }
+      function openPage() {
+        closePage(false);
+        page = make('div', 'b98-page');
+        document.body.appendChild(page);
+        return page;
+      }
+      window.addEventListener('popstate', () => {
+        if (!page) return;
+        const p = location.pathname;
+        if (!/^\/dare\//.test(p) && p !== '/wordmap') closePage(false);
+      });
+      function notFound() {
+        history.replaceState({}, '', '/');
+        if (typeof noticeAfterSplash === 'function') noticeAfterSplash('Page not found.', 6000);
+      }
+      BP.b98Route = async () => {
+        await features();
+        const p = location.pathname;
+        const dm = p.match(/^\/dare\/([A-Za-z0-9_-]{8})$/);
+        if (dm && BP.feature('dare_notes')) return openDare(dm[1]);
+        if (p === '/wordmap' && BP.feature('word_map')) return openWordMap();
+        notFound();
+      };
+
+      // ── Dare page ──
+      async function dareCall(id, path, body) {
+        const r = await fetch('/dare/' + encodeURIComponent(id) + path, body
+          ? { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(body) }
+          : { credentials: 'same-origin' });
+        const d = await r.json().catch(() => null);
+        return { ok: r.ok, status: r.status, d };
+      }
+      async function openDare(id) {
+        const pg = openPage();
+        pg.appendChild(make('div', 'b98-sub', 'Loading...'));
+        let res;
+        try { res = await dareCall(id, '/info?dev=' + encodeURIComponent(deviceId() || '')); } catch (e) { res = { ok: false }; }
+        if (page !== pg) return;
+        if (!res.ok || !res.d) { closePage(false); notFound(); return; }
+        renderDare(pg, id, res.d);
+      }
+      function dareHeader(pg, d) {
+        pg.textContent = '';
+        pg.appendChild(make('h2', 'daily-title', 'A dare from ' + (d.by || 'Player')));
+        pg.appendChild(make('div', 'b98-sub', 'One attempt per device. ' + (d.fuseMs / 1000).toFixed(1) + ' second fuse.'));
+        pg.appendChild(make('div', 'dare-prompt', up(d.prompt)));
+        const len = make('div', 'dare-len');
+        for (let i = 0; i < d.length; i++) { const s = make('span'); s.style.background = tierColor(d.tier); len.appendChild(s); }
+        pg.appendChild(len);
+        pg.appendChild(make('div', 'b98-sub', 'Their word: ' + d.length + ' letters, ' + (TIER_NAME[d.tier] || d.tier) + '.'));
+      }
+      function renderDare(pg, id, d) {
+        dareHeader(pg, d);
+        if (d.state === 'done') return renderDareDone(pg, d);
+        if (d.state === 'live') return renderDareLive(pg, id, d, d.remainingMs);
+        const actions = make('div', 'b98-actions');
+        const start = make('button', 'btn-primary', 'Start'); start.type = 'button';
+        const home = make('button', 'btn-ghost', 'Home'); home.type = 'button';
+        home.addEventListener('click', () => closePage(true));
+        actions.append(start, home);
+        pg.appendChild(actions);
+        start.addEventListener('click', async () => {
+          start.disabled = true;
+          let r;
+          try { r = await dareCall(id, '/start', { dev: deviceId() }); } catch (e) { r = { ok: false }; }
+          if (page !== pg) return;
+          if (!r.ok || !r.d) { start.disabled = false; pg.appendChild(make('div', 'dare-msg', r.status === 429 ? 'Too many tries from here. Wait a minute.' : 'Could not start. Try again.')); return; }
+          renderDare(pg, id, r.d);
+        });
+      }
+      function renderDareLive(pg, id, d, remainingMs) {
+        const fuse = make('div', 'dare-fuse'); const fill = make('span'); fuse.appendChild(fill); pg.appendChild(fuse);
+        const input = document.createElement('input'); input.className = 'dare-input'; input.autocomplete = 'off'; input.spellcheck = false; input.maxLength = 45;
+        pg.appendChild(input);
+        const msg = make('div', 'dare-msg', ''); pg.appendChild(msg);
+        const ends = performance.now() + Math.max(0, remainingMs);
+        let raf = 0, done = false, busy = false;
+        const finish = (out) => { if (done) return; done = true; cancelAnimationFrame(raf); if (page === pg) { dareHeader(pg, d); renderDareDone(pg, out); } };
+        const tick = () => {
+          const left = ends - performance.now();
+          fill.style.width = Math.max(0, Math.min(100, (left / d.fuseMs) * 100)) + '%';
+          if (left <= 0) { send(null, true); return; }
+          raf = requestAnimationFrame(tick);
+        };
+        async function send(word, timeout) {
+          if (done || busy) return;
+          busy = true;
+          let r;
+          try { r = await dareCall(id, '/answer', timeout ? { dev: deviceId(), timeout: true } : { dev: deviceId(), word }); } catch (e) { r = { ok: false }; }
+          busy = false;
+          if (done || page !== pg) return;
+          if (r.ok && r.d && r.d.state === 'done') { finish({ ...d, ...r.d }); return; }
+          if (r.ok && r.d && r.d.valid === false) { msg.textContent = String(r.d.reason || 'Not accepted.'); input.select(); return; }
+          if (timeout) setTimeout(() => send(null, true), 800); // the bomb went off; keep asking until the server agrees
+          else msg.textContent = 'Connection problem. Keep typing.';
+        }
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const w = input.value.trim(); if (w) send(w, false); } });
+        pg._stop = () => { done = true; cancelAnimationFrame(raf); };
+        input.focus();
+        tick();
+      }
+      function dareCard(who, w, exploded) {
+        const c = make('div', 'dare-card');
+        c.appendChild(make('div', 'dc-who', who));
+        if (exploded) { c.appendChild(make('div', 'dc-word rp-boom', 'Exploded')); c.appendChild(make('div', 'dc-pts', '0 pts')); return c; }
+        c.appendChild(make('div', 'dc-word', up(w.word)));
+        c.appendChild(makeTierBadge(w.tier));
+        c.appendChild(make('div', 'dc-pts', (w.points || 0) + ' pts'));
+        return c;
+      }
+      function renderDareDone(pg, d) {
+        const vs = make('div', 'dare-vs');
+        vs.append(dareCard(d.by || 'Player', d.dare, false), dareCard('You', d.you, !!(d.you && d.you.exploded)));
+        pg.appendChild(vs);
+        const actions = make('div', 'b98-actions');
+        const room = make('button', 'btn-primary', 'Start a room'); room.type = 'button';
+        const home = make('button', 'btn-ghost', 'Home'); home.type = 'button';
+        room.addEventListener('click', () => { closePage(true); if (typeof createBtn !== 'undefined' && createBtn) createBtn.click(); });
+        home.addEventListener('click', () => closePage(true));
+        actions.append(room, home);
+        pg.appendChild(actions);
+      }
+
+      // ── The Map Of Everything Said ──
+      let wordList = null, wordListVersion = -1;
+      async function loadWords(version) {
+        if (wordList && wordListVersion === version) return wordList;
+        const r = await fetch('/wordmap/words', { credentials: 'same-origin' });
+        if (!r.ok) throw new Error('words');
+        const text = await r.text();
+        const nl = text.indexOf('\n');
+        wordListVersion = Number(text.slice(1, nl));
+        wordList = text.slice(nl + 1).split('\n');
+        return wordList;
+      }
+      async function openWordMap() {
+        const pg = openPage();
+        pg.appendChild(make('h2', 'daily-title', 'Every word played'));
+        const line = make('div', 'b98-sub', 'Loading...'); pg.appendChild(line);
+        const wrap = make('div', 'wm-wrap'); pg.appendChild(wrap);
+        const actions = make('div', 'b98-actions');
+        const back = make('button', 'btn-ghost', 'Back'); back.type = 'button';
+        back.addEventListener('click', () => { if (history.length > 1) history.back(); else closePage(true); });
+        actions.appendChild(back); pg.appendChild(actions);
+        const tip = make('div', 'wm-tip'); document.body.appendChild(tip);
+        pg._stop = () => tip.remove();
+        let buf;
+        try { const r = await fetch('/wordmap/bits', { credentials: 'same-origin' }); if (!r.ok) throw new Error('bits'); buf = new Uint8Array(await r.arrayBuffer()); }
+        catch (e) { line.textContent = 'The map could not load.'; return; }
+        if (page !== pg) return;
+        const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        if (String.fromCharCode(buf[0], buf[1], buf[2], buf[3]) !== 'BPM1') { line.textContent = 'The map could not load.'; return; }
+        const total = dv.getUint32(4, true), lit = dv.getUint32(8, true), version = dv.getUint32(12, true), complete = buf[16] === 1;
+        const bitsAt = 17, tiersAt = bitsAt + ((total + 7) >> 3);
+        line.textContent = lit.toLocaleString() + ' of ' + total.toLocaleString() + ' words have been played' + (complete ? '.' : ' (still counting).');
+        const W = Math.ceil(Math.sqrt(total * 1.6)), H = Math.ceil(total / W);
+        const canvas = document.createElement('canvas'); canvas.className = 'wm-canvas'; canvas.width = W; canvas.height = H;
+        canvas.style.width = Math.min(W * 2, window.innerWidth - 40) + 'px';
+        wrap.appendChild(canvas);
+        const g = canvas.getContext('2d');
+        const img = g.createImageData(W, H);
+        const rgb = (css) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = css; c.fillRect(0, 0, 1, 1); return c.getImageData(0, 0, 1, 1).data; };
+        const pal = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'].map(t => rgb(tierColor(t)));
+        // Unlit pixels: the theme's background nudged a little toward its muted text, so every theme reads.
+        const bgc = rgb(cssVar('--bg', '#17191d')), mut = rgb(cssVar('--text-muted', '#9aa0ab'));
+        const dark = [0, 1, 2].map(j => Math.round(bgc[j] * 0.86 + mut[j] * 0.14));
+        const tierAt = new Uint8Array(total); // 0 = dark, 1..5 = tier + 1
+        let k = 0;
+        for (let i = 0; i < total; i++) {
+          const o = i * 4;
+          img.data[o + 3] = 255;
+          if (buf[bitsAt + (i >> 3)] & (1 << (i & 7))) {
+            const b = buf[tiersAt + (k >> 1)];
+            const t = Math.min(4, (k & 1) ? (b >> 4) : (b & 15));
+            k++;
+            tierAt[i] = t + 1;
+            img.data[o] = pal[t][0]; img.data[o + 1] = pal[t][1]; img.data[o + 2] = pal[t][2];
+          } else { img.data[o] = dark[0]; img.data[o + 1] = dark[1]; img.data[o + 2] = dark[2]; }
+        }
+        g.putImageData(img, 0, 0);
+        // Hover: the word comes from the ordered list (loaded lazily on first
+        // hover), the count from one small lookup, cached here.
+        const counts = new Map();
+        let hoverSeq = 0, timer = 0;
+        let hideTimer = 0;
+        canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { tip.style.display = 'none'; clearTimeout(timer); } });
+        // Mouse: hover. Touch and pen: a tap shows the word for a few seconds.
+        const show = (e) => {
+          clearTimeout(hideTimer);
+          if (e.pointerType && e.pointerType !== 'mouse') hideTimer = setTimeout(() => { tip.style.display = 'none'; }, 3000);
+          const rc = canvas.getBoundingClientRect();
+          const x = Math.floor((e.clientX - rc.left) / rc.width * W), y = Math.floor((e.clientY - rc.top) / rc.height * H);
+          const i = y * W + x;
+          tip.style.left = Math.max(4, Math.min(e.clientX + 14, window.innerWidth - 220)) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+          if (x < 0 || y < 0 || x >= W || i >= total || !tierAt[i]) { tip.style.display = 'none'; return; }
+          const seq = ++hoverSeq;
+          clearTimeout(timer);
+          timer = setTimeout(async () => {
+            try {
+              const list = await loadWords(version);
+              if (seq !== hoverSeq || wordListVersion !== version) return;
+              const word = list[i];
+              tip.textContent = up(word);
+              tip.style.display = 'block';
+              let c = counts.get(i);
+              if (!c) {
+                const r = await fetch('/wordmap/word?i=' + i, { credentials: 'same-origin' });
+                c = r.ok ? await r.json() : null;
+                if (c && c.word === word) counts.set(i, c);
+              }
+              if (seq !== hoverSeq || !c || c.word !== word) return;
+              tip.textContent = up(word) + ' \u00B7 played ' + c.count.toLocaleString() + (c.count === 1 ? ' time' : ' times') + (c.first ? ' \u00B7 first by ' + c.first : '');
+            } catch (err) { /* hover is a bonus */ }
+          }, 90);
+        };
+        canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(e); });
+        canvas.addEventListener('pointerdown', show);
+      }
+
+      // ── Vault: the burnt slip and the map link (own Vault only) ──
+      BP.b98Vault = (left, isPublic) => {
+        if (isPublic) return;
+        if (BP.feature('word_map')) {
+          const b = make('button', 'b98-maplink', 'Map of everything said'); b.type = 'button';
+          b.addEventListener('click', () => { history.pushState({}, '', '/wordmap'); openWordMap(); });
+          left.appendChild(b);
+        }
+        if (BP.feature('burnt_slip')) {
+          const holder = make('div'); left.appendChild(holder);
+          fetch('/me/burnt-slip', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).then(d => {
+            if (!d || !d.slip || !d.slip.text || !holder.isConnected) return;
+            const card = make('div', 'b98-slip');
+            card.append(document.createTextNode('Last unfinished word: '), make('span', 'bs-word', up(d.slip.text)));
+            const when = d.slip.at ? new Date(d.slip.at) : null;
+            const meta = (d.slip.prompt ? 'Prompt ' + up(d.slip.prompt) : '') + (when && !isNaN(when) ? (d.slip.prompt ? ' \u00B7 ' : '') + when.toLocaleDateString() : '');
+            if (meta) card.appendChild(make('div', 'bs-meta', meta));
+            holder.appendChild(card);
+          }).catch(() => {});
+        }
+      };
     })();
 
     // ════════ Batch 99: small game-feel touches ════════

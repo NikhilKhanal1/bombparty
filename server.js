@@ -181,7 +181,7 @@ const storedRarity = (w) => (STORED_TIER_RANK[w.tier] || 0) + baseRarityScore(w.
 // Batch 57: words removed from the dictionary (data/removals.txt) stop validating,
 // but past plays still sit in word_events. Every read route that shows words from
 // history is scrubbed here, at the boundary, so no single query can forget it.
-const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard', '/daily/insights'];
+const SCRUBBED_PREFIXES = ['/career', '/me', '/landing/pulse', '/daily/run', '/daily/leaderboard', '/daily/insights', '/daily/redpen', '/dare']; // batch 98: red pen, dares
 app.use((req, res, next) => {
   const lp = req.path.toLowerCase(); // Express routes ignore case, so this must too
   if (req.method !== 'GET' || !SCRUBBED_PREFIXES.some(p => lp === p || lp.startsWith(p + '/'))) return next();
@@ -335,6 +335,7 @@ function ensureDaily() {
   const info = utcDateInfo();
   if (!dailyCache || dailyCache.int !== info.int) {
     if (dailyCache) secrets.dailyRollover(dailySessions, dailyCache.int, DAILY_TIMER_MS + DAILY_GRACE_MS); // batch 92: runs in progress at midnight
+    if (dailyCache) wordMap.dailyRollover(); // batch 98: yesterday's Daily words may light the word map now
     dailyCache = { int: info.int, iso: info.iso, prompts: generateDailyPrompts(info.int) };
     dailySessions.clear();
     dailyByIdentity.clear();
@@ -711,6 +712,9 @@ function insightsAddRun(cache, daily, run) {
     cache.counts[j].set(word, e);
     cache.answered[j] += 1;
   });
+  // Batch 98: a finished run short of all prompts exploded on the next one.
+  const nw = (run.words || []).length;
+  if (cache.exploded && nw < daily.prompts.length) cache.exploded[nw] += 1;
 }
 async function dailyInsightsData(daily) {
   const c = insightsCache;
@@ -719,7 +723,8 @@ async function dailyInsightsData(daily) {
     const p = (async () => {
       const runs = await storage.getDailyBoard(daily.int);
       const fresh = { dateInt: daily.int, at: Date.now(), scores: [],
-        counts: daily.prompts.map(() => new Map()), answered: daily.prompts.map(() => 0), ids: new Set() };
+        counts: daily.prompts.map(() => new Map()), answered: daily.prompts.map(() => 0), ids: new Set(),
+        exploded: daily.prompts.map(() => 0) }; // batch 98: runs that ended on each prompt
       for (const run of runs) insightsAddRun(fresh, daily, run);
       // Runs that finished while this rebuild was reading must not drop out.
       const prev = insightsCache;
@@ -1745,6 +1750,13 @@ const FEATURE_DEFS = [
   { name: 'duel_rating', label: 'Duel rating and leaderboard', note: 'A visible rating for 1v1 duels, with a leaderboard.' },
   { name: 'the_well', label: 'The Well (held prompt)', note: 'A room setting: the prompt stays until someone fails it.' },
   { name: 'right_there', label: 'It Was Right There', note: 'After you explode, the game shows one word that would have worked.' },
+  // Batch 98: Daily review and sharing.
+  { name: 'red_pen', label: 'Red Pen Answer Key', note: 'After the Daily: every prompt you reached with your word, the most common and rarest word played on it, and how many exploded there.' },
+  { name: 'day_card', label: 'Screenshot Day Card', note: 'The Daily share text becomes a 30-square grid (tier colors, X where you exploded), plus a downloadable image.' },
+  { name: 'dare_notes', label: 'Dare Notes', note: 'After a room game, turn one of your words into a dare link: one attempt per device at the same prompt and fuse.' },
+  { name: 'link_facts', label: 'Link previews with facts', note: 'Room link previews show seats taken and, in public rooms, a win streak line. Crawlers only see this when the switch is on.' },
+  { name: 'burnt_slip', label: 'Half Burnt Slip', note: 'Your Vault shows the last word you were typing when your fuse ran out. Only you see it.' },
+  { name: 'word_map', label: 'Map Of Everything Said', note: 'A page with every dictionary word as one pixel, lit once anyone has played it. Linked from the Vault.' },
   // Batch 96: scoring rules that must be the same for everyone. Off or On only,
   // and a change applies from the next UTC midnight (day-switch.js).
   { name: 'family_tiers', day: true, label: 'Family tiers', note: 'A plural or tense of a word takes the tier of its base word (etaerios grades like etaerio). Changes points for everyone. Stored points and trophies stay as earned.' },
@@ -1836,6 +1848,260 @@ app.post('/admin/api/feature', async (req, res) => {
     pushFeatures();
     res.json({ ok: true, name, state });
   } catch (err) { console.error('feature set failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+// ── Batch 98: Daily review and sharing ───────────────────────────────────────
+// Red Pen Answer Key, Screenshot Day Card (client only), Dare Notes, link
+// preview facts, Half Burnt Slip and The Map Of Everything Said. Each visible
+// part is behind its own preview switch (see FEATURE_DEFS). Tracking (burnt
+// slips, the played-word map) runs for everyone; only showing it is gated.
+const reqUid = (req) => { const s = authEnabled() ? readSession(req) : null; return s ? s.uid : null; };
+const reqIp = (req) => String(req.ip || (req.socket && req.socket.remoteAddress) || '');
+
+// Red Pen: the 30-prompt answer key for a finished run of today's, built from
+// the insights cache (batch 60). Same access rules as /daily/insights: the run
+// must be finished, of today, and asked for by the device that played it. Only
+// the rounds that run reached are ever answered.
+function redPenRound(cache, i) {
+  const memo = cache.redpen || (cache.redpen = []);
+  const m = memo[i];
+  const x = cache.exploded ? cache.exploded[i] : 0;
+  if (m && m.n === cache.answered[i] && m.x === x) return m.v;
+  let common = null, rarest = null, rs = -1;
+  for (const [word, e] of cache.counts[i]) {
+    if (!common || e.count > common.count || (e.count === common.count && word < common.word)) common = { word, tier: e.tier, count: e.count };
+    const r = storedRarity({ word, tier: e.tier });
+    if (!rarest || r > rs || (r === rs && word < rarest.word)) { rs = r; rarest = { word, tier: e.tier, count: e.count }; }
+  }
+  const v = { common, rarest, answered: cache.answered[i], explodedHere: x };
+  memo[i] = { n: cache.answered[i], x, v };
+  return v;
+}
+app.get('/daily/redpen', async (req, res, next) => {
+  if (!featureOn('red_pen', reqUid(req))) return next();
+  const daily = ensureDaily();
+  try {
+    const id = String(req.query.id || '');
+    const dev = String(req.query.dev || '').slice(0, 64);
+    let run = null;
+    const live = id ? dailySessions.get(id) : null;
+    if (live) {
+      if (live.finished && live.date === daily.int && dev && live.deviceId === dev) {
+        run = { id: live.id, score: live.score, words: live.words,
+          round: live.completed ? DAILY_TOTAL : Math.min(DAILY_TOTAL, live.promptIndex + 1) };
+      }
+    } else if (id) {
+      const stored = await within(storage.getDailyRun(id), DAILY_DB_WAIT_MS);
+      if (stored && stored.dateInt === daily.int && dev && stored.deviceId === dev) run = { id, score: stored.score, words: stored.words || [], round: stored.round };
+    }
+    res.set('Cache-Control', 'no-store');
+    if (!run) return res.json({ date: daily.iso, rows: null });
+    const data = await dailyInsightsData(daily);
+    insightsAddRun(data, daily, run); // no-op if already counted
+    const words = run.words || [];
+    const completed = words.length >= DAILY_TOTAL;
+    const reached = Math.max(0, Math.min(daily.prompts.length, run.round || words.length));
+    const rows = [];
+    for (let i = 0; i < reached; i++) {
+      const r = redPenRound(data, i);
+      const w = words[i];
+      const mine = w && w.word ? { word: String(w.word).toLowerCase(), tier: w.tier || 'COMMON' } : null;
+      rows.push({
+        i, prompt: daily.prompts[i],
+        mine,
+        exploded: !mine && !completed && i === words.length,
+        common: r.common, rarest: r.rarest,
+        answered: r.answered, explodedHere: r.explodedHere,
+        star: !!(mine && r.rarest && r.rarest.word === mine.word),
+      });
+    }
+    res.json({ date: daily.iso, rows });
+  } catch (err) {
+    console.error('daily red pen failed:', err.message);
+    res.status(503).json({ error: 'redpen_unavailable' });
+  }
+});
+
+// Dare Notes (rules in dares.js).
+const dares = require('./dares').createDares({
+  storage, isValidWord, getWordTier, getWordScore, isAllowedIdentityText,
+  // A locked account's dares carry the name 'Player' (a failed lookup does too).
+  nameAllowed: async (uid) => { try { const a = await within(storage.getAccount(uid), 500); return !!(a && !a.locked); } catch { return false; } },
+});
+// After a room game: each player who has the feature gets a private offer of
+// the words they answered. Sent after game over, never during a fuse.
+function dareOffersOnEnd(game) {
+  for (const p of game.players) {
+    const s = io.sockets.sockets.get(p.id);
+    if (!s || !featureOn('dare_notes', s.data.uid)) continue;
+    try { const o = dares.offer(p, s.data.uid ?? null); if (o) s.emit('dare_offer', { gameId: game.gameId, ...o }); }
+    catch (err) { console.error('dare offer failed:', err.message); }
+  }
+}
+const dareGate = (req, res, next) => { if (!featureOn('dare_notes', reqUid(req))) return res.status(404).json({ error: 'not found' }); next(); };
+const dareSend = (res, out) => {
+  res.set('Cache-Control', 'no-store');
+  if (!out) return res.status(404).json({ error: 'not found' });
+  if (out.error === 'rate') return res.status(429).json(out);
+  if (out.error) return res.status(400).json(out);
+  res.json(out);
+};
+const dareFail = (res, err) => { console.error('dare route failed:', err.message); res.status(503).json({ error: 'unavailable' }); };
+app.post('/dare/create', dareGate, async (req, res) => {
+  const b = req.body || {};
+  try { dareSend(res, await dares.create({ token: b.token, index: b.i, uid: reqUid(req), ip: reqIp(req) })); } catch (err) { dareFail(res, err); }
+});
+app.get('/dare/:id/info', dareGate, async (req, res) => {
+  try { dareSend(res, await dares.info(req.params.id, String(req.query.dev || '').slice(0, 64) || null, reqUid(req))); } catch (err) { dareFail(res, err); }
+});
+app.post('/dare/:id/start', dareGate, async (req, res) => {
+  const b = req.body || {};
+  try { dareSend(res, await dares.start(req.params.id, String(b.dev || '').slice(0, 64) || null, reqUid(req), reqIp(req))); } catch (err) { dareFail(res, err); }
+});
+app.post('/dare/:id/answer', dareGate, async (req, res) => {
+  const b = req.body || {};
+  if (b.word != null && (typeof b.word !== 'string' || b.word.length > 64)) return res.status(400).json({ error: 'bad word' });
+  try { dareSend(res, await dares.answer(req.params.id, String(b.dev || '').slice(0, 64) || null, b.word, b.timeout === true, reqUid(req))); } catch (err) { dareFail(res, err); }
+});
+// The page itself. With the feature off for the asker this path is not a page.
+app.get('/dare/:id', async (req, res, next) => {
+  if (!featureOn('dare_notes', reqUid(req)) || !dares.ID_RE.test(req.params.id)) return next();
+  sendPage(req, res, site.dareMeta(req.params.id, await dares.previewFacts(req.params.id)));
+});
+
+// Link previews with facts: who has won the last few games in a row, per room.
+// Counted for every room; shown only in a public room's preview, only for a
+// name the filters allow, and never for a locked or appear-offline account.
+function linkFactsOnEnd(room, game, winner) {
+  if (!game.usedWords || !game.usedWords.size) return; // not a real game
+  if (!winner) { room.b98Run = null; return; }
+  const key = winner.userId != null ? 'u:' + winner.userId : (winner.deviceId ? 'd:' + winner.deviceId : 'n:' + winner.name);
+  if (room.b98Run && room.b98Run.key === key) room.b98Run.count += 1;
+  else room.b98Run = { key, name: winner.name, uid: winner.userId ?? null, count: 1 };
+  room.b98Run.name = winner.name;
+}
+const factAcctCache = new Map(); // uid -> { at, ok }
+// A signed-in viewer never sees the name of someone either side has blocked
+// (crawlers have no viewer). A slow or failed lookup leaves the name out.
+async function factBlocked(a, b) {
+  try { return !!(await within(storage.isBlockedEither(a, b), 250)); } catch { return true; }
+}
+async function factAccountOk(uid) {
+  const hit = factAcctCache.get(uid);
+  if (hit && Date.now() - hit.at < 60000) return hit.ok;
+  let ok = false;
+  try { const a = await within(storage.getAccount(uid), 250); ok = !!(a && !a.locked && !a.appearOffline); } catch { ok = false; }
+  if (factAcctCache.size > 2000) factAcctCache.clear();
+  factAcctCache.set(uid, { at: Date.now(), ok });
+  return ok;
+}
+async function roomFacts(room, viewerUid) {
+  const max = room.quickplay ? QP_MAX_PLAYERS : room.settings.mode === 'sabotage' ? 2 : ROOM_MAX_PLAYERS;
+  const facts = { seats: room.players.length, max, streak: null };
+  const run = room.b98Run;
+  if (run && run.count >= 3 && room.isPublic && !room.hidden && run.name
+      && isAllowedIdentityText(run.name) && !removedWords.has(String(run.name).trim().toLowerCase())
+      && room.players.some(p => (run.uid != null ? p.userId === run.uid : p.name === run.name))
+      && (run.uid == null || await factAccountOk(run.uid))
+      && !(viewerUid != null && run.uid != null && viewerUid !== run.uid && await factBlocked(viewerUid, run.uid))) {
+    facts.streak = { name: run.name, count: run.count };
+  }
+  return facts;
+}
+
+// Half Burnt Slip: what a signed-in player was typing when their fuse ran out
+// (room games), kept only while the switch is on for that player. Only the latest per account is kept. Writes are queued and
+// flushed one at a time off the turn path, latest per account wins.
+const burntPending = new Map(); // uid -> { text, prompt, at }
+let burntFlushing = false;
+function burntSlipNote(player, game) {
+  if (!player || player.userId == null) return;
+  if (!featureOn('burnt_slip', player.userId)) return; // unsent typing is only kept where it can be shown to its owner
+  const t = player.b98Typed;
+  if (!t || t.round !== game.round || t.gameId !== game.gameId) return;
+  const text = String(t.text || '').toLowerCase().replace(/[^a-z]/g, '').slice(0, 30);
+  if (text.length < 2) return;
+  if (burntPending.size >= 5000 && !burntPending.has(player.userId)) return;
+  burntPending.set(Number(player.userId), { text, prompt: String(game.prompt || '').toLowerCase().slice(0, 8), at: Date.now() });
+}
+async function burntFlush() {
+  if (burntFlushing || !burntPending.size) return;
+  burntFlushing = true;
+  try {
+    while (burntPending.size) {
+      const [uid, slip] = burntPending.entries().next().value;
+      burntPending.delete(uid);
+      try { await within(storage.saveBurntSlip(uid, slip), 3000); } catch (err) { console.error('burnt slip save failed:', err.message); }
+    }
+  } finally { burntFlushing = false; }
+}
+{ const t = setInterval(burntFlush, Number(process.env.BP_BURNT_FLUSH_MS) || 3000); if (t.unref) t.unref(); }
+app.get('/me/burnt-slip', async (req, res, next) => {
+  const uid = reqUid(req);
+  if (uid == null || !featureOn('burnt_slip', uid)) return next();
+  res.set('Cache-Control', 'no-store');
+  const pend = burntPending.get(Number(uid));
+  if (pend) return res.json({ slip: { text: pend.text, prompt: pend.prompt, at: new Date(pend.at).toISOString() } });
+  try { res.json({ slip: await within(storage.getBurntSlip(uid), DAILY_DB_WAIT_MS) }); }
+  catch (err) { console.error('burnt slip read failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+
+// The Map Of Everything Said (see word-map.js).
+const wordMap = require('./word-map').createWordMap({
+  storage, validWords, baseWordTier,
+  pageDelayMs: Number(process.env.BP_WORDMAP_PAGE_MS) || 150,
+  rebuildMs: process.env.BP_WORDMAP_REBUILD_MS != null ? Number(process.env.BP_WORDMAP_REBUILD_MS) : 10000,
+  // Optional: a first-player lookup, only if some other batch added one.
+  firstPlayer: typeof storage.getFirstFootprint === 'function' ? async (w) => {
+    const f = await within(storage.getFirstFootprint(w), 300);
+    const name = f && (typeof f === 'string' ? f : (f.name || f.displayName));
+    return name && isAllowedIdentityText(name) ? String(name).slice(0, 20) : null;
+  } : null,
+});
+{
+  const rec = storage.recordWordEvent.bind(storage);
+  storage.recordWordEvent = (evt) => { try { wordMap.onWord(evt); } catch (err) { /* never blocks a word */ } return rec(evt); };
+  const init = storage.init.bind(storage);
+  storage.init = async (...a) => {
+    const r = await init(...a);
+    if (storage.name === 'postgres') { const t = setTimeout(() => wordMap.boot(), Number(process.env.BP_WORDMAP_DELAY_MS) || 5000); if (t.unref) t.unref(); }
+    else wordMap.markComplete();
+    return r;
+  };
+}
+function sendBlob(req, res, blob, type) {
+  res.set('Cache-Control', 'private, no-cache');
+  res.set('ETag', blob.etag);
+  res.set('Vary', 'Accept-Encoding, Cookie');
+  res.type(type);
+  if (req.headers['if-none-match'] === blob.etag) return res.status(304).end();
+  if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) { res.set('Content-Encoding', 'gzip'); return res.send(blob.gz); }
+  res.send(blob.raw);
+}
+const wordMapHits = new Map(); // ip -> [window start, count]
+app.get('/wordmap', (req, res, next) => {
+  if (!featureOn('word_map', reqUid(req))) return next();
+  sendPage(req, res, site.wordMapMeta());
+});
+app.get('/wordmap/bits', async (req, res, next) => {
+  if (!featureOn('word_map', reqUid(req))) return next();
+  try { sendBlob(req, res, await wordMap.getBits(), 'application/octet-stream'); }
+  catch (err) { console.error('word map bits failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.get('/wordmap/words', async (req, res, next) => {
+  if (!featureOn('word_map', reqUid(req))) return next();
+  try { sendBlob(req, res, await wordMap.getWords(), 'text/plain'); }
+  catch (err) { console.error('word map words failed:', err.message); res.status(503).json({ error: 'unavailable' }); }
+});
+app.get('/wordmap/word', async (req, res, next) => {
+  if (!featureOn('word_map', reqUid(req))) return next();
+  const ip = reqIp(req), t = Date.now();
+  const h = wordMapHits.get(ip);
+  if (h && t - h[0] < 60000) { if (++h[1] > 600) return res.status(429).json({ error: 'rate' }); }
+  else { if (wordMapHits.size > 5000) wordMapHits.clear(); wordMapHits.set(ip, [t, 1]); }
+  const out = await wordMap.lookup(req.query.i);
+  res.set('Cache-Control', 'no-store');
+  if (!out) return res.status(404).json({ error: 'not found' });
+  res.json(out);
 });
 // ── Batch 91: Distant Thunder (Nuke words) ───────────────────────────────────
 // Rules and state live in nuke.js. The list is secret: only the admin routes
@@ -2410,6 +2676,12 @@ app.get('/:code', (req, res, next) => {
     const room = rooms[req.params.code];
     const live = room && !room.hidden && room.players.length
       ? { mode: room.settings.mode, players: room.players.length, playing: !!(room.game && room.game.started) } : null;
+    // Batch 98: with link_facts on, seats taken and one notable line (public rooms only).
+    const viewer = reqUid(req);
+    if (live && featureOn('link_facts', viewer)) {
+      return roomFacts(room, viewer).then(facts => sendPage(req, res, site.roomMeta(req.params.code, live, facts)))
+        .catch(() => sendPage(req, res, site.roomMeta(req.params.code, live)));
+    }
     sendPage(req, res, site.roomMeta(req.params.code, live));
   } else {
     next();
@@ -3286,6 +3558,7 @@ function onTurnTimeout(code) {
   }
   current.stats.currentStreak = 0; // a timeout breaks the valid-word streak
   if (!game.coop) secrets.lifeLost(room, game, current, false); // batch 92 (batch 100: co-op has no losers)
+  burntSlipNote(current, game); // batch 98: queued, written off the turn path
   // Batch 43: the bomb exploded on this player's turn - a miss for the safety meter.
   storage.recordTurnMiss({
     mode: game.mode === 'sabotage' ? 'sabotage' : (game.coop ? 'coop' : 'multiplayer'),
@@ -3555,6 +3828,8 @@ function endGame(code, winner) {
     ...(coopResult ? { coop: coopResult } : null), // batch 100: only after a co-op game
   });
 
+  dareOffersOnEnd(game); if (!game.coop) linkFactsOnEnd(room, game, winner); // batch 98 (batch 100: co-op neither extends nor breaks a win run)
+
   // Tier distribution of the game, for later calibration from live logs.
   console.log(`[tiers] room=${code} words=${totalWords} C=${gameTiers.COMMON} U=${gameTiers.UNCOMMON} R=${gameTiers.RARE} E=${gameTiers.EPIC} L=${gameTiers.LEGENDARY}`);
 
@@ -3810,7 +4085,7 @@ function handleScrambleSubmit(code, socket, word) {
   room.playedWords.add(normalized);
 
   // Same per-player stats classic updates on an accept.
-  player.stats.words.push({ word: normalized, length: normalized.length, timeMs: ms, prompt: game.prompt, tier, points });
+  player.stats.words.push({ word: normalized, length: normalized.length, timeMs: ms, prompt: game.prompt, tier, points, fuseMs: Math.round((game.effTimer || 0) * 1000) }); // batch 98: fuseMs for dares
   player.stats.answerTimes.push(ms);
   player.stats.submissions.push({ word: normalized, valid: true, timeToAnswer: ms, turnNumber: game.round });
   player.stats.currentStreak += 1;
@@ -4716,7 +4991,7 @@ io.on('connection', (socket) => {
     const live = getWordLive(normalized);
     const firstTimeThisGame = !rooms[code].playedWords.has(normalized);
     rooms[code].playedWords.add(normalized);
-    current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier, points });
+    current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier, points, fuseMs: Math.round((game.effTimer || 0) * 1000) }); // batch 98: fuseMs for dares
     secrets.accepted(game, current, normalized, timeMs); // batch 92
     (game.wordLog || (game.wordLog = [])).push({ word: normalized, tier, score: points, prompt: game.prompt }); // batch 85: replayed to a rejoining player
     // Persistence spine: one event per accepted word, fire-and-forget (rule:
@@ -4891,6 +5166,7 @@ io.on('connection', (socket) => {
     if (game.mode === 'scramble') return;
     const current = game.players[game.currentIndex];
     if (!current || current.id !== socket.id) return; // only the active player
+    current.b98Typed = { round: game.round, gameId: game.gameId, text }; // batch 98: Half Burnt Slip
     // Cosmetic channel: mirror raw, unfiltered, to everyone else in the room.
     socket.to(code).emit('typing', { playerId: current.id, text: String(text == null ? '' : text) });
     secrets.typing(game, socket.id, text); // batch 97: Finish Their Sentence keeps the last text per seat
