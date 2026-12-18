@@ -41,7 +41,18 @@ const secrets = secretTrophies.createSecrets({
   storage,
   isValid: (word, prompt, used) => isValidWord(word, prompt, used).valid,
   onNew: (uid) => { if (secretNews.size < 5000) secretNews.add(uid); },
+  // Batch 97: the first admin account starts the Contagious chain.
+  patientZero: Number(String(process.env.ADMIN_USER_IDS ?? '1').split(',')[0].trim()) || null,
 });
+// ── Batch 97: records (play history, Nemesis, First Footprint, money tree) ──
+// Tracked for every signed-in account whatever the preview switches say; see
+// records.js. They ride on the secret-trophy hooks, which every room game mode
+// and the Daily already call at the right moments, so no game path changes.
+const records = require('./records').createRecords({ storage });
+for (const k of ['gameStart', 'turnStart', 'accepted', 'lifeLost', 'gameEnd', 'dailyEnd']) {
+  const first = secrets[k];
+  secrets[k] = (...args) => { first(...args); records[k](...args); };
+}
 // After a game or a Daily ends: one quiet line on the results screen for anyone
 // who found a secret. Sent a moment later so the write has landed, to that
 // account's own sockets only, and only when the feature is on for them.
@@ -1450,11 +1461,7 @@ const JOIN_FAIL_MAX = 10, JOIN_FAIL_WINDOW_MS = 60 * 1000;
 // Batch 84: the inbox list is limited per account.
 const DM_LIST_MAX = 30, DM_LIST_WINDOW_MS = 60 * 1000;
 const dmListLog = new Map(); // uid -> [at]
-// Messages older than this are deleted (checked at boot and daily).
-const DM_RETENTION_DAYS = 180;
-function dmPrune() { storage.dmPrune(DM_RETENTION_DAYS).catch(err => console.error('dm prune failed:', err.message)); }
-setTimeout(dmPrune, 60 * 1000).unref();
-setInterval(dmPrune, 24 * 60 * 60 * 1000).unref();
+// Batch 97: messages are kept (the 180-day deletion sweep is gone).
 // Message text: no NULs (Postgres rejects them), capped without splitting an
 // emoji, and not made only of invisible characters.
 function cleanDmText(raw) {
@@ -1721,6 +1728,11 @@ const FEATURE_DEFS = [
   { name: 'duel_rating', label: 'Duel rating and leaderboard', note: 'A visible rating for 1v1 duels, with a leaderboard.' },
   { name: 'the_well', label: 'The Well (held prompt)', note: 'A room setting: the prompt stays until someone fails it.' },
   { name: 'right_there', label: 'It Was Right There', note: 'After you explode, the game shows one word that would have worked.' },
+  // Batch 97
+  { name: 'play_history', label: 'Play history (Career tab)', note: 'A History tab on Career: recent games with placement, Daily runs, and legendaries found in room games.' },
+  { name: 'messages_page', label: 'Messages full page', note: 'A full-page Messages view: conversations on the left, the open thread on the right. The small panel stays for games.' },
+  { name: 'nemesis', label: 'Nemesis card', note: 'A small profile card: the account that has knocked this player out most (3 or more), with counts both ways.' },
+  { name: 'first_footprint', label: 'First Footprint', note: 'The first account to play each word owns it. Shown in Vault and word log hovers, plus a count on the profile.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
 const featureState = new Map(FEATURE_DEFS.map(f => [f.name, 'off']));
@@ -2083,9 +2095,19 @@ async function trophiesAndWall(identity, payload) {
 // Clients never see a stored trophy id (s01..s21 would tell them how many
 // exist). Each earned secret gets a stable opaque key instead.
 const secretKey = id => createHmac('sha256', SESSION_SECRET || 'bombparty').update('secret-trophy:' + id).digest('hex').slice(0, 8);
-function secretShelf(viewerUid, earned) {
-  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned, secretKey) } : {};
+// Batch 97: the Contagious card's small print names who it was caught from.
+async function secretShelf(viewerUid, earned, ownerUid) {
+  if (!featureOn('secret_trophies', viewerUid)) return {};
+  const notes = await recordsRoutes.contagiousNotes(recordsDeps, viewerUid, ownerUid, earned);
+  return { secrets: secretTrophies.shelf(earned, secretKey, notes) };
 }
+// ── Batch 97: history, Nemesis, First Footprint, money tree (see records-routes.js) ──
+const recordsRoutes = require('./records-routes');
+const recordsDeps = {
+  storage, featureOn, readSession, authEnabled, requireAdmin, records, secretTrophies,
+  safeName: (n) => (n && isAllowedIdentityText(n) && !removedWords.has(String(n).trim().toLowerCase())) ? String(n) : null,
+};
+recordsRoutes.install(app, recordsDeps);
 
 app.get('/career/stats', async (req, res) => {
   const sess = readSession(req);
@@ -2099,7 +2121,7 @@ app.get('/career/stats', async (req, res) => {
       let unclaimedWords = 0;
       if (deviceId) { try { unclaimedWords = (await storage.claimPreview(deviceId)).words; } catch (e) { unclaimedWords = 0; } }
       const { trophies, legendaries, earned } = await trophiesAndWall({ userId: acct.id }, payload);
-      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...secretShelf(acct.id, earned), ...(await duelCareerField(req, acct.id)) });
+      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...(await secretShelf(acct.id, earned, acct.id)), ...(await duelCareerField(req, acct.id)), ...(await recordsRoutes.careerFields(recordsDeps, acct.id, acct.id)) });
     }
     // Guest device career: only unclaimed rows for that device (no account fields).
     const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
@@ -2179,7 +2201,7 @@ app.get('/career/player/:id', async (req, res) => {
       const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
       earnedAchievements = achievements.publicView(rows);
     } catch (e) { console.error('achievements read failed:', e.message); }
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...secretShelf(viewer ? viewer.uid : null, earned), ...(await duelCareerField(req, id)) });
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...(await secretShelf(viewer ? viewer.uid : null, earned, id)), ...(await duelCareerField(req, id)), ...(await recordsRoutes.careerFields(recordsDeps, viewer ? Number(viewer.uid) : null, id)) });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -2329,6 +2351,15 @@ storage.init().then(async () => {
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
     await loadFeatureFlags(); // batch 90
+    // Batch 97: the one-off records backfill (paced, resumable) and the daily
+    // gold check, both off the request path, a little after boot.
+    {
+      const delay = Number(process.env.BP_RECORDS_DELAY_MS) || 2 * 60 * 1000;
+      const t = setTimeout(() => { records.runBackfill().then(() => records.runGold()).catch(() => {}); }, delay);
+      if (t.unref) t.unref();
+      const g = setInterval(() => { records.runGold().catch(() => {}); }, 60 * 60 * 1000);
+      if (g.unref) g.unref();
+    }
     // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
     try {
       const overrides = await storage.getWordOverrides();
@@ -4662,6 +4693,7 @@ io.on('connection', (socket) => {
     if (!current || current.id !== socket.id) return; // only the active player
     // Cosmetic channel: mirror raw, unfiltered, to everyone else in the room.
     socket.to(code).emit('typing', { playerId: current.id, text: String(text == null ? '' : text) });
+    secrets.typing(game, socket.id, text); // batch 97: Finish Their Sentence keeps the last text per seat
   });
 
   // Batch 63: invite a recent co-player (signed in, shared a game, online) to
