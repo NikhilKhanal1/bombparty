@@ -3142,6 +3142,35 @@
     /* One column: its own row above the first card, with room around it. */
     @media (max-width: 980px) { #nuke-home-line { position: static; order: -1; margin: 4px 0 -12px; line-height: 1.4; } }
 
+    /* ── Batch 99: small game-feel touches. Every rule is inert unless its
+       feature class or element is present (each behind its own switch). ── */
+    /* Squeaky Button: every button sinks 2px while pressed. translate composes
+       with any transform a button already has. */
+    body.b99-squeak button:not(:disabled):active { translate: 0 2px; transition: translate 60ms steps(2, end); }
+    /* Rarity Rubber Stamp: a 1 to 2 pixel mark on the word log badge. */
+    .wl-meta .daily-tier-badge.b99-st-common { box-shadow: 0 1px 0 color-mix(in srgb, var(--text-muted) 45%, transparent); }
+    .wl-meta .daily-tier-badge.b99-st-uncommon { translate: 0 1px; }
+    .wl-meta .daily-tier-badge.b99-st-rare { translate: 1px 1px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 0 0 1px color-mix(in srgb, var(--bomb-body) 18%, transparent); }
+    .wl-meta .daily-tier-badge.b99-st-epic { translate: 1px 2px; box-shadow: 0 0 8px color-mix(in srgb, var(--purple) 60%, transparent), -1px -1px 0 color-mix(in srgb, var(--bomb-body) 30%, transparent); }
+    .wl-meta .daily-tier-badge.b99-st-legendary { translate: 0 1px; outline: 1px solid currentColor; outline-offset: 1px; }
+    /* Racecar Replay: slides in, holds, then comes in again from the other side. */
+    .wl-word.b99-racecar { display: inline-block; animation: b99-racecar 1.8s 1; }
+    @keyframes b99-racecar {
+      0%   { translate: -14px 0; opacity: 0; animation-timing-function: steps(4, end); }
+      22%  { translate: 0 0; opacity: 1; }
+      55%  { translate: 0 0; opacity: 1; animation-timing-function: steps(1, end); }
+      58%  { translate: 14px 0; opacity: 0; animation-timing-function: steps(4, end); }
+      80%  { translate: 0 0; opacity: 1; }
+      100% { translate: 0 0; opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) { .wl-word.b99-racecar { animation: none; } }
+    /* Bomb lines: a tiny bubble beside the bomb for about two seconds. */
+    .b99-bubble { position: absolute; left: 64%; top: 2px; z-index: 7; max-width: 220px; padding: 3px 8px; font-family: var(--font-body); font-size: 12px; line-height: 1.35; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; pointer-events: none; white-space: normal; }
+    #scramble-stage > .b99-bubble { left: calc(50% + 40px); top: calc(50% - 96px); }
+    /* The Pilot Light: one muted line under the multiplayer buttons. */
+    #pilot-light-line { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+    #pilot-light-line .icon { width: 14px; height: 14px; flex: none; }
+
     /* ── Join Room: minimal centered column in the daily/practice pregame
        language. Manual code entry only; /CODE deep links never come here. ── */
     #join-screen {
@@ -6010,7 +6039,9 @@
     }
     // Micro tick on every button press (quietest tier alongside keystrokes)
     document.addEventListener('click', (e) => {
-      if (e.target.closest('button')) Sound.ui();
+      if (!e.target.closest('button')) return;
+      if (BP.squeakClick && BP.squeakClick(e)) return; // batch 99: Squeaky Button played its thunk instead
+      Sound.ui();
     });
 
     // ── Inline SVG icons for dynamic content (2px stroke, currentColor) ──
@@ -6667,6 +6698,7 @@
       });
       schemePopover.appendChild(tog);
       if (BP.rtMenuRow) BP.rtMenuRow(schemePopover); // batch 94: Show a word I could have played
+      if (BP.clackMenuRow) BP.clackMenuRow(schemePopover); // batch 99: Rising key clacks
       if (BP.tutMenuRow) BP.tutMenuRow(schemePopover); // batch 83: How to play
     }
 
@@ -9330,8 +9362,13 @@
     const baseTitle = document.title;
     let bgCount = 0;
     const tabAway = () => document.hidden || !document.hasFocus();
-    function bgBump() { if (!tabAway()) return; bgCount++; document.title = `(${bgCount}) ${baseTitle}`; }
-    function bgClear() { if (!bgCount) return; bgCount = 0; document.title = baseTitle; }
+    // Batch 99: Tab Title Whisper. While it is my turn in a hidden tab the
+    // title says "your turn", with any unread count in front: "(2) your turn".
+    let titleWhisper = false;
+    const paintTitle = () => { document.title = (bgCount ? `(${bgCount}) ` : '') + (titleWhisper ? 'your turn' : baseTitle); };
+    BP.setTitleWhisper = (on) => { on = !!on; if (on === titleWhisper) return; titleWhisper = on; paintTitle(); };
+    function bgBump() { if (!tabAway()) return; bgCount++; paintTitle(); }
+    function bgClear() { if (!bgCount) return; bgCount = 0; paintTitle(); }
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { bgClear(); if (dmPanel && dmPanel.flushRead) dmPanel.flushRead(); } });
     window.addEventListener('focus', () => { bgClear(); if (dmPanel && dmPanel.flushRead) dmPanel.flushRead(); });
     BP.bgBump = bgBump;
@@ -12554,11 +12591,18 @@
     // satisfying but contained; opts.grail = true (a LEGENDARY that is also
     // 11+ letters, or the highest-scoring word of the game so far) unlocks the
     // full spectacle.
+    // Batch 99: a silent stand-in for the tier sounds (Rarity Rubber Stamp).
+    const SOUND_ALL = Sound;
+    const STAMP_QUIET = { alphabet() {}, longBonus() {}, valid() {}, winner() {} };
     function rarityEffects(tier, originEl, opts = {}) {
       const pos = centerOf(originEl);
+      // Batch 99: Rarity Rubber Stamp. For my own word the stamp sound takes the
+      // place of the tier sound; the particles are unchanged.
+      const Sound = opts.stamp ? STAMP_QUIET : SOUND_ALL;
+      if (opts.stamp && BP.stampSound) BP.stampSound(tier);
       if (tier === 'LEGENDARY') {
         if (opts.grail) {
-          legendarySpectacle(pos);
+          legendarySpectacle(pos, Sound);
           return;
         }
         Sound.alphabet();
@@ -12582,8 +12626,8 @@
     // The holy grail moment: reserved for a LEGENDARY word that is also long or
     // a new game-high score, so it stays a spectacle. Reuses only the existing
     // particle, flash, and sound primitives, just more of them.
-    function legendarySpectacle(pos) {
-      Sound.winner();
+    function legendarySpectacle(pos, snd) {
+      (snd || Sound).winner();
       goldenFlash(true);
       Particles.goldBurst(pos.x, pos.y);
       Particles.confetti(pos.x, pos.y, 160);
@@ -12630,11 +12674,11 @@
     // sound only, no relay emit.
     wordInput.addEventListener('input', () => {
       if (currentGameMode === 'scramble') {
-        if (scrambleCanSubmit) Sound.keystroke();
+        if (scrambleCanSubmit && !(BP.clack && BP.clack(wordInput.value.length))) Sound.keystroke(); // batch 99: a rising clack instead, when switched on
         return;
       }
       if (!isMyTurn) return;
-      Sound.keystroke();
+      if (!(BP.clack && BP.clack(wordInput.value.length))) Sound.keystroke();
       socket.emit('typing', { text: wordInput.value });
     });
 
@@ -12692,16 +12736,17 @@
         if (playerId === mySocketId) snuffStation(mySocketId); // snuff my own station immediately
         const grail = isGrailWord(tier, word, score, gameMaxWordScore);
         if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
-        rarityEffects(tier, wordInput, { grail });
+        rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp') });
         return;
       }
 
       showAcceptedWord(playerName, word, tier, firstTimeThisGame);
       addWordRow(word, tier, score, playerId === mySocketId, prompt); // live word list + WotG vote
       addLiveTag(wordsLog, live);
+      if (BP.wordRowAdded) BP.wordRowAdded(word, tier, playerId === mySocketId); // batch 99: stamp mark, racecar replay
       const grail = isGrailWord(tier, word, score, gameMaxWordScore);
       if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
-      rarityEffects(tier, wordInput, { grail }); // tier sound + particles (whole room sees these)
+      rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp') }); // tier sound + particles (whole room sees these)
     });
 
     // Reveal the in-game view. The first reveal (game start, or a spectator
@@ -13549,6 +13594,7 @@
       const loserId = (allSubmit && data.losers && data.losers[0]) ? data.losers[0].id : null;
 
       scRevealSidebar(data.round, subs, loserId, data.prompt);
+      if (BP.wordRowAdded) subs.forEach(x => BP.wordRowAdded(x.word, x.tier, x.id === mySocketId)); // batch 99
 
       // Horn explosions: non-submitters' bombs were still burning (rule 5). One
       // sound even for several; all-submit rounds skip this (loser is stage 2).
@@ -14602,6 +14648,314 @@
           if (rumbleTimer) { clearInterval(rumbleTimer); rumbleTimer = null; }
           clearScorch(); unmarkRows(); showLine(0);
         }
+      });
+    })();
+
+    // ════════ Batch 99: small game-feel touches ════════
+    // Honk Words, Rarity Rubber Stamp, Squeaky Button, Racecar Replay, bomb
+    // lines, Rising Key Clacks, Tab Title Whisper, The Pilot Light. Each is
+    // behind its own preview switch. Sounds are tiny WebAudio synths on the
+    // shared context and follow the sound toggle and the SFX volume. Nothing
+    // here shows or sounds while my own fuse burns, except the key clacks,
+    // which the player switches on for themselves.
+    (() => {
+      const fuseBurning = () =>
+        (gameInProgress && (currentGameMode === 'scramble' ? scrambleCanSubmit : isMyTurn)) ||
+        dailyTimerRAF != null || prTimerRAF != null;
+
+      // Hold fn until my fuse is out. delay lets a turn_start sent right after
+      // an event arrive first; after maxMs the item is dropped.
+      let held = [], heldTimer = null;
+      function afterMyFuse(fn, maxMs, delay) {
+        const t = Date.now();
+        held.push({ fn, until: t + maxMs, notBefore: t + (delay || 0) });
+        if (!heldTimer) heldTimer = setInterval(pump, 120);
+      }
+      function pump() {
+        const t = Date.now(), keep = [];
+        for (const h of held) {
+          if (t > h.until) continue;
+          if (t < h.notBefore || fuseBurning()) { keep.push(h); continue; }
+          try { h.fn(); } catch (e) {}
+        }
+        held = keep;
+        if (!held.length) { clearInterval(heldTimer); heldTimer = null; }
+      }
+
+      // ── Synth: a recipe is a list of voices. Voice fields: w wave ('sine',
+      // 'square', 'triangle', 'sawtooth' or 'noise'), f / f2 start and end Hz,
+      // st steps for a stepped glide, d seconds, at start offset, v level,
+      // a attack, sus (hold then release), lp / hp filters, vib [rate, Hz]. ──
+      let noiseBuf = null;
+      function noise(ctx) {
+        if (!noiseBuf) {
+          noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+          const d = noiseBuf.getChannelData(0);
+          for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        }
+        return noiseBuf;
+      }
+      function play(recipe, level, guard) {
+        if (!soundOn || !(zzfxV > 0) || !recipe) return false;
+        const ctx = zzfxX;
+        if (!ctx || ctx.state !== 'running') return false;
+        try {
+          const t0 = ctx.currentTime + 0.01;
+          const master = ctx.createGain();
+          master.gain.value = zzfxV * level;
+          master.connect(ctx.destination);
+          let end = 0;
+          for (const o of recipe) {
+            const s = t0 + (o.at || 0), d = o.d || 0.1, e = s + d, v = o.v != null ? o.v : 0.5;
+            end = Math.max(end, (o.at || 0) + d);
+            let src;
+            if (o.w === 'noise') {
+              src = ctx.createBufferSource(); src.buffer = noise(ctx); src.loop = true;
+            } else {
+              src = ctx.createOscillator(); src.type = o.w || 'square';
+              const f = o.f || 440, f2 = o.f2 || f;
+              src.frequency.setValueAtTime(f, s);
+              if (f2 !== f) {
+                if (o.st) { for (let i = 1; i <= o.st; i++) src.frequency.setValueAtTime(f * Math.pow(f2 / f, i / o.st), s + d * 0.8 * i / o.st); }
+                else src.frequency.exponentialRampToValueAtTime(f2, s + d * 0.9);
+              }
+              if (o.vib) {
+                const lfo = ctx.createOscillator(), lg = ctx.createGain();
+                lfo.frequency.value = o.vib[0]; lg.gain.value = o.vib[1];
+                lfo.connect(lg); lg.connect(src.frequency); lfo.start(s); lfo.stop(e + 0.02);
+              }
+            }
+            let node = src;
+            if (o.lp) { const fl = ctx.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = o.lp; node.connect(fl); node = fl; }
+            if (o.hp) { const fl = ctx.createBiquadFilter(); fl.type = 'highpass'; fl.frequency.value = o.hp; node.connect(fl); node = fl; }
+            const g = ctx.createGain(), a = o.a || 0.004;
+            g.gain.setValueAtTime(0.0001, s);
+            g.gain.linearRampToValueAtTime(v, s + a);
+            if (o.sus) { g.gain.setValueAtTime(v, Math.max(s + a, e - d * 0.3)); g.gain.linearRampToValueAtTime(0.0001, e); }
+            else g.gain.exponentialRampToValueAtTime(0.0001, e);
+            node.connect(g); g.connect(master);
+            src.start(s); src.stop(e + 0.02);
+          }
+          if (guard) { // never over my own fuse: fade out within about 80 ms if it lights
+            const watch = setInterval(() => {
+              if (!fuseBurning()) return;
+              clearInterval(watch);
+              try { const t = ctx.currentTime; master.gain.cancelScheduledValues(t); master.gain.setValueAtTime(master.gain.value, t); master.gain.linearRampToValueAtTime(0, t + 0.04); } catch (e) {}
+            }, 30);
+            setTimeout(() => clearInterval(watch), end * 1000 + 120);
+          }
+          return true;
+        } catch (e) { return false; }
+      }
+      const twice = (v, gap) => [v, { ...v, at: (v.at || 0) + gap }];
+
+      // ── 1. Honk Words: one recipe per sound family (the server names it). ──
+      const HONK = {
+        moo:    [{ w: 'sawtooth', f: 120, f2: 150, d: 0.16, lp: 700, v: 0.5, sus: true }, { w: 'sawtooth', f: 150, f2: 104, d: 0.42, at: 0.15, lp: 650, v: 0.5, sus: true, vib: [5, 3] }],
+        oink:   [...twice({ w: 'square', f: 320, f2: 220, d: 0.09, lp: 1400, v: 0.45 }, 0.13), { w: 'noise', d: 0.06, lp: 900, v: 0.2 }],
+        quack:  twice({ w: 'sawtooth', f: 560, f2: 380, d: 0.13, lp: 1500, v: 0.45 }, 0.18),
+        meow:   [{ w: 'triangle', f: 520, f2: 820, d: 0.16, v: 0.5 }, { w: 'triangle', f: 820, f2: 430, d: 0.26, at: 0.15, v: 0.5 }],
+        woof:   [...twice({ w: 'square', f: 230, f2: 120, d: 0.12, lp: 900, v: 0.5 }, 0.2), { w: 'noise', d: 0.05, lp: 700, v: 0.25 }],
+        baa:    [{ w: 'sawtooth', f: 390, f2: 340, d: 0.5, lp: 1600, v: 0.4, sus: true, vib: [14, 22] }],
+        neigh:  [{ w: 'square', f: 900, f2: 560, d: 0.45, lp: 2400, v: 0.3, vib: [18, 50] }],
+        croak:  [0, 0.1, 0.2].map(at => ({ w: 'square', f: 115, f2: 90, d: 0.08, at, lp: 800, v: 0.5 })),
+        hoot:   [{ w: 'sine', f: 420, f2: 390, d: 0.18, v: 0.6, sus: true }, { w: 'sine', f: 420, f2: 360, d: 0.34, at: 0.24, v: 0.6, sus: true }],
+        cluck:  [0, 0.08, 0.22].map(at => ({ w: 'square', f: 720, f2: 480, d: 0.05, at, lp: 2000, v: 0.4 })),
+        honk:   [...twice({ w: 'square', f: 300, d: 0.18, lp: 1200, v: 0.45, sus: true }, 0.24), ...twice({ w: 'sawtooth', f: 303, d: 0.18, lp: 1000, v: 0.2, sus: true }, 0.24)],
+        buzz:   [{ w: 'sawtooth', f: 185, d: 0.5, lp: 1200, v: 0.35, sus: true, vib: [28, 12] }],
+        hiss:   [{ w: 'noise', d: 0.45, hp: 4000, v: 0.35, a: 0.03, sus: true }],
+        chirp:  twice({ w: 'sine', f: 2200, f2: 3400, st: 3, d: 0.06, v: 0.35 }, 0.1),
+        roar:   [{ w: 'sawtooth', f: 92, f2: 70, d: 0.6, lp: 600, v: 0.55, a: 0.05, vib: [8, 5] }, { w: 'noise', d: 0.5, lp: 420, v: 0.3, a: 0.05 }],
+        boing:  [{ w: 'triangle', f: 160, f2: 280, d: 0.38, v: 0.55, vib: [16, 40] }],
+        splash: [{ w: 'noise', d: 0.5, lp: 3500, v: 0.35, a: 0.01 }, { w: 'sine', f: 900, f2: 300, d: 0.15, v: 0.3 }],
+        pop:    [{ w: 'sine', f: 620, f2: 240, d: 0.06, v: 0.6 }],
+        crash:  [{ w: 'noise', d: 0.7, hp: 2500, v: 0.4 }],
+        zap:    [{ w: 'square', f: 1600, f2: 120, st: 8, d: 0.18, lp: 3000, v: 0.3 }],
+        whoosh: [{ w: 'noise', d: 0.45, lp: 1200, v: 0.4, a: 0.2, sus: true }],
+        bang:   [{ w: 'noise', d: 0.25, lp: 1800, v: 0.45 }, { w: 'square', f: 90, f2: 50, d: 0.2, lp: 600, v: 0.4 }],
+        boom:   [{ w: 'sine', f: 90, f2: 40, d: 0.6, v: 0.8 }, { w: 'noise', d: 0.4, lp: 300, v: 0.35 }],
+        ding:   [{ w: 'triangle', f: 1568, d: 0.5, v: 0.4 }, { w: 'sine', f: 3136, d: 0.3, v: 0.12 }],
+        gong:   [{ w: 'sine', f: 196, d: 0.9, v: 0.5, vib: [3, 2] }, { w: 'sine', f: 293, d: 0.8, v: 0.22 }, { w: 'sine', f: 415, d: 0.6, v: 0.14 }],
+        click:  [{ w: 'square', f: 2000, d: 0.015, v: 0.3 }, { w: 'square', f: 1500, d: 0.015, at: 0.07, v: 0.3 }],
+        clang:  [{ w: 'square', f: 620, d: 0.35, lp: 3000, v: 0.3 }, { w: 'square', f: 931, d: 0.3, lp: 3000, v: 0.15 }],
+        thud:   [{ w: 'sine', f: 120, f2: 60, d: 0.12, v: 0.8 }, { w: 'noise', d: 0.06, lp: 300, v: 0.3 }],
+        beep:   [{ w: 'square', f: 880, d: 0.12, v: 0.3, sus: true }],
+        drip:   [{ w: 'sine', f: 900, f2: 1700, st: 3, d: 0.07, v: 0.5 }, { w: 'sine', f: 1200, f2: 2000, st: 3, d: 0.06, at: 0.25, v: 0.25 }],
+        crunch: [0, 0.07, 0.14].map(at => ({ w: 'noise', d: 0.05, at, lp: 2500, v: 0.4 })),
+        drum:   [...twice({ w: 'sine', f: 160, f2: 70, d: 0.18, v: 0.8 }, 0.2), { w: 'noise', d: 0.08, lp: 1200, v: 0.2 }],
+        bell:   [{ w: 'triangle', f: 1046, d: 0.7, v: 0.4 }, { w: 'sine', f: 2093, d: 0.5, v: 0.12 }, { w: 'sine', f: 2637, d: 0.4, v: 0.08 }],
+        horn:   [{ w: 'square', f: 349, d: 0.28, lp: 1500, v: 0.35, sus: true }, { w: 'square', f: 466, d: 0.34, at: 0.3, lp: 1500, v: 0.35, sus: true }],
+        pluck:  [{ w: 'triangle', f: 392, d: 0.25, v: 0.5 }, { w: 'triangle', f: 587, d: 0.3, at: 0.12, v: 0.45 }],
+        flute:  [{ w: 'sine', f: 784, d: 0.45, v: 0.45, a: 0.05, sus: true, vib: [6, 8] }],
+        kazoo:  [{ w: 'sawtooth', f: 330, f2: 392, st: 2, d: 0.4, lp: 2200, v: 0.3, sus: true, vib: [6, 10] }],
+        piano:  [523, 659, 784].map((f, i) => ({ w: 'triangle', f, d: 0.4, at: i * 0.09, v: 0.35 })),
+      };
+      socket.on('honk', (p) => {
+        if (!BP.feature('honk_words') || !p || !HONK[p.family]) return;
+        if (fuseBurning()) return; // dropped, never queued
+        play(HONK[p.family], 0.3, true);
+      });
+      BP.honkSound = (fam) => play(HONK[fam], 0.3, false); // for the owner to audition from the console
+      BP.honkFamilies = () => Object.keys(HONK);
+
+      // ── 2. Rarity Rubber Stamp ──
+      const STAMP = {
+        COMMON:    [{ w: 'noise', d: 0.025, hp: 3000, v: 0.35 }],                                       // pencil tap
+        UNCOMMON:  [{ w: 'square', f: 1800, d: 0.012, v: 0.35 }, { w: 'noise', d: 0.01, hp: 2000, v: 0.2 }], // click
+        RARE:      [{ w: 'noise', d: 0.04, lp: 2500, v: 0.5 }, { w: 'square', f: 900, f2: 500, d: 0.03, v: 0.25 }, { w: 'noise', d: 0.02, at: 0.05, hp: 1500, v: 0.3 }], // hole punch
+        EPIC:      [{ w: 'square', f: 180, f2: 110, d: 0.08, lp: 900, v: 0.6 }, { w: 'noise', d: 0.05, lp: 800, v: 0.35 }], // clunk
+        LEGENDARY: [{ w: 'sine', f: 110, f2: 55, d: 0.18, v: 0.9 }, { w: 'noise', d: 0.1, lp: 600, v: 0.45 }, { w: 'square', f: 220, f2: 140, d: 0.06, lp: 700, v: 0.3 }], // rubber stamp thunk
+      };
+      BP.stampSound = (tier) => { if (BP.feature('rarity_stamp')) play(STAMP[tier] || STAMP.COMMON, 0.35, false); };
+      function badgeOf(word) {
+        const btn = wordVoteRows[String(word).toLowerCase()];
+        const row = btn && btn.closest('.wl-row');
+        return row ? { row, badge: row.querySelector('.wl-meta .daily-tier-badge'), label: row.querySelector('.wl-word') } : null;
+      }
+      function stampMark(word, tier) {
+        const r = badgeOf(word);
+        if (r && r.badge && BP.feature('rarity_stamp')) r.badge.classList.add('b99-st-' + String(tier || 'COMMON').toLowerCase());
+      }
+      function unstampAll() { document.querySelectorAll('.daily-tier-badge[class*="b99-st-"]').forEach(b => { [...b.classList].forEach(c => { if (c.startsWith('b99-st-')) b.classList.remove(c); }); }); }
+
+      // ── 4. Racecar Replay ──
+      const isPalindrome = (w) => w.length >= 5 && /^[a-z]+$/.test(w) && w === [...w].reverse().join('');
+      function racecar(word) {
+        if (!BP.feature('racecar_replay') || reducedMotion.matches) return;
+        const r = badgeOf(word);
+        if (!r || !r.label) return;
+        r.label.classList.remove('b99-racecar');
+        void r.label.offsetWidth;
+        r.label.classList.add('b99-racecar');
+        r.label.addEventListener('animationend', () => r.label.classList.remove('b99-racecar'), { once: true });
+      }
+      BP.wordRowAdded = (word, tier, own) => {
+        const w = String(word || '').toLowerCase();
+        if (BP.feature('rarity_stamp')) {
+          if (own) stampMark(w, tier); // my fuse is over: my own row is marked at once
+          else afterMyFuse(() => stampMark(w, tier), 15000, 250);
+        }
+        if (BP.feature('racecar_replay') && isPalindrome(w)) afterMyFuse(() => racecar(w), 8000, 250);
+      };
+
+      // ── 3. Squeaky Button ──
+      const THUNK = [{ w: 'sine', f: 160, f2: 90, d: 0.05, v: 0.5 }, { w: 'noise', d: 0.02, lp: 600, v: 0.25 }];
+      let squeakTimer = null;
+      function squeakSync() { document.body.classList.toggle('b99-squeak', BP.feature('squeaky_button') && !fuseBurning()); }
+      BP.squeakClick = (e) => {
+        if (!BP.feature('squeaky_button')) return false;
+        if (!e || e.detail === 0) return false;   // keyboard-made clicks keep the old tick
+        if (fuseBurning()) return false;          // my own fuse: unchanged, no new sound
+        play(THUNK, 0.3, false);
+        return true;
+      };
+
+      // ── 5. Bomb lines: a tiny bubble by the bomb for two seconds. ──
+      let bubble = null, bubbleTimer = null;
+      function showLine(text) {
+        if (!BP.feature('bomb_lines') || !gameInProgress || gameScreen.style.display !== 'flex') return;
+        const host = currentGameMode === 'scramble' ? document.getElementById('scramble-stage') : document.getElementById('arena-center');
+        if (!host) return;
+        if (bubble) bubble.remove();
+        clearTimeout(bubbleTimer);
+        bubble = mk('div', 'b99-bubble', text);
+        bubble.setAttribute('aria-live', 'polite');
+        host.appendChild(bubble);
+        bubbleTimer = setTimeout(() => { if (bubble) { bubble.remove(); bubble = null; } }, 2000);
+      }
+      socket.on('bomb_line', (p) => {
+        if (!BP.feature('bomb_lines') || !p || typeof p.text !== 'string' || !p.text) return;
+        const text = p.text.slice(0, 120);
+        afterMyFuse(() => showLine(text), 8000, 150); // held while my fuse burns, dropped after 8 s
+      });
+      socket.on('game_over', () => { if (bubble) { bubble.remove(); bubble = null; } });
+
+      // ── 6. Rising Key Clacks (a personal setting, shown only with the feature) ──
+      const CLACK_KEY = 'bp-key-clacks';
+      const clacksWanted = () => { try { return localStorage.getItem(CLACK_KEY) === '1'; } catch (e) { return false; } };
+      const PENTA = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36];
+      BP.clack = (n) => {
+        if (!BP.feature('key_clacks') || !clacksWanted()) return false;
+        const step = PENTA[Math.max(0, Math.min(PENTA.length - 1, (n || 1) - 1))];
+        const f = 392 * Math.pow(2, step / 12);
+        play([{ w: 'triangle', f, d: 0.035, v: 0.45 }, { w: 'noise', d: 0.012, hp: 3000, v: 0.15 }], 0.25, false);
+        return true;
+      };
+      BP.clackMenuRow = (pop) => {
+        if (!BP.feature('key_clacks')) return;
+        const tog = mk('button', 'scheme-row scheme-toggle' + (clacksWanted() ? ' active' : ''));
+        const nm = mk('span', 'scheme-name', 'Rising key clacks');
+        const ck = mk('span', 'scheme-check');
+        if (clacksWanted()) ck.innerHTML = ICONS.check;
+        tog.append(nm, ck);
+        tog.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const next = !clacksWanted();
+          try { localStorage.setItem(CLACK_KEY, next ? '1' : '0'); } catch (err) {}
+          tog.classList.toggle('active', next);
+          ck.innerHTML = next ? ICONS.check : '';
+        });
+        pop.appendChild(tog);
+      };
+
+      // ── 7. Tab Title Whisper ──
+      const whisperSync = () => {
+        if (!BP.setTitleWhisper) return;
+        const mine = BP.feature('tab_whisper') && gameInProgress && currentGameMode !== 'scramble' && isMyTurn;
+        BP.setTitleWhisper(mine && document.hidden);
+      };
+      socket.on('turn_start', () => setTimeout(whisperSync, 0)); // after isMyTurn is set
+      socket.on('word_accepted', () => setTimeout(whisperSync, 0));
+      socket.on('life_lost', () => setTimeout(whisperSync, 0));
+      socket.on('game_over', () => { if (BP.setTitleWhisper) BP.setTitleWhisper(false); });
+      document.addEventListener('visibilitychange', whisperSync);
+
+      // ── 8. The Pilot Light ──
+      const CANDLE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="11" width="6" height="10"/><path d="M12 11V9"/><path d="M12 2.5c1.4 1.5 2 2.6 2 3.6a2 2 0 0 1-4 0c0-1 .6-2.1 2-3.6z"/></svg>';
+      let pilotEl = null, pilotTimer = null;
+      function pilotText(j) {
+        if (!j || !j.lit || !(j.hours >= 1)) return null;
+        if (j.hours < 24) return `games played somewhere every hour for ${j.hours} hour${j.hours === 1 ? '' : 's'}`;
+        const days = Math.floor(j.hours / 24);
+        return `games played somewhere every hour for ${days} day${days === 1 ? '' : 's'}`;
+      }
+      function pilotPaint(text) {
+        if (!text) { if (pilotEl) { pilotEl.remove(); pilotEl = null; } return; }
+        if (!pilotEl) {
+          const card = document.getElementById('card-mp');
+          if (!card) return;
+          pilotEl = mk('p'); pilotEl.id = 'pilot-light-line';
+          card.appendChild(pilotEl);
+        }
+        pilotEl.innerHTML = CANDLE;
+        pilotEl.appendChild(mk('span', null, text));
+      }
+      function pilotFetch() {
+        if (!BP.feature('pilot_light')) { pilotPaint(null); return; }
+        fetch('/pilot-light', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null))
+          .then(j => pilotPaint(BP.feature('pilot_light') ? pilotText(j) : null)).catch(() => {});
+      }
+      BP.pilotText = pilotText; // for tests and the console
+
+      // The switches can flip while connected.
+      let wasPilot = false, wasSqueak = false;
+      window.addEventListener('bp:features', () => {
+        const p = BP.feature('pilot_light');
+        if (p !== wasPilot) {
+          wasPilot = p;
+          if (p) { pilotFetch(); if (!pilotTimer) pilotTimer = setInterval(pilotFetch, 10 * 60 * 1000); }
+          else { if (pilotTimer) { clearInterval(pilotTimer); pilotTimer = null; } pilotPaint(null); }
+        }
+        const sq = BP.feature('squeaky_button');
+        if (sq !== wasSqueak) {
+          wasSqueak = sq;
+          if (sq) { if (!squeakTimer) squeakTimer = setInterval(squeakSync, 200); }
+          else if (squeakTimer) { clearInterval(squeakTimer); squeakTimer = null; }
+          squeakSync();
+        }
+        if (!BP.feature('rarity_stamp')) unstampAll();
+        if (!BP.feature('bomb_lines') && bubble) { bubble.remove(); bubble = null; }
+        if (!BP.feature('tab_whisper') && BP.setTitleWhisper) BP.setTitleWhisper(false);
       });
     })();
   </script>

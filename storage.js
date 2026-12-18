@@ -311,6 +311,14 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_created ON duel_results (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_pair ON duel_results (LEAST(winner_id, loser_id), GREATEST(winner_id, loser_id), created_at DESC)`,
+  // Batch 99: The Pilot Light. One row (id 1): when the unbroken run of hours
+  // with a finished room game began, and the last such hour.
+  `CREATE TABLE IF NOT EXISTS pilot_light (
+    id INTEGER PRIMARY KEY,
+    since TIMESTAMPTZ,
+    last_hour BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -989,6 +997,37 @@ function createPgBackend(url) {
     },
     async getFeatureFlags() {
       return (await pool.query(`SELECT name, state FROM feature_flags`)).rows;
+    },
+    // ── Batch 99: The Pilot Light ──
+    async getPilotLight() {
+      const r = (await pool.query(`SELECT since, last_hour FROM pilot_light WHERE id = 1`)).rows[0];
+      return r ? { since: r.since, lastHour: r.last_hour != null ? Number(r.last_hour) : null } : null;
+    },
+    async setPilotLight({ since, lastHour }) {
+      await pool.query(
+        `INSERT INTO pilot_light (id, since, last_hour) VALUES (1, $1, $2)
+         ON CONFLICT (id) DO UPDATE SET since = EXCLUDED.since, last_hour = EXCLUDED.last_hour, updated_at = now()`,
+        [since != null ? new Date(since) : null, lastHour]);
+    },
+    // Boot only, when nothing is saved: the hours (newest first) of the last 60
+    // days that had a room game word, as a stand-in for game ends. One read on
+    // its own connection with a statement timeout, never on a game path.
+    async pilotLightHours() {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SET LOCAL statement_timeout = 8000`);
+        const r = await c.query(`
+          SELECT DISTINCT floor(extract(epoch FROM played_at) / 3600)::bigint AS h
+          FROM word_events
+          WHERE played_at > now() - interval '60 days' AND mode IN ('multiplayer', 'scramble', 'sabotage')
+          ORDER BY h DESC`);
+        await c.query('COMMIT');
+        return r.rows.map(x => Number(x.h));
+      } catch (err) {
+        try { await c.query('ROLLBACK'); } catch (e) {}
+        throw err;
+      } finally { c.release(); }
     },
     async setFeatureFlag(name, state) {
       await pool.query(
@@ -2022,6 +2061,7 @@ function emptyCareer() {
 }
 
 function createMemoryBackend() {
+  let memPilot = null; // batch 99: The Pilot Light
   // The pre-database daily board, verbatim in behavior: one day's entries
   // keyed by sessionId, wiped when the UTC day rolls over.
   let board = { dateInt: 0, entries: new Map() };
@@ -2107,6 +2147,10 @@ function createMemoryBackend() {
     async adminLog() { return []; },
     async adminHandle() { return false; },
     async getFeatureFlags() { return []; },
+    // Batch 99: The Pilot Light, kept in memory only.
+    async getPilotLight() { return memPilot; },
+    async setPilotLight(v) { memPilot = { since: v.since, lastHour: v.lastHour }; },
+    async pilotLightHours() { return []; },
     async setFeatureFlag() { return false; },
     // Batch 93: duel rating is postgres-only (no accounts without a database).
     async recordDuelResult() { return null; },
