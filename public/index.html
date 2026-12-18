@@ -3730,6 +3730,19 @@
     .dins-curve-wrap { position: relative; padding-bottom: 18px; }
     .dins-you { position: absolute; bottom: 0; transform: translateX(-50%); font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: var(--text); white-space: nowrap; }
     .dins-sub { color: var(--text-muted); font-size: 13px; margin: -6px 0 12px; }
+    /* Batch 96: Daily score chart v2 (preview switch daily_chart_v2). Bars on a
+       fixed axis for the day, your bar in the primary color with YOU above it. */
+    .dc2-chart { position: relative; padding-top: 18px; }
+    .dc2-bars { display: flex; align-items: flex-end; gap: 2px; height: 84px; border-bottom: 1px solid var(--border); }
+    .dc2-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+    .dc2-bar { position: relative; width: 100%; min-height: 1px; background: var(--text-muted); opacity: 0.45; border-radius: 2px 2px 0 0; }
+    .dc2-bar.empty { opacity: 0; }
+    .dc2-bar.me { background: var(--primary); opacity: 1; min-height: 3px; }
+    .dc2-you { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 2px; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: var(--text); white-space: nowrap; }
+    .dc2-you.first { left: 0; transform: none; }
+    .dc2-you.last { left: auto; right: 0; transform: none; }
+    .dc2-axis { display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .dc2-axis .dc2-name { font-size: 11px; letter-spacing: 0.5px; text-transform: lowercase; }
     #daily-rounds { max-width: 560px; margin: 0 auto 30px; text-align: left; }
     .drd-row { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--surface); }
     .drd-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; background: none; border: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
@@ -10604,7 +10617,8 @@
         if (seq !== dailyInsightsSeq) return;
         if (state.date && data.date && data.date !== state.date) return; // day rolled over
         if (!data.curve) return;
-        renderDailyCurve(data.curve);
+        if (BP.feature('daily_chart_v2') && data.curve2) renderDailyChartV2(data.curve2); // batch 96
+        else renderDailyCurve(data.curve);
         renderDailyRounds(data.rounds || [], data.mine || []);
         const pct = dailyPercentile(data.curve);
         if (pct != null && pct >= 50 && dailyCopyBtn._shareText) { // brag line only when it is one
@@ -10665,6 +10679,47 @@
         you.style.left = `clamp(14px, ${(x / W * 100).toFixed(1)}%, calc(100% - 14px))`;
         wrap.appendChild(you);
         dailyCurveEl.appendChild(wrap);
+      }
+      dailyCurveEl.hidden = false;
+    }
+    // Batch 96: chart v2. One factual line, then bars on the day's fixed axis
+    // (hidden until enough players have finished).
+    function renderDailyChartV2(c) {
+      dailyCurveEl.innerHTML = '';
+      const fmt = (n) => Number(n).toLocaleString();
+      const line = document.createElement('div'); line.className = 'dins-line';
+      let text = `You scored ${fmt(c.score)}.`;
+      if (c.players <= 1) text += ' You are the first to finish today.';
+      else if (c.under != null) text += ` Most players scored under ${fmt(c.under)}.`;
+      else if (c.over != null) text += ` Half or more of the players scored ${fmt(c.over)} or more.`;
+      line.textContent = text;
+      dailyCurveEl.appendChild(line);
+      if (Array.isArray(c.bins) && c.bins.length) {
+        const top = Math.max(...c.bins, 1);
+        const chart = document.createElement('div'); chart.className = 'dc2-chart';
+        chart.setAttribute('role', 'img');
+        chart.setAttribute('aria-label', `Scores of ${c.players} players today, from 0 to ${c.max} and over, with your score of ${c.score} marked`);
+        const bars = document.createElement('div'); bars.className = 'dc2-bars';
+        c.bins.forEach((v, i) => {
+          const col = document.createElement('div'); col.className = 'dc2-col';
+          const bar = document.createElement('div');
+          bar.className = 'dc2-bar' + (i === c.you ? ' me' : '') + (!v && i !== c.you ? ' empty' : '');
+          bar.style.height = (v / top * 100).toFixed(1) + '%';
+          if (i === c.you) {
+            const you = document.createElement('span'); you.textContent = 'YOU';
+            you.className = 'dc2-you' + (i === 0 ? ' first' : i === c.bins.length - 1 ? ' last' : ''); // keep the label inside the chart at the edges
+            bar.appendChild(you);
+          }
+          col.appendChild(bar); bars.appendChild(col);
+        });
+        chart.appendChild(bars);
+        const axis = document.createElement('div'); axis.className = 'dc2-axis';
+        const a0 = document.createElement('span'); a0.textContent = '0';
+        const an = document.createElement('span'); an.className = 'dc2-name'; an.textContent = 'score';
+        const a1 = document.createElement('span'); a1.textContent = fmt(c.max) + '+';
+        axis.append(a0, an, a1);
+        chart.appendChild(axis);
+        dailyCurveEl.appendChild(chart);
       }
       dailyCurveEl.hidden = false;
     }
