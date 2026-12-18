@@ -6694,6 +6694,12 @@
     // just below). Each hangs its cross-module functions here so neither has to
     // reach into the other's closure.
     const BP = {};
+    // Batch 90: preview switch. BP.feature('name') is true when the server says this
+    // player may see that feature. Listen for 'bp:features' to react to a change.
+    BP.features = {};
+    BP.feature = (name) => BP.features[name] === true;
+    BP.setFeatures = (f) => { BP.features = (f && typeof f === 'object') ? f : {}; try { window.dispatchEvent(new CustomEvent('bp:features')); } catch (e) {} };
+    fetch('/features', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).then(v => { if (v && v.features) BP.setFeatures(v.features); }).catch(() => {});
 
     (function accountSurface(){
       const slot = document.getElementById('lh-account');
@@ -11327,6 +11333,7 @@
     // (not in the game) sees only Join Game; a joined player sees Leave Game,
     // plus Start Game if they are the host and 2+ players have joined.
     let roomQuickplay = false, roomGamesPlayed = 0; // batch 85: from room_updated
+    socket.on('features', (f) => BP.setFeatures(f)); // batch 90
     socket.on('seat_refused', (message) => { if (BP.notice) BP.notice(String(message || ''), 5000); }); // batch 85
     function applyLobbyButtons() {
       joinGameBtn.style.display  = myInGame ? 'none' : 'inline-block';

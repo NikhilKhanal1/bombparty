@@ -82,7 +82,7 @@
 (() => {
   const main = document.getElementById('main');
   const nav = document.getElementById('nav');
-  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['rarity', 'Rarity'], ['log', 'Log']];
+  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['rarity', 'Rarity'], ['features', 'Features'], ['log', 'Log']];
   let tab = (location.hash || '#overview').slice(1);
   if (!TABS.some(t => t[0] === tab)) tab = 'overview';
   let counts = { reports: 0, feedback: 0 };
@@ -560,6 +560,32 @@
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           return tr;
         }));
+      } else if (tab === 'features') {
+        // Batch 90: preview switch. Off, Preview (admins only, on the live site) or On (everyone).
+        const d = await api('/admin/api/features'); if (stale()) return;
+        main.innerHTML = '';
+        main.appendChild(el('p', 'muted', 'New things players can see or hear start Off. Preview shows a feature to you only, on the live site. On releases it to everyone. Changes apply at once, with no restart.'));
+        const tbl = el('table');
+        (d.features || []).forEach((f) => {
+          const tr = el('tr');
+          const name = td(''); name.appendChild(el('div', '', f.label)); if (f.note) name.appendChild(el('div', 'muted', f.note));
+          tr.appendChild(name);
+          const cell = td('');
+          [['off', 'Off'], ['preview', 'Preview (only you)'], ['on', 'On for everyone']].forEach(([st, label]) => {
+            const b = el('button', '', label); b.type = 'button';
+            b.disabled = f.state === st;
+            if (f.state === st) b.style.fontWeight = '700';
+            b.style.marginRight = '6px';
+            b.addEventListener('click', async () => {
+              if (st === 'on' && !confirm('Release "' + f.label + '" to every player now?')) return;
+              try { await api('/admin/api/feature', { name: f.name, state: st }); load(); } catch (e) { alert(e.message); }
+            });
+            cell.appendChild(b);
+          });
+          tr.appendChild(cell);
+          tbl.appendChild(tr);
+        });
+        main.appendChild(tbl);
       } else if (tab === 'rarity') {
         // Batch 81: living rarity. Biggest movers, applied today and as a dry run.
         const d = await api('/admin/api/live-rarity'); if (stale()) return;

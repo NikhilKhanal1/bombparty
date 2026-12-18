@@ -1676,6 +1676,71 @@ function requireAdmin(req, res) {
   return uid;
 }
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+
+// ── Preview switch (batch 90) ────────────────────────────────────────────────
+// Anything new that players can see or hear is registered here and starts 'off'.
+// 'preview' shows it to admin accounts only, on the live site; 'on' releases it
+// to everyone. Gate with featureOn(name, uid) on the server and BP.feature(name)
+// in the client. BP_FEATURES="name=on,other=preview" sets states for tests and
+// local runs, and wins over the saved state at boot (production does not set it).
+const FEATURE_DEFS = [
+  { name: 'nuke', label: 'Distant Thunder (Nuke words)', note: 'A secret list of Nuke words. Playing one marks the room and sends a far-off rumble to everyone on the site.' },
+  { name: 'secret_trophies', label: 'Secret trophies', note: 'Quirky hidden trophies on the Trophy Case shelf, shown as blank silhouettes until earned.' },
+  { name: 'duel_rating', label: 'Duel rating and leaderboard', note: 'A visible rating for 1v1 duels, with a leaderboard.' },
+  { name: 'the_well', label: 'The Well (held prompt)', note: 'A room setting: the prompt stays until someone fails it.' },
+  { name: 'right_there', label: 'It Was Right There', note: 'After you explode, the game shows one word that would have worked.' },
+];
+const FEATURE_STATES = ['off', 'preview', 'on'];
+const featureState = new Map(FEATURE_DEFS.map(f => [f.name, 'off']));
+const featureFromEnv = new Set();
+for (const part of String(process.env.BP_FEATURES || '').split(',')) {
+  const [n, st] = part.split('=').map(x => (x || '').trim());
+  if (featureState.has(n) && FEATURE_STATES.includes(st)) { featureState.set(n, st); featureFromEnv.add(n); }
+}
+function featureOn(name, uid) {
+  const st = featureState.get(name);
+  return st === 'on' || (st === 'preview' && uid != null && ADMIN_USER_IDS.has(Number(uid)));
+}
+function featuresFor(uid) {
+  const out = {};
+  for (const f of FEATURE_DEFS) if (featureOn(f.name, uid)) out[f.name] = true;
+  return out;
+}
+async function loadFeatureFlags() {
+  try {
+    for (const r of await storage.getFeatureFlags()) {
+      if (featureState.has(r.name) && FEATURE_STATES.includes(r.state) && !featureFromEnv.has(r.name)) featureState.set(r.name, r.state);
+    }
+  } catch (err) { console.error('feature flags load failed:', err.message); }
+}
+function pushFeatures() {
+  for (const s of io.sockets.sockets.values()) s.emit('features', featuresFor(s.data.uid));
+}
+app.get('/features', (req, res) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  res.set('Cache-Control', 'no-store');
+  res.json({ features: featuresFor(sess ? sess.uid : null) });
+});
+app.get('/admin/api/features', (req, res) => {
+  if (requireAdmin(req, res) == null) return;
+  res.json({ features: FEATURE_DEFS.map(f => ({ name: f.name, label: f.label, note: f.note || '', state: featureState.get(f.name) })) });
+});
+app.post('/admin/api/feature', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const b = req.body || {};
+  const name = String(b.name || ''), state = String(b.state || '');
+  if (!featureState.has(name) || !FEATURE_STATES.includes(state)) return res.status(400).json({ error: 'bad feature or state' });
+  try {
+    if (storage.name === 'postgres') {
+      await storage.setFeatureFlag(name, state);
+      await storage.adminLogAction({ adminId, action: 'feature_' + state, targetUserId: null, detail: { name } }).catch(() => {});
+    }
+    featureState.set(name, state);
+    pushFeatures();
+    res.json({ ok: true, name, state });
+  } catch (err) { console.error('feature set failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
 const adminRead = (fn) => async (req, res) => {
   if (requireAdmin(req, res) == null) return;
   if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
@@ -2174,6 +2239,7 @@ storage.init().then(async () => {
     // Batch 57: idempotent cleanup of signature words that are no longer playable.
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
+    await loadFeatureFlags(); // batch 90
     // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
     try {
       const overrides = await storage.getWordOverrides();
@@ -3703,6 +3769,7 @@ io.on('connection', (socket) => {
   if (socket.data.uid != null) socket.data.uid = Number(socket.data.uid);
   presenceAdd(socket.data.uid, socket.id); // batch 63
   loadSocketBlocks(socket); // batch 84
+  socket.emit('features', featuresFor(socket.data.uid)); // batch 90
   socket.emit('sabotage_online', { count: sabotageOnlineCount() }); // correct landing card at once
 
   // Clients on the landing page subscribe to the public lobby feed.

@@ -174,6 +174,12 @@ const MIGRATIONS = [
     detail JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  // Batch 90: preview switch. state is 'off' | 'preview' (admins only) | 'on' (everyone).
+  `CREATE TABLE IF NOT EXISTS feature_flags (
+    name TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
   // Batch 76: admin word decisions layered on top of the dictionary files.
   `CREATE TABLE IF NOT EXISTS word_overrides (
     word TEXT PRIMARY KEY,
@@ -921,6 +927,15 @@ function createPgBackend(url) {
         SELECT l.id, l.action, l.target_user_id, l.detail, l.created_at, a.display_name AS target_name
         FROM admin_log l LEFT JOIN accounts a ON a.id = l.target_user_id
         ORDER BY l.created_at DESC LIMIT 100`)).rows;
+    },
+    async getFeatureFlags() {
+      return (await pool.query(`SELECT name, state FROM feature_flags`)).rows;
+    },
+    async setFeatureFlag(name, state) {
+      await pool.query(
+        `INSERT INTO feature_flags (name, state) VALUES ($1, $2)
+         ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`, [name, state]);
+      return true;
     },
     async getWordOverrides() {
       return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
@@ -1887,6 +1902,8 @@ function createMemoryBackend() {
     async adminFeedback() { return []; },
     async adminLog() { return []; },
     async adminHandle() { return false; },
+    async getFeatureFlags() { return []; },
+    async setFeatureFlag() { return false; },
     async getWordOverrides() { return []; },
     async setWordOverride() { return false; },
     async getFeedbackRow() { return null; },
