@@ -20,49 +20,50 @@
 
 // Icons: same technique as the twelve shelf trophies in public/index.html
 // (16 x 16 grid, rects only, roles base/shade/hi/bg, one palette family each).
+// Two families are new and use theme variables only: 'stone' and 'bomb' (the logo's bomb).
 const DEFS = [
   { id: 's01', key: 'on_brand', name: 'On Brand', note: 'you said the thing.',
-    icon: { f: 'volume', r: [[5, 6, 7, 8, 'base'], [4, 7, 9, 6, 'base'], [9, 3, 2, 3, 'shade'], [11, 1, 2, 2, 'hi'], [6, 8, 1, 2, 'hi']] } },
+    icon: { f: 'bomb', r: [[5, 5, 6, 10, 'base'], [3, 7, 10, 6, 'base'], [4, 6, 8, 8, 'base'], [6, 3, 4, 2, 'shade'], [9, 1, 2, 2, 'shade'], [11, 0, 2, 2, 'hi']] } },
   { id: 's02', key: 'y_not', name: 'Y Not', note: 'vowels are optional, apparently.',
     icon: { f: 'unique', r: [[3, 2, 3, 4, 'base'], [10, 2, 3, 4, 'base'], [4, 6, 8, 2, 'base'], [6, 8, 4, 6, 'base'], [3, 2, 1, 1, 'hi']] } },
   { id: 's03', key: 'palindrome', name: 'There and Back', note: 'same both ways. checked twice.',
-    icon: { f: 'speed', r: [[2, 4, 9, 2, 'base'], [10, 2, 2, 6, 'base'], [12, 4, 2, 2, 'base'], [5, 11, 9, 2, 'base'], [4, 9, 2, 6, 'base'], [2, 11, 2, 2, 'base']] } },
+    icon: { f: 'volume', r: [[1, 3, 2, 10, 'base'], [3, 8, 3, 5, 'base'], [3, 10, 2, 1, 'bg'], [13, 3, 2, 10, 'base'], [10, 8, 3, 5, 'base'], [11, 10, 2, 1, 'bg'], [7, 2, 2, 5, 'shade'], [7, 9, 2, 5, 'shade']] } },
   { id: 's04', key: 'self_titled', name: 'Self-Titled', note: 'subtle.',
-    icon: { f: 'streak', r: [[2, 3, 12, 10, 'base'], [2, 7, 12, 4, 'hi'], [4, 8, 6, 1, 'base'], [9, 9, 2, 1, 'base']] } },
+    icon: { f: 'streak', r: [[2, 3, 12, 10, 'base'], [3, 7, 10, 5, 'hi'], [5, 4, 6, 1, 'hi'], [4, 9, 2, 2, 'base'], [7, 9, 2, 2, 'base'], [10, 9, 2, 2, 'base']] } },
   { id: 's05', key: 'copycat', name: 'Copycat', note: 'theirs, but longer.',
     icon: { f: 'streak', r: [[3, 2, 3, 3, 'base'], [10, 2, 3, 3, 'base'], [3, 4, 10, 9, 'base'], [5, 7, 2, 2, 'bg'], [9, 7, 2, 2, 'bg'], [7, 10, 2, 1, 'shade']] } },
   { id: 's06', key: 'long_way', name: 'The Long Way Round', note: 'two letters would have done.',
-    icon: { f: 'daily', r: [[3, 2, 2, 9, 'base'], [3, 2, 10, 2, 'base'], [11, 2, 2, 8, 'base'], [9, 9, 6, 2, 'base'], [10, 11, 4, 1, 'base'], [11, 12, 2, 1, 'base'], [2, 12, 4, 2, 'base'], [7, 13, 1, 1, 'base'], [9, 13, 1, 1, 'base']] } },
+    icon: { f: 'daily', r: [[1, 12, 13, 2, 'base'], [12, 4, 2, 8, 'base'], [5, 4, 7, 2, 'base'], [5, 4, 2, 5, 'base'], [3, 8, 6, 2, 'base']] } },
   { id: 's07', key: 'first_discovery', name: 'First Discovery', note: 'nobody had played it. now somebody has.',
     icon: { f: 'streak', r: [[5, 2, 1, 11, 'shade'], [6, 2, 7, 5, 'base'], [2, 13, 12, 2, 'shade'], [6, 2, 2, 1, 'hi']] } },
   { id: 's08', key: 'snooze', name: 'Snooze', note: 'double z. well rested.',
-    icon: { f: 'speed', r: [[1, 7, 8, 2, 'base'], [6, 9, 3, 2, 'base'], [3, 11, 3, 2, 'base'], [1, 13, 8, 2, 'base'], [10, 1, 5, 1, 'base'], [13, 2, 1, 1, 'base'], [12, 3, 1, 1, 'base'], [11, 4, 1, 1, 'base'], [10, 5, 5, 1, 'base']] } },
+    icon: { f: 'speed', r: [[1, 7, 8, 2, 'base'], [6, 9, 3, 2, 'base'], [3, 11, 3, 2, 'base'], [1, 13, 8, 2, 'base'], [10, 1, 6, 2, 'base'], [13, 3, 2, 1, 'base'], [11, 4, 2, 1, 'base'], [10, 5, 6, 2, 'base']] } },
   { id: 's09', key: 'close_shave', name: 'Close Shave', note: '0.3 seconds is plenty.',
-    icon: { f: 'volume', r: [[1, 4, 14, 8, 'base'], [1, 4, 2, 1, 'bg'], [13, 4, 2, 1, 'bg'], [1, 11, 2, 1, 'bg'], [13, 11, 2, 1, 'bg'], [4, 7, 8, 2, 'bg'], [7, 6, 2, 4, 'bg'], [3, 4, 10, 1, 'shade'], [3, 11, 10, 1, 'shade']] } },
+    icon: { f: 'bomb', r: [[12, 3, 4, 12, 'base'], [10, 5, 2, 8, 'base'], [8, 8, 2, 3, 'shade'], [7, 9, 1, 1, 'shade'], [4, 8, 3, 3, 'hi'], [5, 6, 1, 2, 'hi'], [5, 11, 1, 2, 'hi'], [2, 9, 2, 1, 'hi']] } },
   { id: 's10', key: 'rough_start', name: 'Rough Start', note: 'it got better.',
-    icon: { f: 'streak', r: [[1, 5, 14, 6, 'base'], [6, 5, 4, 6, 'shade'], [3, 7, 1, 1, 'hi'], [3, 9, 1, 1, 'hi'], [12, 7, 1, 1, 'hi'], [12, 9, 1, 1, 'hi']] } },
+    icon: { f: 'streak', r: [[3, 2, 10, 12, 'base'], [3, 12, 10, 2, 'shade'], [1, 6, 14, 3, 'hi'], [6, 6, 1, 3, 'shade'], [9, 6, 1, 3, 'shade'], [3, 7, 1, 1, 'base'], [12, 7, 1, 1, 'base']] } },
   { id: 's11', key: 'typo_artist', name: 'Typo Artist', note: 'sixth time lucky.',
-    icon: { f: 'unique', r: [[4, 4, 11, 8, 'base'], [2, 6, 2, 4, 'base'], [1, 7, 1, 2, 'base'], [7, 6, 1, 1, 'bg'], [10, 6, 1, 1, 'bg'], [8, 7, 2, 2, 'bg'], [7, 9, 1, 1, 'bg'], [10, 9, 1, 1, 'bg']] } },
+    icon: { f: 'unique', r: [[5, 3, 10, 10, 'base'], [3, 5, 2, 6, 'base'], [1, 7, 2, 2, 'base'], [7, 5, 2, 2, 'bg'], [11, 5, 2, 2, 'bg'], [9, 7, 2, 2, 'bg'], [7, 9, 2, 2, 'bg'], [11, 9, 2, 2, 'bg']] } },
   { id: 's12', key: 'great_minds', name: 'Great Minds', note: 'someone got there first.',
-    icon: { f: 'leg', r: [[5, 1, 10, 7, 'shade'], [12, 8, 2, 2, 'shade'], [1, 6, 10, 7, 'base'], [2, 13, 2, 2, 'base'], [3, 8, 2, 1, 'hi']] } },
+    icon: { f: 'leg', r: [[7, 1, 8, 8, 'shade'], [1, 7, 8, 8, 'base'], [9, 3, 4, 1, 'bg'], [10, 4, 2, 2, 'bg'], [3, 9, 4, 1, 'bg'], [4, 10, 2, 3, 'bg'], [2, 8, 1, 1, 'hi']] } },
   { id: 's13', key: 'unlucky_13', name: 'Unlucky 13', note: 'out on round 13. of course.',
-    icon: { f: 'unique', r: [[3, 3, 2, 10, 'base'], [1, 4, 2, 2, 'base'], [8, 3, 6, 2, 'base'], [12, 3, 2, 10, 'base'], [9, 7, 4, 2, 'base'], [8, 11, 6, 2, 'base']] } },
+    icon: { f: 'unique', r: [[3, 3, 2, 10, 'base'], [1, 4, 2, 2, 'base'], [1, 11, 6, 2, 'base'], [8, 3, 6, 2, 'base'], [12, 3, 2, 10, 'base'], [9, 7, 4, 2, 'base'], [8, 11, 6, 2, 'base']] } },
   { id: 's14', key: 'photo_finish', name: 'Photo Finish', note: 'one life was enough.',
-    icon: { f: 'volume', r: [[1, 5, 14, 9, 'base'], [5, 3, 4, 2, 'base'], [5, 7, 6, 5, 'bg'], [6, 8, 4, 3, 'shade'], [12, 6, 2, 1, 'hi']] } },
+    icon: { f: 'volume', r: [[3, 2, 1, 13, 'shade'], [4, 2, 9, 6, 'base'], [7, 2, 3, 2, 'bg'], [4, 4, 3, 2, 'bg'], [10, 4, 3, 2, 'bg'], [7, 6, 3, 2, 'bg'], [2, 0, 3, 2, 'hi']] } },
   { id: 's15', key: 'hot_potato', name: 'Hot Potato', note: 'nobody held it for long.',
     icon: { f: 'leg', r: [[3, 8, 10, 6, 'base'], [2, 9, 12, 4, 'base'], [5, 7, 6, 1, 'base'], [5, 10, 1, 1, 'shade'], [9, 12, 1, 1, 'shade'], [10, 9, 1, 1, 'shade'], [5, 2, 1, 3, 'shade'], [8, 1, 1, 3, 'shade'], [11, 2, 1, 3, 'shade']] } },
   { id: 's16', key: 'nice', name: 'Nice.', note: '69. no further comment.',
-    icon: { f: 'daily', r: [[5, 7, 9, 7, 'base'], [6, 2, 3, 5, 'base'], [2, 8, 2, 6, 'shade'], [10, 9, 4, 1, 'shade'], [10, 11, 4, 1, 'shade']] } },
+    icon: { f: 'daily', r: [[1, 3, 2, 10, 'base'], [3, 3, 4, 2, 'base'], [3, 8, 4, 5, 'base'], [4, 10, 2, 1, 'bg'], [13, 4, 2, 10, 'base'], [9, 12, 4, 2, 'base'], [9, 4, 4, 5, 'base'], [10, 6, 2, 1, 'bg']] } },
   { id: 's17', key: 'midnight_oil', name: 'Midnight Oil', note: 'the day changed. you did not notice.',
     icon: { f: 'leg', r: [[6, 7, 4, 7, 'base'], [7, 2, 2, 4, 'shade'], [7, 4, 1, 1, 'hi'], [4, 14, 8, 1, 'shade']] } },
   { id: 's18', key: 'good_sport', name: 'Good Sport', note: 'said gg and meant it. probably.',
-    icon: { f: 'daily', r: [[3, 3, 4, 2, 'base'], [9, 3, 4, 2, 'base'], [2, 5, 12, 4, 'base'], [4, 9, 8, 2, 'base'], [6, 11, 4, 2, 'base'], [7, 13, 2, 1, 'base'], [4, 5, 1, 2, 'hi']] } },
+    icon: { f: 'volume', r: [[5, 4, 6, 6, 'base'], [5, 8, 6, 2, 'shade'], [2, 10, 12, 2, 'base'], [6, 5, 1, 2, 'hi'], [13, 3, 1, 2, 'base'], [14, 6, 1, 1, 'base']] } },
   { id: 's19', key: 'full_house', name: 'Full House', note: 'sixteen seats, all taken.',
-    icon: { f: 'streak', r: [[7, 1, 2, 2, 'shade'], [5, 3, 6, 2, 'shade'], [3, 5, 10, 2, 'shade'], [4, 7, 8, 7, 'base'], [7, 10, 2, 4, 'bg']] } },
+    icon: { f: 'streak', r: [[2, 2, 11, 11, 'base'], [4, 2, 1, 11, 'bg'], [7, 2, 1, 11, 'bg'], [10, 2, 1, 11, 'bg'], [2, 4, 11, 1, 'bg'], [2, 7, 11, 1, 'bg'], [2, 10, 11, 1, 'bg']] } },
   { id: 's20', key: 'rock', name: "It's a rock.", note: 'attendance confirmed',
     icon: { f: 'stone', r: [[4, 8, 9, 5, 'base'], [3, 9, 11, 3, 'base'], [5, 7, 6, 1, 'base'], [4, 12, 9, 1, 'shade']] } },
   { id: 's21', key: 'wrong_box', name: 'Wrong Box', note: 'so close. wrong box.',
-    icon: { f: 'volume', r: [[1, 4, 14, 9, 'base'], [2, 5, 2, 1, 'shade'], [4, 6, 2, 1, 'shade'], [6, 7, 4, 1, 'shade'], [10, 6, 2, 1, 'shade'], [12, 5, 2, 1, 'shade']] } },
+    icon: { f: 'volume', r: [[8, 7, 7, 7, 'shade'], [9, 8, 5, 5, 'bg'], [1, 9, 5, 5, 'base'], [2, 5, 1, 2, 'base'], [4, 4, 1, 3, 'base'], [2, 10, 1, 1, 'hi']] } },
 ];
 const BY_KEY = new Map(DEFS.map(d => [d.key, d]));
 const BY_ID = new Map(DEFS.map(d => [d.id, d]));
@@ -74,7 +75,7 @@ const GG = /^gg(s|wp| wp)?[.!]*$/i;
 const isGg = text => GG.test(String(text || '').trim());
 
 // The quirks one accepted word can set off on its own.
-// w: { word, prompt, name, msLeft, rejectsThisTurn }
+// w: { word, prompt, msLeft, rejectsThisTurn }
 function wordSecrets(w) {
   const out = [];
   const word = String(w.word || '').toLowerCase();
@@ -82,13 +83,16 @@ function wordSecrets(w) {
   if (word === 'bomb' || word === 'fuse' || word === 'party') out.push('on_brand');
   if (!/[aeiou]/.test(word)) out.push('y_not');
   if (isPalindrome(word)) out.push('palindrome');
-  const name = lettersOnly(w.name);
-  if (name.length >= 3 && word.includes(name)) out.push('self_titled');
   if (String(w.prompt || '').length === 2 && word.length >= 15) out.push('long_way');
   if (word.includes('zz')) out.push('snooze');
   if (Number.isFinite(w.msLeft) && w.msLeft < 300) out.push('close_shave');
   if (Number(w.rejectsThisTurn) >= 5) out.push('typo_artist');
   return out;
+}
+// Self-Titled: the word contains the ACCOUNT's display name (letters only, four or more).
+function isSelfTitled(word, accountName) {
+  const name = lettersOnly(accountName);
+  return name.length >= 4 && String(word || '').toLowerCase().includes(name);
 }
 // CAT then CATALOG: the word swallows the previous player's whole word.
 const isCopycat = (word, prevWord) => !!prevWord && word.length > prevWord.length && word.includes(prevWord);
@@ -114,17 +118,21 @@ function countIdentities(seats) {
 
 // What the shelf gets: earned secrets only, oldest first, each with its name,
 // small print and icon. Nothing about the ones not earned, not even a count.
-function shelf(earnedRows) {
+// The stored id (s01..s21) never leaves the server: it would give away how many
+// there are. Each card carries `key`, whatever opaque string keyOf makes of the id.
+function shelf(earnedRows, keyOf) {
   const out = [];
   for (const r of earnedRows || []) {
     const d = BY_ID.get(r.id);
-    if (d && r.earned_at) out.push({ id: d.id, name: d.name, note: d.note, earned_at: r.earned_at, icon: d.icon });
+    if (d && r.earned_at) out.push({ key: String(keyOf(d.id)), name: d.name, note: d.note, earned_at: r.earned_at, icon: d.icon });
   }
-  out.sort((a, b) => new Date(a.earned_at) - new Date(b.earned_at) || (a.id < b.id ? -1 : 1));
+  out.sort((a, b) => new Date(a.earned_at) - new Date(b.earned_at) || (a.key < b.key ? -1 : 1));
   return out;
 }
 
 const FULL_HOUSE_SEATS = 16;
+const FULL_HOUSE_ACCOUNTS = 8;
+const NAME_TTL_MS = 10 * 60 * 1000;
 const HOT_POTATO_MS = 2000;
 const GG_WINDOW_MS = 15 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -139,10 +147,12 @@ function createSecrets({
   cacheMax = 5000,              // accounts whose earned ids are remembered
   seenMax = 20000,              // words known to have been played before
   retryMs = 5000, maxTries = 3,
+  afkRetire = 3,                // consecutive silent turns after which the game calls a seat "away"
 } = {}) {
   const enabled = !!storage && storage.name === 'postgres' && typeof storage.secretAward === 'function';
   const known = new Map();      // uid -> Set of ids already tried (earned, or being written)
   const seenWords = new Set();  // words that are certainly not new to the site
+  const names = new Map();      // uid -> { name, at, wait }: account display names, read off the turn
   const queue = [];
   let working = false, dropped = 0;
   const stats = { ops: 0, awarded: 0, failed: 0 };
@@ -210,17 +220,39 @@ function createSecrets({
     if (wasSeen || knownSet(uid).has(id)) return;
     push({ run: async () => { if (await storage.secretWordIsNew(word, String(gameId))) award(uid, 'first_discovery'); } });
   }
+  // Self-Titled goes by the account's own display name, never the nickname a
+  // client sent with a room or a Daily. The name is read once per account every
+  // ten minutes, through the queue; words played while it loads are checked after.
+  function checkSelfTitled(uid, word) {
+    if (!enabled || !okUid(Number(uid)) || word.length < 4) return;
+    uid = Number(uid);
+    if (knownSet(uid).has(BY_KEY.get('self_titled').id)) return;
+    const c = names.get(uid);
+    if (c && c.wait) { if (c.wait.length < 20) c.wait.push(word); return; }
+    if (c && now() - c.at < NAME_TTL_MS) { if (isSelfTitled(word, c.name)) award(uid, 'self_titled'); return; }
+    if (names.size >= cacheMax) names.delete(names.keys().next().value);
+    const entry = { name: null, at: now(), wait: [word] };
+    names.set(uid, entry);
+    push({
+      run: async () => {
+        entry.name = await storage.secretAccountName(uid);
+        const words = entry.wait; entry.wait = null; entry.at = now();
+        if (words.some(w => isSelfTitled(w, entry.name))) award(uid, 'self_titled');
+      },
+      undo: () => { if (names.get(uid) === entry) names.delete(uid); },
+    });
+  }
   function noteSeen(word) {
     if (seenWords.size >= seenMax) seenWords.clear();
     seenWords.add(word);
   }
 
   const safe = fn => (...args) => { try { return fn(...args); } catch (err) { log('secret trophies failed:', err && err.message); } };
-  const st = p => p.sec || (p.sec = { turns: 0, rough: false, rej: 0, box: 0, photo: null });
+  const st = p => p.sec || (p.sec = { turns: 0, rough: false, rej: 0, tries: 0, box: 0, photo: null });
   const fair = game => !!(game && game.sec && game.sec.fair);
   function wordHits(p, word, prompt, msLeft, rejects, gameId) {
-    for (const key of wordSecrets({ word, prompt, name: p.name, msLeft, rejectsThisTurn: rejects })) award(p.userId, key);
-    if (p.userId != null) checkFirst(p.userId, word, gameId); else noteSeen(word);
+    for (const key of wordSecrets({ word, prompt, msLeft, rejectsThisTurn: rejects })) award(p.userId, key);
+    if (p.userId != null) { checkSelfTitled(p.userId, word); checkFirst(p.userId, word, gameId); } else noteSeen(word);
   }
   // Someone is out or has lost: a "gg" in room chat within 15 s counts.
   function markLost(room, p) {
@@ -235,7 +267,11 @@ function createSecrets({
     if (!enabled || !game) return;
     game.sec = { fair: countIdentities(game.seatIds) >= 2, prev: null, who: new Map(), potato: [], lastOut: null };
     if (!game.sec.fair) return;
-    if (game.players.length >= FULL_HOUSE_SEATS) for (const p of game.players) award(p.userId, 'full_house');
+    // Full House: sixteen seats, sixteen different people, at least eight of them signed in.
+    if (game.players.length >= FULL_HOUSE_SEATS && countIdentities(game.seatIds) >= FULL_HOUSE_SEATS
+      && new Set(game.players.map(p => p.userId).filter(u => u != null)).size >= FULL_HOUSE_ACCOUNTS) {
+      for (const p of game.players) award(p.userId, 'full_house');
+    }
   });
   // Classic: the player whose turn begins. Scramble: called once per round.
   const turnStart = safe((game) => {
@@ -253,7 +289,9 @@ function createSecrets({
   // A word the game turned down (already counted in game.turnAttempts for Classic).
   const rejected = safe((game, p, word) => {
     if (!fair(game) || !p) return;
-    if (game.mode === 'scramble') st(p).rej += 1;
+    const s = st(p);
+    s.tries += 1;
+    if (game.mode === 'scramble') s.rej += 1;
     const owner = game.sec.who.get(word);
     if (owner && owner !== p) award(p.userId, 'great_minds');
   });
@@ -304,7 +342,9 @@ function createSecrets({
         if (p.lives === 1 && s.photo && s.photo === game.sec.lastOut && game.players.includes(s.photo)) award(p.userId, 'photo_finish');
         continue;
       }
-      if (p.stats.words.length === 0 && s.turns >= 3) award(p.userId, 'rock');
+      // It's a rock.: there, trying, and still nothing. A seat the game retired as away is not there.
+      const away = Number(p.afkTimeouts || 0) >= afkRetire || Number(p.scrambleMissStreak || 0) >= afkRetire;
+      if (p.stats.words.length === 0 && s.turns >= 3 && s.tries >= 1 && !away) award(p.userId, 'rock');
       markLost(room, p); // the game is lost now, whenever they went out
     }
   });
@@ -340,7 +380,7 @@ function createSecrets({
     if (!enabled || !session) return;
     const rejects = session.secRej || 0;
     session.secRej = 0;
-    wordHits({ userId: session.userId, name: session.name }, word, prompt, timerMs - elapsedMs, rejects, session.id);
+    wordHits({ userId: session.userId }, word, prompt, timerMs - elapsedMs, rejects, session.id);
   });
   const dailyEnd = safe((session) => {
     if (!enabled || !session) return;
@@ -368,4 +408,4 @@ function createSecrets({
     _idle: idle, _stats: stats, _state: () => ({ queued: queue.length, known: known.size, seen: seenWords.size }) };
 }
 
-module.exports = { createSecrets, shelf, wordSecrets, isCopycat, isPalindrome, isGg, countIdentities, DEFS };
+module.exports = { createSecrets, shelf, wordSecrets, isSelfTitled, isCopycat, isPalindrome, isGg, countIdentities, DEFS };

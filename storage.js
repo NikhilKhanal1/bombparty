@@ -1671,8 +1671,13 @@ function createPgBackend(url) {
       );
       return r.rows.length > 0;
     },
+    // The account's own display name (Self-Titled never trusts a room nickname).
+    async secretAccountName(uid) {
+      const r = await ach().query(`SELECT display_name FROM accounts WHERE id = $1`, [uid]);
+      return r.rows[0] ? r.rows[0].display_name : null;
+    },
     async secretWordIsNew(word, gameId) {
-      const r = await ach().query(`SELECT NOT EXISTS (SELECT 1 FROM word_events WHERE word = $1 AND game_id <> $2) AS fresh`, [word, gameId]);
+      const r = await ach().query(`SELECT NOT EXISTS (SELECT 1 FROM word_events WHERE word = $1 AND game_id IS DISTINCT FROM $2) AS fresh`, [word, gameId]);
       return !!r.rows[0].fresh;
     },
     async achEarned(uid) {
@@ -1961,6 +1966,7 @@ function createMemoryBackend() {
     async achEarned() { return []; },
     async secretAward() { return false; }, // batch 92
     async secretWordIsNew() { return false; },
+    async secretAccountName() { return null; },
     async achSocial() { return { friends: 0, coPlayers: 0, friendsHere: 0 }; },
     async achHistory() { return null; },
     async achDbNow() { return new Date(); },

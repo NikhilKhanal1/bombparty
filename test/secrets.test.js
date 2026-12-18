@@ -29,6 +29,8 @@ function fakeStore() {
       return true;
     },
     async secretWordIsNew(word) { this.reads += 1; return this.freshWords.has(word); },
+    names: new Map(), nameReads: 0,
+    async secretAccountName(uid) { this.nameReads += 1; return this.names.get(uid) ?? null; },
   };
 }
 const DICT = new Set(['cat', 'catalog', 'bomb', 'rhythm', 'level', 'pizza', 'plate', 'slate', 'crate', 'grate', 'state']);
@@ -62,7 +64,7 @@ function started(S, seats, o) { const game = mkGame(seats, o); S.gameStart(game)
 
 test('secrets: the list is 21 opaque ids with dry, dash-free copy and small hand-sized icons', () => {
   assert.equal(ST.DEFS.length, 21);
-  const families = new Set(['leg', 'speed', 'streak', 'volume', 'unique', 'daily', 'stone']);
+  const families = new Set(['leg', 'speed', 'streak', 'volume', 'unique', 'daily', 'stone', 'bomb']);
   ST.DEFS.forEach((d, i) => {
     assert.equal(d.id, 's' + String(i + 1).padStart(2, '0'));
     assert.ok(d.name && d.note && d.note.length <= 48, d.id + ' copy');
@@ -82,20 +84,39 @@ test('secrets: the list is 21 opaque ids with dry, dash-free copy and small hand
   assert.equal(ST.DEFS.find(d => d.key === 'wrong_box').note, 'so close. wrong box.');
 });
 
-test('secrets: word quirks (On Brand, Y Not, There and Back, Self-Titled, The Long Way Round, Snooze)', () => {
-  const k = w => ST.wordSecrets({ prompt: 'omb', name: 'Zed', msLeft: 5000, rejectsThisTurn: 0, ...w });
+test('secrets: word quirks (On Brand, Y Not, There and Back, The Long Way Round, Snooze)', () => {
+  const k = w => ST.wordSecrets({ prompt: 'omb', msLeft: 5000, rejectsThisTurn: 0, ...w });
   for (const w of ['bomb', 'fuse', 'party']) assert.ok(k({ word: w }).includes('on_brand'), w);
   assert.ok(!k({ word: 'bombs' }).includes('on_brand'));
   assert.ok(k({ word: 'rhythm' }).includes('y_not')); assert.ok(k({ word: 'crypt' }).includes('y_not')); assert.ok(!k({ word: 'cat' }).includes('y_not'));
   assert.ok(k({ word: 'level' }).includes('palindrome')); assert.ok(k({ word: 'racecar' }).includes('palindrome')); assert.ok(!k({ word: 'lever' }).includes('palindrome'));
-  assert.ok(k({ word: 'catalog', name: 'C.a_T 99' }).includes('self_titled'), 'name letters only, any case');
-  assert.ok(!k({ word: 'catalog', name: 'At' }).includes('self_titled'), 'a name under three letters never counts');
-  assert.ok(!k({ word: 'catalog', name: '123' }).includes('self_titled'));
   assert.ok(k({ word: 'uncopyrightable', prompt: 'op' }).includes('long_way'));
   assert.ok(!k({ word: 'uncopyrightable', prompt: 'opy' }).includes('long_way'), 'two-letter prompts only');
   assert.ok(!k({ word: 'copyrightable', prompt: 'op' }).includes('long_way'), 'needs 15 letters');
   assert.ok(k({ word: 'pizza' }).includes('snooze')); assert.ok(!k({ word: 'zebra' }).includes('snooze'));
   assert.deepEqual(k({ word: 'house' }), []);
+});
+
+test('secrets: Self-Titled goes by the account name (four letters or more), never the room nickname', async () => {
+  assert.equal(ST.isSelfTitled('catalog', 'C.a_T-A 99'), true, 'name letters only, any case');
+  assert.equal(ST.isSelfTitled('catalog', 'Cat'), false, 'three letters is not enough');
+  assert.equal(ST.isSelfTitled('catalog', '1234'), false); assert.equal(ST.isSelfTitled('catalog', null), false);
+  const { S, store, has } = setup();
+  store.names.set(1, 'Slate'); store.names.set(2, 'Zed'); store.names.set(3, 'Crate!');
+  // Seat nicknames say otherwise: Ben calls himself "plate" in the room.
+  const g = started(S, [{ u: 1, d: 'a', name: 'Nobody' }, { u: 2, d: 'b', name: 'plate' }, { u: 3, d: 'c', name: 'Cy' }]);
+  let p = turn(S, g, 1); play(S, g, p, 'plate');
+  assert.equal(store.nameReads, 0, 'the name is read off the turn');
+  p = turn(S, g, 0); play(S, g, p, 'slate'); play(S, g, p, 'state'); // two words while the name loads: one read
+  p = turn(S, g, 2); play(S, g, p, 'grate');
+  await S._idle();
+  p = turn(S, g, 2); play(S, g, p, 'crate'); // name already cached
+  await S._idle();
+  assert.equal(has(1, 'self_titled'), true); assert.equal(has(2, 'self_titled'), false, 'a nickname earns nothing'); assert.equal(has(3, 'self_titled'), true);
+  assert.equal(store.nameReads, 3, 'one read per account');
+  S.dailyWord({ id: 'd9', userId: 4, name: 'pizza' }, 'pizza', 'zz', 100, 15000);
+  await S._idle();
+  assert.equal(has(4, 'self_titled'), false, 'the Daily name box does not count either');
 });
 
 test('secrets: Close Shave needs under 0.3 s left; Typo Artist needs five rejections that turn', async () => {
@@ -242,13 +263,13 @@ test('secrets: Nice. is a Daily that ends on exactly 69; Midnight Oil is a run s
 
 test('secrets: Daily words count too, with their own rejection count and fuse', async () => {
   const { S, has } = setup();
-  const s = { id: 'd1', userId: 1, name: 'Ana', score: 0 };
+  const s = { id: 'd1', userId: 1, name: 'rhythm', score: 0 };
   for (let i = 0; i < 5; i++) S.dailyReject(s);
   S.dailyWord(s, 'rhythm', 'yt', 14800, 15000);
   S.dailyWord(s, 'pizza', 'zz', 2000, 15000);
   await S._idle();
   assert.equal(has(1, 'y_not'), true); assert.equal(has(1, 'typo_artist'), true); assert.equal(has(1, 'close_shave'), true); assert.equal(has(1, 'snooze'), true);
-  assert.equal(s.secRej, 0);
+  assert.equal(s.secRej, 0); assert.equal(has(1, 'self_titled'), false);
 });
 
 test('secrets: Good Sport is "gg" in room chat within 15 s of going out or losing', async () => {
@@ -268,30 +289,39 @@ test('secrets: Good Sport is "gg" in room chat within 15 s of going out or losin
   assert.equal(has(2, 'good_sport'), true); assert.equal(has(3, 'good_sport'), false); assert.equal(has(1, 'good_sport'), false);
 });
 
-test('secrets: Full House is a game that starts with all 16 seats taken', async () => {
-  const { S, has } = setup();
-  const seats = n => Array.from({ length: n }, (_, i) => ({ u: i + 1, d: 'dev' + i }));
-  started(S, seats(15));
-  await S._idle();
-  assert.equal(has(1, 'full_house'), false);
-  started(S, seats(16));
-  await S._idle();
-  for (let u = 1; u <= 16; u++) assert.equal(has(u, 'full_house'), true);
+test('secrets: Full House is 16 seats, 16 different people, at least 8 of them signed in', async () => {
+  const seats = (n, accounts = n) => Array.from({ length: n }, (_, i) => ({ u: i < accounts ? i + 1 : null, d: 'dev' + i }));
+  let t = setup();
+  started(t.S, seats(15)); await t.S._idle();
+  assert.equal(t.has(1, 'full_house'), false, 'fifteen is not full');
+  started(t.S, seats(16, 7)); await t.S._idle();
+  assert.equal(t.has(1, 'full_house'), false, 'seven accounts and nine guests');
+  const shared = seats(16); shared[15].d = 'dev0'; shared[15].u = 1; // one person in two seats
+  started(t.S, shared); await t.S._idle();
+  assert.equal(t.has(2, 'full_house'), false, 'sixteen seats but fifteen people');
+  started(t.S, seats(16, 8)); await t.S._idle();
+  for (let u = 1; u <= 8; u++) assert.equal(t.has(u, 'full_house'), true);
+  assert.equal(t.store.rows.size, 8, 'the guests at the table earn nothing');
 });
 
-test('secrets: It\'s a rock. is a lost game of three or more turns with no word landed', async () => {
+test('secrets: It\'s a rock. is a lost game of three or more turns, trying, with no word landed. Away seats get nothing', async () => {
   const { S, has } = setup();
   const room = {};
-  const g = started(S, three(), { lives: 3 });
+  const seats = [{ u: 1, d: 'a' }, { u: 2, d: 'b' }, { u: 3, d: 'c' }, { u: 4, d: 'd' }, { u: 5, d: 'e' }];
+  const g = started(S, seats, { lives: 3 });
   for (let r = 0; r < 3; r++) {
     let p = turn(S, g, 0); play(S, g, p, ['plate', 'slate', 'crate'][r]);
-    p = turn(S, g, 1); miss(S, room, g, p);
-    if (r < 2) { p = turn(S, g, 2); miss(S, room, g, p); }
+    p = turn(S, g, 1); if (r === 1) bad(S, g, p, 'zzz'); miss(S, room, g, p);   // Ben: three turns, one honest try
+    if (r < 2) { p = turn(S, g, 2); bad(S, g, p, 'qqq'); miss(S, room, g, p); } // Cy: tried, but only two turns
+    p = turn(S, g, 3); miss(S, room, g, p);                                     // Dee: three turns, never typed a thing
+    p = turn(S, g, 4); if (r === 0) bad(S, g, p, 'xxx'); miss(S, room, g, p);   // Eli: tried once, then the game retired the seat
   }
-  S.gameEnd(room, g, null); // Cy took two turns, Ben three, Ana played words
+  g.players[3].afkTimeouts = 3; g.players[4].afkTimeouts = 3;
+  S.gameEnd(room, g, null);
   await S._idle();
   assert.equal(has(2, 'rock'), true);
   assert.equal(has(3, 'rock'), false, 'two turns is not a full game'); assert.equal(has(1, 'rock'), false);
+  assert.equal(has(4, 'rock'), false, 'no attempt, no rock'); assert.equal(has(5, 'rock'), false, 'retired as away');
 });
 
 test('secrets: Wrong Box is a valid answer typed into chat on your own turn, then the life is lost', async () => {
@@ -393,15 +423,17 @@ test('secrets: with no database every hook is a no-op', () => {
   assert.equal(S._state().queued, 0);
 });
 
-test('secrets: the shelf is sent earned secrets only, oldest first, and nothing else', () => {
+test('secrets: the shelf is sent earned secrets only, oldest first, under opaque keys', () => {
+  const key = id => 'k' + [...id].reverse().join('x');
   const rows = [{ id: 'leg_1', earned_at: new Date(5) }, { id: 's20', earned_at: new Date(3000) }, { id: 's01', earned_at: new Date(1000) }, { id: 's99', earned_at: new Date(1) }];
-  const out = ST.shelf(rows);
-  assert.deepEqual(out.map(x => x.id), ['s01', 's20']);
-  assert.deepEqual(Object.keys(out[0]).sort(), ['earned_at', 'icon', 'id', 'name', 'note']);
+  const out = ST.shelf(rows, key);
+  assert.deepEqual(out.map(x => x.key), [key('s01'), key('s20')]);
+  assert.deepEqual(Object.keys(out[0]).sort(), ['earned_at', 'icon', 'key', 'name', 'note']);
   assert.equal(out[1].name, "It's a rock.");
-  assert.deepEqual(ST.shelf([]), []); assert.deepEqual(ST.shelf(null), []);
+  assert.deepEqual(ST.shelf([], key), []); assert.deepEqual(ST.shelf(null, key), []);
   const text = JSON.stringify(out);
   for (const d of ST.DEFS) if (!['s01', 's20'].includes(d.id)) assert.ok(!text.includes(d.name) && !text.includes(d.note), d.id + ' leaked');
+  assert.ok(!/"s\d\d"/.test(JSON.stringify(ST.shelf(rows, () => 'abcd1234'))), 'the stored id is never in the payload');
 });
 
 test('secrets: the page carries no names, small print or criteria', () => {
@@ -419,7 +451,7 @@ test('secrets: the page carries no names, small print or criteria', () => {
 const DB = process.env.TEST_DATABASE_URL;
 const skip = DB ? false : 'set TEST_DATABASE_URL to run the secret trophy database tests';
 const ROOT = path.join(__dirname, '..');
-const PORT = 9200 + Math.floor(Math.random() * 40) * 2;
+const PORT = 9200 + Math.floor(Math.random() * 25) * 2; // 9200 to 9249 with its feature-off twin
 const URL = `http://localhost:${PORT}`, URL_OFF = `http://localhost:${PORT + 1}`;
 const SECRET = 'secrets-test-secret';
 const RUN = crypto.randomBytes(4).toString('hex');
@@ -557,15 +589,22 @@ test('database: real play lands secrets on the shelf, quietly, and only for the 
   const own = (await get(URL, ben, '/career/stats')).body;
   assert.equal(own.available, true);
   assert.equal(own.trophies.length, 12, 'the main shelf is unchanged');
-  assert.deepEqual(own.secrets.map(s => s.id).sort(), got.slice().sort());
+  const gotNames = ST.DEFS.filter(d => got.includes(d.id)).map(d => d.name).sort();
+  assert.deepEqual(own.secrets.map(s => s.name).sort(), gotNames);
+  // No stored id anywhere: each card has an opaque key that says nothing about order or count.
+  for (const c of own.secrets) { assert.equal(c.id, undefined); assert.match(c.key, /^[0-9a-f]{8}$/); }
+  assert.equal(new Set(own.secrets.map(c => c.key)).size, own.secrets.length);
+  assert.ok(!/"s\d\d"/.test(JSON.stringify(own)), 'an ordinal id leaked');
   const wb = own.secrets.find(s => s.name === 'Wrong Box');
   assert.equal(wb.note, 'so close. wrong box.'); assert.ok(Array.isArray(wb.icon.r) && wb.icon.f); assert.ok(wb.earned_at);
   const text = JSON.stringify(own);
   for (const d of ST.DEFS) if (!got.includes(d.id)) assert.ok(!text.includes(d.name) && !text.includes(d.note), d.id + ' leaked to someone who has not earned it');
   // Someone else looking at Ben: the same earned ones, nothing more.
   const pub = (await get(URL, ana, '/career/player/' + ben)).body;
-  assert.deepEqual(pub.secrets.map(s => s.id).sort(), got.slice().sort());
-  assert.deepEqual((await get(URL, null, '/career/player/' + ben)).body.secrets.map(s => s.id).sort(), got.slice().sort());
+  assert.deepEqual(pub.secrets.map(s => s.name).sort(), gotNames);
+  assert.deepEqual(pub.secrets.map(s => s.key).sort(), own.secrets.map(s => s.key).sort(), 'keys are stable');
+  assert.ok(!/"s\d\d"/.test(JSON.stringify(pub)));
+  assert.deepEqual((await get(URL, null, '/career/player/' + ben)).body.secrets.map(s => s.name).sort(), gotNames);
 
   // Feature off (a second server on the same database): no trace in any payload.
   const offOwn = (await get(URL_OFF, ben, '/career/stats')).body;

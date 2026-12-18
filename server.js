@@ -2029,8 +2029,11 @@ async function trophiesAndWall(identity, payload) {
 }
 // Batch 92: the Secrets row of the shelf. Present only when the feature is on
 // for the VIEWER, and only ever the secrets that account has earned.
+// Clients never see a stored trophy id (s01..s21 would tell them how many
+// exist). Each earned secret gets a stable opaque key instead.
+const secretKey = id => createHmac('sha256', SESSION_SECRET || 'bombparty').update('secret-trophy:' + id).digest('hex').slice(0, 8);
 function secretShelf(viewerUid, earned) {
-  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned) } : {};
+  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned, secretKey) } : {};
 }
 
 app.get('/career/stats', async (req, res) => {
@@ -4168,6 +4171,7 @@ io.on('connection', (socket) => {
         current.stats.submissions.push({ word: normalized, valid: false, timeToAnswer: Date.now() - game.turnStartedAt, turnNumber: game.round });
         current.stats.currentStreak = 0;
         game.turnAttempts += 1;
+        secrets.rejected(game, current, normalized); // batch 92
         io.to(code).emit('word_rejected', {
           playerId: current.id,
           playerName: current.name,
