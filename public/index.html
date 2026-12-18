@@ -7096,6 +7096,7 @@
       BP.titleText = (id) => TITLE_MAP[id] || '';
       const PENCIL_SVG_CR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>';
 
+      const ACH_UI = false; // batch 88: Achievements tab hidden until it has a proper design
       let activeTab = 'overview';
       let data = null;
       let currentPublicId = null; // account id when public, else null (own)
@@ -7306,7 +7307,7 @@
 
         if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic);
         else if (activeTab === 'trophies') renderTrophyCase();
-        else if (activeTab === 'achievements') renderAchievements(isPublic); // batch 80
+        else if (ACH_UI && activeTab === 'achievements') renderAchievements(isPublic); // batch 80
         else renderVault(vault, ov, ranks, displayName, isPublic);
       }
 
@@ -7520,7 +7521,8 @@
         tabs.appendChild(mk('overview', 'Overview'));
         tabs.appendChild(mk('vault', 'Vault'));
         tabs.appendChild(mk('trophies', 'Trophy Case'));
-        tabs.appendChild(mk('achievements', 'Achievements')); // batch 80
+        // Batch 88: the Achievements tab is hidden until it has a proper design (icons). Tracking continues on the server.
+        if (ACH_UI) tabs.appendChild(mk('achievements', 'Achievements')); // batch 80
         return tabs;
       }
 
@@ -9603,6 +9605,7 @@
     // top of the screen (never over the word box or Submit), one at a time
     // through a single queue, about 3.5 s each. More than three waiting at once
     // collapse into one "And N more" line.
+    const ACH_UI_NOTICES = false; // batch 88: no unlock notices while the Achievements screen is hidden
     const achToasts = [];
     let achToastBusy = false;
     function achToastNext(waited) {
@@ -9616,6 +9619,7 @@
       setTimeout(() => { n.remove(); achToastNext(0); }, 3500);
     }
     socket.on('achievement_unlocked', (p) => {
+      if (!ACH_UI_NOTICES) return;
       const list = (p && Array.isArray(p.unlocked)) ? p.unlocked : [];
       for (const a of list) achToasts.push({ text: 'Achievement unlocked: ' + String((a && a.name) || '').slice(0, 60), n: 1 });
       if (achToasts.length > 3) {
