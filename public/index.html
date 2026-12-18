@@ -888,6 +888,18 @@
     .cr-tile-value { font-size: 28px; font-weight: 500; color: var(--text); margin-top: 4px; }
     .cr-chip { font-size: 11px; color: var(--blue); margin-top: 4px; }
     .cr-chip.dash { color: var(--text-muted); }
+    /* Batch 93: duel rating. A fifth Overview tile, the ladder link on the duel card, and the ladder list (Daily leaderboard rows). */
+    .cr-tiles.with-duel { grid-template-columns: repeat(5, 1fr); }
+    .cr-duel-tier { font-size: 12px; font-weight: 400; color: var(--text-muted); margin-left: 8px; }
+    .duel-ladder-link { display: block; margin: 10px auto 0; background: none; border: none; color: var(--text-muted); font-size: 12px; cursor: pointer; text-decoration: underline; }
+    .duel-ladder-card { width: 460px; max-width: calc(100vw / 0.9 - 24px); }
+    .duel-ladder-list { max-height: calc(56vh / 0.9); overflow-y: auto; margin-bottom: 14px; }
+    .duel-ladder-list .dlb-row { cursor: default; grid-template-columns: 34px 24px minmax(0, 1fr) auto; }
+    .duel-ladder-list .dlb-row:hover { background: none; }
+    .duel-ladder-list .dlb-row.me:hover { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+    .duel-ladder-list .dlb-score { text-align: right; }
+    .duel-ladder-sub { grid-column: 3 / -1; color: var(--text-muted); font-size: 0.8rem; text-align: left; margin-top: -6px; }
+    .duel-ladder-note { color: var(--text-muted); font-size: 12px; margin-bottom: 14px; }
     .cr-section { margin-bottom: 26px; }
     .cr-seclabel { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
     .cr-tierbar { height: 16px; border-radius: 8px; overflow: hidden; display: flex; }
@@ -984,6 +996,8 @@
       #career-screen { padding: 24px 18px; }
       .cr-body { grid-template-columns: 1fr; }
       .cr-tiles { grid-template-columns: repeat(2, 1fr); }
+      .cr-tiles.with-duel { grid-template-columns: repeat(2, 1fr); }
+      .cr-tiles.with-duel .cr-duel-tile { grid-column: 1 / -1; }
     }
     /* Batch 49: landing v3 - two columns (1.45fr / 1fr), single column at 980.
        Batch 49b: cards fill the viewport again (full-bleed like pre-49).
@@ -7311,7 +7325,7 @@
           inner.appendChild(banner);
         }
 
-        if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic);
+        if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic, avail ? data.duel : null);
         else if (activeTab === 'trophies') renderTrophyCase();
         else if (ACH_UI && activeTab === 'achievements') renderAchievements(isPublic); // batch 80
         else renderVault(vault, ov, ranks, displayName, isPublic);
@@ -7575,12 +7589,29 @@
         return rail;
       }
 
-      function renderOverview(ov, ranks, ownEmpty) {
+      // Batch 93: the Duel rating tile. Only built when the server sent a rating view (feature on for this viewer).
+      function duelTile(duel) {
+        const t = el('div', 'cr-tile cr-duel-tile');
+        t.appendChild(el('div', 'cr-tile-label', 'Duel rating'));
+        if (!duel.rated) {
+          t.appendChild(el('div', 'cr-tile-value', 'Unrated'));
+          t.appendChild(el('div', 'cr-chip dash', 'Play a duel to get a rating.'));
+          return t;
+        }
+        const v = el('div', 'cr-tile-value', String(duel.rating));
+        v.appendChild(el('span', 'cr-duel-tier', duel.tier));
+        t.appendChild(v);
+        t.appendChild(el('div', 'cr-chip dash', duel.wins + ' W, ' + duel.losses + ' L'));
+        t.appendChild(el('div', 'cr-chip dash', 'peak ' + duel.peak));
+        return t;
+      }
+      function renderOverview(ov, ranks, ownEmpty, duel) {
         const tiles = el('div', 'cr-tiles');
         tiles.appendChild(heroTile('Words', ov.words.toLocaleString(), null, rankPct(ranks, 'words')));
         tiles.appendChild(heroTile('Points', ov.points.toLocaleString(), null, rankPct(ranks, 'points')));
         tiles.appendChild(heroTile('Games', ov.games.toLocaleString(), null, rankPct(ranks, 'games')));
         tiles.appendChild(heroTile('Legendary', (ov.tiers.LEGENDARY || 0).toLocaleString(), 'var(--gold-1)', rankPct(ranks, 'legendaries')));
+        if (duel && BP.feature('duel_rating')) { tiles.classList.add('with-duel'); tiles.appendChild(duelTile(duel)); } // batch 93
         inner.appendChild(tiles);
 
         if (ownEmpty) {
@@ -13579,6 +13610,102 @@
 
     socket.on('stats:end', (data) => { statsEndData = data; });
 
+    // ── Batch 93: duel rating (preview switch: duel_rating) ──────────────────
+    // The server sends 'duel_rating' after a duel's results, and only to players
+    // who may see the feature. Nothing here runs or shows during play.
+    const duelCards = new Map(); // seat id -> its results card
+    let duelRatingData = null;
+    function applyDuelRating() {
+      poPlayers.querySelectorAll('.duel-line').forEach(n => n.remove());
+      const d = duelRatingData;
+      if (!d || !BP.feature('duel_rating') || !duelCards.size) return;
+      if (d.rated) {
+        for (const pl of d.players || []) {
+          const card = duelCards.get(pl.id);
+          if (!card) continue;
+          const row = mk('div', 'po-stat duel-line');
+          row.append(mk('span', 'po-stat-label', 'Duel rating'), mk('span', 'po-stat-value', pl.rating + ' (' + (pl.delta > 0 ? '+' : '') + pl.delta + ')'));
+          card.appendChild(row);
+        }
+      } else {
+        const line = mk('div', 'po-empty duel-line', d.reason === 'pair_cap'
+          ? 'Friendly. Played each other ' + (d.cap || 5) + ' times today.'
+          : 'Friendly. No rating change.');
+        line.style.gridColumn = '1 / -1';
+        poPlayers.appendChild(line);
+      }
+    }
+    socket.on('duel_rating', (d) => {
+      if (!d || typeof d !== 'object') return;
+      duelRatingData = d;
+      if (statsScreen.style.display === 'block') applyDuelRating();
+    });
+    socket.on('game_start', () => { duelRatingData = null; });
+    socket.on('game_over', () => { duelRatingData = null; }); // the line for this game arrives after it
+
+    // The ladder: a small text link on the duel card opens a list built from the
+    // Daily leaderboard's rows. The link only exists while the feature is on.
+    function openDuelLadder() {
+      const backdrop = mk('div', 'bp-modal-backdrop');
+      const card = mk('div', 'bp-modal-card duel-ladder-card');
+      backdrop.appendChild(card);
+      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+      backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+      document.addEventListener('keydown', onKey);
+      card.appendChild(mk('div', 'bp-modal-title', 'Duel ladder'));
+      const note = mk('div', 'duel-ladder-note', '');
+      card.appendChild(note);
+      const list = mk('div', 'duel-ladder-list');
+      list.appendChild(mk('div', 'dlb-empty', 'Loading...'));
+      card.appendChild(list);
+      const foot = mk('div', 'bp-modal-row right');
+      const done = mk('button', 'bp-btn-secondary', 'Close'); done.type = 'button'; done.addEventListener('click', close);
+      foot.appendChild(done); card.appendChild(foot);
+      document.body.appendChild(backdrop);
+      const addRow = (e, isMe) => {
+        const row = mk('div', 'dlb-row' + (isMe ? ' me' : ''));
+        const av = mk('span', 'dlb-avatar');
+        if (BP.renderAvatar) BP.renderAvatar(av, e.avatarUrl || null, e.avatarAnimal || ('u:' + e.id), 24);
+        const name = mk('span', 'dlb-name');
+        BP.applyNameLink(name, e.name, e.id);
+        if (name.classList.contains('cr-namelink')) name.addEventListener('click', close);
+        row.append(mk('span', 'dlb-rank', '#' + e.rank), av, name, mk('span', 'dlb-score', String(e.rating)),
+          mk('span', 'duel-ladder-sub', e.tier + ' · ' + e.wins + ' W, ' + e.losses + ' L'));
+        list.appendChild(row);
+      };
+      fetch('/duel/leaderboard').then(r => r.json()).then(data => {
+        list.textContent = '';
+        if (!data || !data.available) { list.appendChild(mk('div', 'dlb-empty', 'Ladder unavailable.')); return; }
+        const min = data.minGames || 5;
+        note.textContent = 'Top 50 by rating. It takes ' + min + ' rated duels to get on, with one in the last ' + (data.activeDays || 30) + ' days.';
+        const entries = data.entries || [], me = data.me || null;
+        if (!entries.length) list.appendChild(mk('div', 'dlb-empty', 'Nobody is on the ladder yet.'));
+        entries.forEach(e => addRow(e, !!(me && me.rank != null && e.id === me.id)));
+        if (me && me.rank != null && !entries.some(e => e.id === me.id)) {
+          list.appendChild(mk('div', 'dlb-gap', '...'));
+          const u = BP.getUser ? BP.getUser() : null;
+          addRow({ ...me, name: (u && (u.displayName || u.name)) || 'You' }, true);
+        } else if (me && me.rank == null) {
+          const left = Math.max(0, min - (me.games || 0));
+          list.appendChild(mk('div', 'dlb-empty', 'You: ' + me.rating + ', ' + me.tier + '. ' + (left > 0
+            ? left + ' more rated duel' + (left === 1 ? '' : 's') + ' to get on the ladder.'
+            : 'Play a rated duel to get back on the ladder.')));
+        }
+      }).catch(() => { list.textContent = ''; list.appendChild(mk('div', 'dlb-empty', 'Ladder unavailable.')); });
+    }
+    function syncDuelLadderLink() {
+      const host = document.getElementById('card-duel');
+      let link = document.getElementById('duel-ladder-link');
+      if (!BP.feature('duel_rating')) { if (link) link.remove(); return; }
+      if (link || !host) return;
+      link = mk('button', 'duel-ladder-link', 'Ladder'); link.id = 'duel-ladder-link'; link.type = 'button';
+      link.addEventListener('click', (e) => { e.stopPropagation(); openDuelLadder(); });
+      host.appendChild(link);
+    }
+    window.addEventListener('bp:features', syncDuelLadderLink);
+    syncDuelLadderLink();
+
     const fmtMs = ms => (ms == null ? '-' : (ms / 1000).toFixed(1) + 's');
 
     // The six postgame awards, each with tooltip copy that states its actual
@@ -13721,6 +13848,7 @@
         return b.totalValid - a.totalValid;
       });
       poPlayers.innerHTML = '';
+      duelCards.clear(); // batch 93
       const isWinner = p => !!(d.winner && p.id === d.winner.id);
       if (players.length <= 4) {
         players.forEach(p => {
@@ -13761,7 +13889,9 @@
           stat('Best streak', [String(p.longestStreak)]);
           stat('Lives left', [p.left ? 'Left' : String(p.livesRemaining)]); // batch 85
           poPlayers.appendChild(card);
+          duelCards.set(p.id, card); // batch 93
         });
+        applyDuelRating(); // batch 93: no-op unless the server sent a rating line for this game
       } else {
         // Compact table beyond 4 players
         const wrap = document.createElement('div');

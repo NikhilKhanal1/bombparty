@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
 const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
+const duelRating = require('./duelRating'); // batch 93: duel rating rules and maths
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 
 const app = express();
@@ -2011,7 +2012,7 @@ app.get('/career/stats', async (req, res) => {
       let unclaimedWords = 0;
       if (deviceId) { try { unclaimedWords = (await storage.claimPreview(deviceId)).words; } catch (e) { unclaimedWords = 0; } }
       const { trophies, legendaries } = await trophiesAndWall({ userId: acct.id }, payload);
-      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries });
+      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...(await duelCareerField(req, acct.id)) });
     }
     // Guest device career: only unclaimed rows for that device (no account fields).
     const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
@@ -2090,7 +2091,7 @@ app.get('/career/player/:id', async (req, res) => {
       const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
       earnedAchievements = achievements.publicView(rows);
     } catch (e) { console.error('achievements read failed:', e.message); }
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements });
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...(await duelCareerField(req, id)) });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -3219,6 +3220,8 @@ function endGame(code, winner) {
     })),
   });
 
+  if (wasSabotage) duelOnGameEnd(code, game, winner); // batch 93: rate the duel (async, never blocks)
+
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
   // Batch 59 review: a seat whose socket dropped mid-game had its grace timer
@@ -3622,11 +3625,131 @@ function beginGame(code) {
     currentRestriction: null,   // sabotage: letters active for the turn in progress
   };
 
+  duelTagGame(room); // batch 93: who started this duel, and whether the public queue paired them
   io.to(code).emit('game_start');
   broadcastLobby(); // flip the in-progress badge in the public list
   console.log(`Game started in room ${code}${mode === 'sabotage' ? ' (sabotage)' : ''}`);
   startTurn(code);
 }
+
+// ── Duel rating (batch 93) ───────────────────────────────────────────────────
+// Every finished duel between two accounts is recorded and, when it qualifies,
+// rated (rules and maths in duelRating.js). This runs for everyone from the day
+// it ships; the `duel_rating` preview switch only gates what players can SEE:
+// the results line, the Career tile and the ladder.
+// A duel is rated only from here, the server's own game-over path. Nothing a
+// client sends can report a result. A server restart loses the game in memory,
+// so an interrupted duel changes no rating.
+const DUEL_CACHE_MS = 60 * 1000;
+const duelRowCache = new Map(); // uid -> { at, row } (row null = never played)
+async function duelRowFor(uid) {
+  if (uid == null || storage.name !== 'postgres') return null;
+  const hit = duelRowCache.get(uid);
+  if (hit && Date.now() - hit.at < DUEL_CACHE_MS) return hit.row;
+  const row = await within(storage.getDuelRating(uid), 1500);
+  if (duelRowCache.size > 5000) duelRowCache.clear();
+  duelRowCache.set(uid, { at: Date.now(), row });
+  return row;
+}
+// A queue entry learns its rating a moment after joining. Pairing never waits
+// for it: an entry without one counts as a new player.
+function duelQueueRating(entry) {
+  if (!entry || entry.userId == null) return;
+  duelRowFor(entry.userId).then(row => { if (row && row.games) entry.rating = row.rating; }).catch(() => {});
+}
+// Called once as a duel starts. Remembers the two starting seats and their
+// accounts as they were at the start (a seat's account can change on a rebind),
+// and whether this pairing came from the public queue. A rematch in the same
+// room between the same two accounts still counts as queue-made.
+function duelTagGame(room) {
+  const game = room && room.game;
+  if (!game || game.mode !== 'sabotage' || game.players.length !== 2) return;
+  const uids = game.players.map(p => p.userId ?? null);
+  const q = room.duelQueueUids;
+  const queue = !!q && uids.every(u => u != null) && uids.slice().sort().join() === q.slice().sort().join();
+  game.duel = { queue, done: false, seats: game.players.map(p => ({ seat: p, uid: p.userId ?? null, deviceId: p.deviceId || null })) };
+}
+function duelOnGameEnd(code, game, winner) {
+  try {
+    const d = game && game.duel;
+    if (!d || d.done) return; // not a duel, or this game end already ran
+    d.done = true;
+    const w = winner && d.seats.find(x => x.seat === winner);
+    const l = w && d.seats.find(x => x !== w);
+    if (!w || !l) return; // no winner: nothing to rate, nothing to say
+    // The winner's own connection was already gone when the loser timed out: nobody was playing.
+    const verdict = duelRating.judge({ queue: d.queue, winner: w, loser: l, bothGone: !!winner.disconnectedAt });
+    // Who gets told: the sockets in the room right now that may see the feature.
+    const watchers = [...(io.sockets.adapter.rooms.get(code) || [])];
+    const tell = (payload) => {
+      for (const sid of watchers) {
+        const sock = io.sockets.sockets.get(sid);
+        if (sock && featureOn('duel_rating', sock.data.uid)) sock.emit('duel_rating', payload);
+      }
+    };
+    const friendly = (reason) => ({ gameId: game.gameId, rated: false, reason, cap: duelRating.PAIR_CAP });
+    if (!verdict.record || storage.name !== 'postgres') { tell(friendly(verdict.reason || 'friendly')); return; }
+    storage.recordDuelResult({ gameId: game.gameId, winnerId: w.uid, loserId: l.uid, eligible: verdict.eligible, reason: verdict.reason })
+      .then(res => {
+        if (!res || res.duplicate) return;
+        duelRowCache.delete(w.uid); duelRowCache.delete(l.uid);
+        if (!res.rated) { tell(friendly(res.reason)); return; }
+        const line = (x, r) => ({ id: x.seat.id, rating: r.after, delta: r.delta, tier: duelRating.tierFor(r.after) });
+        tell({ gameId: game.gameId, rated: true, players: [line(w, res.winner), line(l, res.loser)] });
+      })
+      .catch(err => console.error('duel rating write failed:', err.message));
+  } catch (err) { console.error('duel rating failed:', err && err.message); }
+}
+// The Career tile. Returns {} for a viewer who may not see the feature, so the
+// payload is byte-identical to before for them.
+async function duelCareerField(req, targetUid) {
+  try {
+    const sess = authEnabled() ? readSession(req) : null;
+    if (!featureOn('duel_rating', sess ? sess.uid : null) || storage.name !== 'postgres') return {};
+    return { duel: duelRating.publicView(await duelRowFor(Number(targetUid))) };
+  } catch (err) { console.error('duel rating read failed:', err.message); return {}; }
+}
+// The ladder: top 50 by rating among accounts with enough rated duels and a
+// recent one (locked accounts never appear), plus the caller's own place.
+// One query per minute however many people look.
+let duelLadderCache = null; // { at, promise }
+function duelLadderCached() {
+  const now = Date.now();
+  if (duelLadderCache && now - duelLadderCache.at < DUEL_CACHE_MS) return duelLadderCache.promise;
+  const entry = { at: now, promise: storage.duelLadder() };
+  entry.promise.catch(() => { if (duelLadderCache === entry) duelLadderCache = null; });
+  duelLadderCache = entry;
+  return entry.promise;
+}
+const duelName = (n) => (n && isAllowedIdentityText(n) && !removedWords.has(String(n).trim().toLowerCase())) ? String(n) : 'Player';
+app.get('/duel/leaderboard', async (req, res) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  const uid = sess ? Number(sess.uid) : null;
+  res.set('Cache-Control', 'no-store');
+  if (!featureOn('duel_rating', uid)) return res.status(404).json({ available: false });
+  if (storage.name !== 'postgres') return res.json({ available: true, players: 0, entries: [], me: null, minGames: duelRating.LADDER_MIN_GAMES });
+  try {
+    const all = await within(duelLadderCached(), 4000);
+    const row = (x, i) => ({ rank: i + 1, id: x.id, name: duelName(x.name), rating: x.rating, tier: duelRating.tierFor(x.rating),
+      wins: x.wins, losses: x.losses, avatarUrl: x.avatarUrl, avatarAnimal: x.avatarAnimal });
+    let me = null;
+    if (uid != null) {
+      const idx = all.findIndex(x => x.id === uid);
+      if (idx !== -1) me = row(all[idx], idx);
+      else {
+        const mine = duelRating.publicView(await duelRowFor(uid));
+        if (mine.rated) me = { rank: null, id: uid, rating: mine.rating, tier: mine.tier, wins: mine.wins, losses: mine.losses, games: mine.games };
+      }
+    }
+    res.json({ available: true, players: all.length, entries: all.slice(0, duelRating.LADDER_SIZE).map(row), me, minGames: duelRating.LADDER_MIN_GAMES, activeDays: duelRating.LADDER_ACTIVE_DAYS });
+  } catch (err) {
+    console.error('duel ladder read failed:', err.message);
+    res.status(503).json({ error: 'leaderboard_unavailable' });
+  }
+});
+// Admin: a sanity check before release (rated counts, top 10, latest results).
+app.get('/admin/api/duel-ratings', adminRead(async () => ({ duel: await storage.adminDuelRatings(), tiers: duelRating.TIERS.map(t => ({ name: t.name, min: Number.isFinite(t.min) ? t.min : null })) })));
+
 
 // ── Sabotage matchmaking ─────────────────────────────────────────────────────
 // A single global FIFO queue. Press one button, get paired with whoever else is
@@ -3679,6 +3802,7 @@ function sabotageMatch(a, b) {
   }
   // A departure between shift and here could leave < 2 seated; bail cleanly.
   if (rooms[code].players.length < 2) { delete rooms[code]; return; }
+  rooms[code].duelQueueUids = [a.userId ?? null, b.userId ?? null]; // batch 93: the pair the public queue made
   for (const e of [a, b]) {
     const opp = e === a ? b : a;
     // room_joined MUST precede match_found (the client wires the room first).
@@ -3730,8 +3854,10 @@ function sabotageAbortMatch(code, reason, leavingId) {
 
 function sabotageRunMatcher() {
   while (sabotageQueue.length >= 2) {
+    // Batch 93: with three or more waiting, the longest waiter gets the closest rating; otherwise first come, first served.
+    const bi = duelRating.pickPartner(sabotageQueue, e => (e.rating != null ? e.rating : duelRating.START));
     const a = sabotageQueue.shift();
-    const b = sabotageQueue.shift();
+    const b = sabotageQueue.splice(bi - 1, 1)[0];
     sabotageMatch(a, b);
   }
 }
@@ -3794,6 +3920,7 @@ io.on('connection', (socket) => {
       userId: socket.data.uid ?? null,
       joinedAt: Date.now(),
     });
+    duelQueueRating(sabotageQueue[sabotageQueue.length - 1]); // batch 93: cached, in the background
     broadcastSabotageOnline();
     sabotageRunMatcher(); // pairs off the moment two are waiting
   });

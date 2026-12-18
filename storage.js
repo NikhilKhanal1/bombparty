@@ -265,6 +265,34 @@ const MIGRATIONS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE INDEX IF NOT EXISTS idx_tut_created ON tutorial_events (created_at)`,
+  // Batch 93: duel rating. One row per account that has finished a duel against
+  // another account, and one row per such duel (rated or friendly). game_id makes
+  // a result idempotent: the same game can never be counted twice.
+  `CREATE TABLE IF NOT EXISTS duel_ratings (
+    user_id BIGINT PRIMARY KEY,
+    rating INTEGER NOT NULL DEFAULT 1000,
+    games INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    peak INTEGER NOT NULL DEFAULT 1000,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_duel_ratings_rating ON duel_ratings (rating DESC)`,
+  `CREATE TABLE IF NOT EXISTS duel_results (
+    id BIGSERIAL PRIMARY KEY,
+    game_id TEXT NOT NULL UNIQUE,
+    winner_id BIGINT NOT NULL,
+    loser_id BIGINT NOT NULL,
+    winner_before INTEGER NOT NULL,
+    loser_before INTEGER NOT NULL,
+    delta_w INTEGER NOT NULL DEFAULT 0,
+    delta_l INTEGER NOT NULL DEFAULT 0,
+    rated BOOLEAN NOT NULL DEFAULT false,
+    reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_duel_results_created ON duel_results (created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_duel_results_pair ON duel_results (LEAST(winner_id, loser_id), GREATEST(winner_id, loser_id), created_at DESC)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -307,6 +335,7 @@ function runFromRow(row) {
   };
 }
 
+const duelRating = require('./duelRating'); // batch 93
 function createPgBackend(url) {
   const { Pool } = require('pg');
   const pool = new Pool({ connectionString: url, max: 5 });
@@ -936,6 +965,85 @@ function createPgBackend(url) {
         `INSERT INTO feature_flags (name, state) VALUES ($1, $2)
          ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`, [name, state]);
       return true;
+    },
+    // ── Batch 93: duel rating ──
+    // One finished duel between two accounts, in one transaction. Both rating
+    // rows are locked in id order (concurrent games cannot deadlock, and the
+    // per-pair daily cap is counted under the lock). A game id that is already
+    // stored returns the stored result untouched, flagged duplicate.
+    async recordDuelResult({ gameId, winnerId, loserId, eligible, reason }) {
+      winnerId = Number(winnerId); loserId = Number(loserId);
+      if (!gameId || !Number.isInteger(winnerId) || !Number.isInteger(loserId) || winnerId === loserId) return null;
+      const shape = (r, duplicate) => ({
+        duplicate, rated: !!r.rated, reason: r.reason || null, winnerId: Number(r.winner_id), loserId: Number(r.loser_id),
+        winner: { before: r.winner_before, delta: r.delta_w, after: r.winner_before + r.delta_w },
+        loser: { before: r.loser_before, delta: r.delta_l, after: r.loser_before + r.delta_l },
+      });
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`INSERT INTO duel_ratings (user_id) SELECT unnest($1::bigint[]) ORDER BY 1 ON CONFLICT (user_id) DO NOTHING`, [[winnerId, loserId].sort((a, b) => a - b)]);
+        const rows = (await client.query(`SELECT user_id, rating, games FROM duel_ratings WHERE user_id = ANY($1::bigint[]) ORDER BY user_id FOR UPDATE`, [[winnerId, loserId]])).rows;
+        const seen = (await client.query(`SELECT * FROM duel_results WHERE game_id = $1`, [String(gameId)])).rows[0];
+        if (seen) { await client.query('ROLLBACK'); return shape(seen, true); }
+        const w = rows.find(r => Number(r.user_id) === winnerId), l = rows.find(r => Number(r.user_id) === loserId);
+        let rated = !!eligible, why = eligible ? null : (reason || 'friendly');
+        if (rated) {
+          const n = (await client.query(
+            `SELECT COUNT(*)::int AS n FROM duel_results
+             WHERE LEAST(winner_id, loser_id) = $1 AND GREATEST(winner_id, loser_id) = $2 AND rated AND created_at > now() - ($3 || ' milliseconds')::interval`,
+            [Math.min(winnerId, loserId), Math.max(winnerId, loserId), String(duelRating.PAIR_WINDOW_MS)])).rows[0].n;
+          if (n >= duelRating.PAIR_CAP) { rated = false; why = 'pair_cap'; }
+        }
+        const d = rated ? duelRating.elo(w.rating, l.rating, w.games, l.games) : { deltaW: 0, deltaL: 0 };
+        const ins = (await client.query(
+          `INSERT INTO duel_results (game_id, winner_id, loser_id, winner_before, loser_before, delta_w, delta_l, rated, reason)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          [String(gameId), winnerId, loserId, w.rating, l.rating, d.deltaW, d.deltaL, rated, why])).rows[0];
+        if (rated) {
+          await client.query(`UPDATE duel_ratings SET rating = rating + $2, games = games + 1, wins = wins + 1, peak = GREATEST(peak, rating + $2), updated_at = now() WHERE user_id = $1`, [winnerId, d.deltaW]);
+          await client.query(`UPDATE duel_ratings SET rating = rating + $2, games = games + 1, losses = losses + 1, updated_at = now() WHERE user_id = $1`, [loserId, d.deltaL]);
+        }
+        await client.query('COMMIT');
+        return shape(ins, false);
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+    async getDuelRating(userId) {
+      const r = (await pool.query(`SELECT rating, games, wins, losses, peak FROM duel_ratings WHERE user_id = $1`, [userId])).rows[0];
+      return r || null;
+    },
+    // Everyone who qualifies for the ladder, best first (the server caches this).
+    async duelLadder() {
+      return (await pool.query(
+        `SELECT r.user_id, r.rating, r.games, r.wins, r.losses, r.peak, a.display_name, a.avatar_url, a.avatar_animal
+         FROM duel_ratings r JOIN accounts a ON a.id = r.user_id
+         WHERE r.games >= $1 AND r.updated_at > now() - ($2 || ' days')::interval AND NOT a.locked
+         ORDER BY r.rating DESC, r.wins DESC, r.user_id ASC LIMIT 5000`,
+        [duelRating.LADDER_MIN_GAMES, String(duelRating.LADDER_ACTIVE_DAYS)])).rows
+        .map(x => ({ id: Number(x.user_id), name: x.display_name, rating: x.rating, games: x.games, wins: x.wins, losses: x.losses, peak: x.peak,
+          avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null }));
+    },
+    async adminDuelRatings() {
+      const q = async (sql, args) => (await pool.query(sql, args)).rows;
+      const counts = (await q(`SELECT COUNT(*) FILTER (WHERE rated AND created_at > now() - interval '1 day')::int AS rated_today,
+          COUNT(*) FILTER (WHERE rated)::int AS rated_week,
+          COUNT(*) FILTER (WHERE NOT rated AND created_at > now() - interval '1 day')::int AS friendly_today,
+          COUNT(*) FILTER (WHERE NOT rated)::int AS friendly_week
+        FROM duel_results WHERE created_at > now() - interval '7 days'`))[0];
+      const players = (await q(`SELECT COUNT(*)::int AS n FROM duel_ratings WHERE games > 0`))[0].n;
+      const top = await q(`SELECT r.user_id, a.display_name, a.locked, r.rating, r.games, r.wins, r.losses, r.peak
+        FROM duel_ratings r LEFT JOIN accounts a ON a.id = r.user_id WHERE r.games > 0
+        ORDER BY r.rating DESC, r.wins DESC, r.user_id ASC LIMIT 10`);
+      const recent = await q(`SELECT d.id, d.winner_id, d.loser_id, w.display_name AS winner_name, l.display_name AS loser_name,
+          d.winner_before, d.loser_before, d.delta_w, d.delta_l, d.rated, d.reason, d.created_at
+        FROM duel_results d LEFT JOIN accounts w ON w.id = d.winner_id LEFT JOIN accounts l ON l.id = d.loser_id
+        ORDER BY d.id DESC LIMIT 20`);
+      return { ...counts, players, top, recent };
     },
     async getWordOverrides() {
       return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
@@ -1904,6 +2012,11 @@ function createMemoryBackend() {
     async adminHandle() { return false; },
     async getFeatureFlags() { return []; },
     async setFeatureFlag() { return false; },
+    // Batch 93: duel rating is postgres-only (no accounts without a database).
+    async recordDuelResult() { return null; },
+    async getDuelRating() { return null; },
+    async duelLadder() { return []; },
+    async adminDuelRatings() { return null; },
     async getWordOverrides() { return []; },
     async setWordOverride() { return false; },
     async getFeedbackRow() { return null; },
