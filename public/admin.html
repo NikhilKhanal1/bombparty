@@ -65,6 +65,7 @@
   .actions button.warn { color: var(--bad); }
   .actions button.ok, .wordform button.ok { color: var(--good); }
   .wordform button { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  td select, .wordform select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; } /* batch 96 */
   .empty, .gate { padding: 40px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 10px; }
   a { color: var(--accent); }
   .wrap { white-space: pre-wrap; word-break: break-word; }
@@ -279,6 +280,18 @@
     return b;
   }
   function alertRow(node, text) { node.textContent = text; }
+  // Batch 96: tier dropdown for admin-added words. hint: { tier, source, base } from the server.
+  const TIER_LIST = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'];
+  const tierLabel = t => t ? t[0] + t.slice(1).toLowerCase() : '';
+  function tierSelect(selected, hint) {
+    const sel = el('select'); sel.setAttribute('aria-label', 'Tier');
+    const none = el('option', '', 'Tier...'); none.value = ''; sel.appendChild(none);
+    for (const t of TIER_LIST) { const o = el('option', '', tierLabel(t)); o.value = t; sel.appendChild(o); }
+    sel.value = selected || '';
+    if (hint) sel.title = 'Suggested: ' + tierLabel(hint.tier) + (hint.source === 'family' ? ' (like ' + String(hint.base).toUpperCase() + ')' : hint.source === 'frequency' ? ' (from how often it is used)' : ' (from the dictionary grade)');
+    else sel.title = 'No suggestion for this word. Pick one.';
+    return sel;
+  }
   const act = (body) => api('/admin/api/action', body);
   function profileActions(id, locked) {
     const a = el('div', 'actions');
@@ -487,7 +500,13 @@
           const a = el('div', 'actions');
           if (r.word && (r.kind === 'word_add' || r.kind === 'word_remove')) {
             // One decision answers every unread suggestion about this word.
-            a.appendChild(btn(r.kind === 'word_add' ? 'Add to dictionary' : 'Remove from dictionary', () => act({ action: 'word_decision', id: r.id, approve: true }), 'ok'));
+            // Batch 96: a new word needs a tier, pre-selected when the game can tell.
+            let pick = null;
+            if (r.needs_tier) { pick = tierSelect(r.suggest ? r.suggest.tier : '', r.suggest); a.appendChild(pick); }
+            a.appendChild(btn(r.kind === 'word_add' ? 'Add to dictionary' : 'Remove from dictionary', () => {
+              if (pick && !pick.value) { pick.focus(); throw new Error('Pick a tier first.'); }
+              return act({ action: 'word_decision', id: r.id, approve: true, tier: pick ? pick.value : undefined });
+            }, 'ok'));
             a.appendChild(btn('Reject', () => act({ action: 'word_decision', id: r.id, approve: false })));
           } else a.appendChild(btn('Mark read', () => act({ action: 'handle_feedback', id: r.id })));
           tr.appendChild(td(a));
@@ -501,7 +520,7 @@
         const change = (kind) => async () => {
           const w = wi.value.trim().toLowerCase();
           if (!/^[a-z]{2,45}$/.test(w)) { note.textContent = 'One word, letters only.'; throw new Error('bad word'); }
-          await api('/admin/api/word', { word: w, change: kind });
+          await api('/admin/api/word', { word: w, change: kind, tier: kind === 'add' && ti.value ? ti.value : undefined });
         };
         const manual = (label, kind, cls) => {
           const b = el('button', cls || '', label); b.type = 'button';
@@ -509,14 +528,39 @@
           return b;
         };
         form.appendChild(wi); form.appendChild(manual('Add', 'add', 'ok')); form.appendChild(manual('Remove', 'remove')); form.appendChild(note);
+        // Batch 96: a word the dictionary files do not have needs a tier.
+        const ti = tierSelect('', null); ti.title = 'Tier for a new word';
+        form.insertBefore(ti, form.children[1]);
         main.appendChild(form);
-        main.appendChild(el('p', 'muted', 'Changes apply to live games immediately. Added words score as Uncommon. Undo returns a word to what the dictionary files say. Remove is for words that are not real words; it does not hide them from past games.'));
+        main.appendChild(el('p', 'muted', 'Changes apply to live games immediately. A new word plays at the tier you pick. Undo returns a word to what the dictionary files say. Remove is for words that are not real words; it does not hide them from past games.'));
         main.appendChild(table(['Word', 'Decision', 'When', ''], d.overrides || [], r => {
           const tr = el('tr');
           tr.appendChild(td(r.word.toUpperCase()));
           tr.appendChild(td(r.action === 'add' ? 'Added' : r.action === 'remove' ? 'Removed' : r.action, 'muted'));
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           const a = el('div', 'actions'); a.appendChild(btn('Undo', () => api('/admin/api/word', { word: r.word, change: 'clear' })));
+          tr.appendChild(td(a));
+          return tr;
+        }));
+        // Batch 96: every word the admin added, with the tier it plays at.
+        main.appendChild(el('h2', '', 'Words added by admin'));
+        main.appendChild(el('p', 'muted', 'Each added word plays at the tier shown. A change applies to live games at once; points already earned stay as they were. Undo tier puts back the tier it had before the last change. Remove word undoes the add.'));
+        main.appendChild(table(['Word', 'Tier', 'Suggested', 'Added', ''], d.added || [], r => {
+          const tr = el('tr');
+          tr.appendChild(td(r.word.toUpperCase()));
+          const sel = tierSelect(r.tier, r.suggest);
+          sel.addEventListener('change', async () => {
+            if (!sel.value) { sel.value = r.tier; return; }
+            sel.disabled = true;
+            try { await api('/admin/api/word', { word: r.word, change: 'add', tier: sel.value }); await load(); }
+            catch (e) { sel.disabled = false; sel.value = r.tier; alert(e.message); }
+          });
+          tr.appendChild(td(sel));
+          tr.appendChild(td(r.suggest ? tierLabel(r.suggest.tier) + (r.suggest.source === 'family' ? ' (like ' + r.suggest.base.toUpperCase() + ')' : '') : '-', 'muted'));
+          tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+          const a = el('div', 'actions');
+          if (r.prev_tier && r.prev_tier !== r.tier) a.appendChild(btn('Undo tier (back to ' + tierLabel(r.prev_tier) + ')', () => api('/admin/api/word', { word: r.word, change: 'add', tier: r.prev_tier })));
+          a.appendChild(btn('Remove word', () => api('/admin/api/word', { word: r.word, change: 'clear' }), 'warn'));
           tr.appendChild(td(a));
           return tr;
         }));
@@ -594,6 +638,31 @@
           const name = td(''); name.appendChild(el('div', '', f.label)); if (f.note) name.appendChild(el('div', 'muted', f.note));
           tr.appendChild(name);
           const cell = td('');
+          if (f.day) { // batch 96: scoring switches, Off or On, applied at the next UTC midnight
+            name.appendChild(el('div', 'muted', 'Same for every player. A change applies from the next UTC midnight, never in the middle of a day.'));
+            if (f.forced) cell.appendChild(el('div', 'muted', 'Set by the server environment: ' + (f.forced === 'on' ? 'On' : 'Off') + '.'));
+            else {
+              [['off', 'Off'], ['on', 'On']].forEach(([st, label]) => {
+                const target = f.pending ? f.pending.state : f.state;
+                const b = el('button', '', label); b.type = 'button';
+                b.disabled = target === st;
+                if (target === st) b.style.fontWeight = '700';
+                b.style.marginRight = '6px';
+                b.addEventListener('click', async () => {
+                  const msg = st === f.state ? 'Cancel the pending change to "' + f.label + '"?' : 'Turn "' + f.label + '" ' + label + ' for everyone? It applies from the next UTC midnight.';
+                  if (!confirm(msg)) return;
+                  try { await api('/admin/api/feature', { name: f.name, state: st }); load(); } catch (e) { alert(e.message); }
+                });
+                cell.appendChild(b);
+              });
+            }
+            const pd = f.pending && f.pending.from ? String(f.pending.from) : '';
+            const when = pd ? pd.slice(0, 4) + '-' + pd.slice(4, 6) + '-' + pd.slice(6, 8) : '';
+            cell.appendChild(el('div', 'muted', 'Today: ' + (f.state === 'on' ? 'On' : 'Off') + (f.pending ? '. Pending: ' + (f.pending.state === 'on' ? 'On' : 'Off') + ', applies from the next UTC midnight (' + when + ' 00:00 UTC).' : '.')));
+            tr.appendChild(cell);
+            tbl.appendChild(tr);
+            return;
+          }
           [['off', 'Off'], ['preview', 'Preview (only you)'], ['on', 'On for everyone']].forEach(([st, label]) => {
             const b = el('button', '', label); b.type = 'button';
             b.disabled = f.state === st;
