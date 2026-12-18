@@ -11,6 +11,9 @@ const duelRating = require('./duelRating'); // batch 93: duel rating rules and m
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
 const rightThere = require('./right-there'); // batch 94: It Was Right There
+// Batch 100: Defuse Together (co-op) and Haunting, two Classic room settings.
+const defuseTogether = require('./defuse-together');
+const { createHaunting } = require('./haunting');
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -1721,6 +1724,9 @@ const FEATURE_DEFS = [
   { name: 'duel_rating', label: 'Duel rating and leaderboard', note: 'A visible rating for 1v1 duels, with a leaderboard.' },
   { name: 'the_well', label: 'The Well (held prompt)', note: 'A room setting: the prompt stays until someone fails it.' },
   { name: 'right_there', label: 'It Was Right There', note: 'After you explode, the game shows one word that would have worked.' },
+  // Batch 100: two Classic room settings. Only the host's toggle is gated; once a room has one on, everyone in it plays it.
+  { name: 'defuse_together', label: 'Defuse Together (co-op)', note: 'A room setting: the table shares 3 lives and tries to clear 40 prompts. Never rated, never a win.' },
+  { name: 'haunting', label: 'Haunting', note: 'A room setting: eliminated players become ghosts and pick the prompt for a living player\'s next turn.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
 const featureState = new Map(FEATURE_DEFS.map(f => [f.name, 'off']));
@@ -1777,6 +1783,13 @@ app.post('/admin/api/feature', async (req, res) => {
 // Rules and state live in nuke.js. The list is secret: only the admin routes
 // below ever return it. /nuke/last says only that a rumble happened.
 const nuke = require('./nuke').createNuke({ storage, io, featureOn, validWords });
+// ── Batch 100: Defuse Together and Haunting (rules in their own files) ────────
+// The run write is fire-and-forget with a timeout; gameplay never waits on it.
+const coop = defuseTogether.createCoop({
+  record: (run) => { within(storage.recordCoopRun(run), 5000).catch(err => console.error('coop_runs insert failed:', err.message)); },
+  hash: (s) => require('crypto').createHash('sha256').update(String(s)).digest('hex').slice(0, 32),
+});
+const haunting = createHaunting({ io, generatePrompt, unplayedCount });
 app.get('/nuke/last', (req, res, next) => {
   const sess = authEnabled() ? readSession(req) : null;
   const uid = sess ? sess.uid : null;
@@ -2722,13 +2735,16 @@ function removePlayerFromRoom(code, socketId) {
     const gi = game.players.findIndex(p => p.id === socketId);
     if (gi !== -1) {
       const wasCurrent = gi === game.currentIndex;
-      (game.departed || (game.departed = [])).push(game.players[gi]); // batch 85: kept for the results
+      const gone = game.players[gi];
+      (game.departed || (game.departed = [])).push(gone); // batch 85: kept for the results
       game.players.splice(gi, 1);
       if (gi < game.currentIndex) game.currentIndex--;
+      if (game.haunt) haunting.left(game, gone); // batch 100: their choice closes; a pick waiting on their turn goes back
 
       const alive = game.players.filter(p => p.lives > 0);
-      if (alive.length <= 1) {
-        endGame(code, alive[0] || null);
+      // Batch 100: a co-op table plays on while anyone is left (even alone); it ends when nobody is.
+      if (game.coop ? alive.length === 0 : alive.length <= 1) {
+        endGame(code, game.coop ? null : (alive[0] || null));
       } else if (wasCurrent) {
         const n = game.players.length;
         game.currentIndex = nextAliveIndex(game, (gi - 1 + n) % n);
@@ -2741,6 +2757,7 @@ function removePlayerFromRoom(code, socketId) {
   room.players = room.players.filter(p => p.id !== socketId);
   if (room.players.length === 0) {
     if (room.game) clearTurnTimer(room.game);
+    if (room.game && room.game.haunt) haunting.end(room.game); // batch 100
     qpClearCountdown(room); if (room.qpRematchTimer) clearTimeout(room.qpRematchTimer); // batch 59
     delete rooms[code];
     console.log(`Room ${code} closed (empty)`);
@@ -2834,6 +2851,8 @@ function buildRejoinState(game, seat) {
   // rounds as revealed (the round in progress is never included).
   const curId = (w, fallback) => (game.wordSubmitters && game.wordSubmitters.get(w)) || fallback || null;
   if (game.well) state.well = wellState(game); // batch 94
+  if (game.coop) state.coop = coop.state(game); // batch 100
+  if (game.haunt) state.hauntedBy = game.haunt.by; // batch 100: the label belongs to the turn in progress
   state.words = (game.wordLog || []).map(e => e.well ? { well: e.well } : e.subs // batch 94: well lines replay in place
     ? { round: e.round, prompt: e.prompt, loserId: e.loserWord ? curId(e.loserWord) : null,
         subs: e.subs.map(x => ({ id: curId(x.word, x.id), name: x.name, word: x.word, points: x.points, tier: x.tier })) }
@@ -2897,6 +2916,7 @@ function rebindSeat(code, seat, socket) {
   for (const m of room.chatLog || []) if (m.playerId === oldId) m.playerId = newId; // batch 84: my old lines stay mine
   io.to(code).emit('seat_rebound', { oldId, newId, name: seat.name });
   socket.emit('rejoin_state', buildRejoinState(game, seat));
+  if (game.haunt && seat.lives <= 0) haunting.tell(game, seat); // batch 100: a ghost gets its choice back on screen
   broadcastRoom(code);
   noteFirstJoin(room, socket.data.uid, seat.deviceId);
   sendChatHistory(socket, room, seat.deviceId); // batch 84: after the roster, so the client knows its own name
@@ -2960,7 +2980,7 @@ function startTurn(code) {
   // one turn for every player alive when it started. Prompt length is
   // settings.stringLength forever. Inert in sabotage (forced off here, not by
   // mutating settings). ──
-  const otEnabled = !isSabotage && !!game.settings.overtime;
+  const otEnabled = !isSabotage && !!game.settings.overtime && !game.coop; // batch 100: co-op has its own fuse curve
   const inOvertime = otEnabled && game.round > game.settings.overtimeStart;
   const aliveNow = game.players.filter(p => p.lives > 0).length;
   if (inOvertime && !game.otCycle) {
@@ -2969,6 +2989,7 @@ function startTurn(code) {
   let effTimer = inOvertime
     ? Math.max(OVERTIME_MIN_TIMER, game.settings.timerDuration - 0.5 * game.otCycle.decrements)
     : game.settings.timerDuration;
+  if (game.coop) effTimer = coop.fuse(game); // batch 100: shortens as the table clears prompts
   if (inOvertime) {
     // Count this turn against the cycle AFTER computing its timer, so the
     // first shortened turn arrives once everyone has had one at the old speed.
@@ -3005,6 +3026,8 @@ function startTurn(code) {
     game.prompt = generatePrompt(game.settings.stringLength);
   }
   if (game.well) game.prompt = wellPrompt(code, game); // batch 94: held until someone misses
+  // Batch 100: a ghost's pick for this player's turn (a passing prompt keeps priority).
+  if (game.haunt) haunting.turnStart(game, game.players[game.currentIndex], !!(game.settings.stringPersistence && game.persist));
   game.turnStartedAt = Date.now();
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
@@ -3022,10 +3045,16 @@ function startTurn(code) {
     mode: game.mode, // turn_start did not carry mode before; the client reads it for sabotage
     disabledLetters: isSabotage ? [...(game.currentRestriction || [])].sort() : [],
     ...(game.well ? { well: wellState(game) } : null), // batch 94: only in a Well game
+    ...(game.coop ? { coop: coop.state(game) } : null), // batch 100: only in a co-op game
+    ...(game.haunt ? { hauntedBy: game.haunt.by } : null), // batch 100: only in a Haunting game
   });
 
-  game.turnTimer = setTimeout(() => onTurnTimeout(code), effTimer * 1000);
+  game.turnTimer = setTimeout(() => onTurnTimeout(code), effTimer * 1000 * TEST_FUSE_SCALE);
 }
+
+// Batch 100: test hook only. BP_TEST_FUSE_SCALE=0.1 makes every Classic fuse
+// burn ten times faster on the server (clients are still told the real length).
+const TEST_FUSE_SCALE = Math.min(1, Math.max(0.01, Number(process.env.BP_TEST_FUSE_SCALE) || 1));
 
 // ── The Well (batch 94) ──────────────────────────────────────────────────────
 // A Classic room setting. The prompt stays after an accepted word and only
@@ -3116,9 +3145,11 @@ function onTurnTimeout(code) {
   // dropping every remaining life at once, funneling into the normal lives<=0
   // elimination below (no parallel path) with reason "away".
   current.afkTimeouts += 1;
-  const afkRetire = current.afkTimeouts >= AFK_RETIRE_TIMEOUTS;
+  // Batch 100: in co-op nobody is retired on their own; the shared pool decides.
+  const afkRetire = !game.coop && current.afkTimeouts >= AFK_RETIRE_TIMEOUTS;
   const livesDropped = afkRetire ? current.lives : Math.min(1, current.lives);
-  current.lives = afkRetire ? 0 : Math.max(0, current.lives - 1);
+  if (game.coop) coop.miss(game); // one life off the shared pool, mirrored onto every seat
+  else current.lives = afkRetire ? 0 : Math.max(0, current.lives - 1);
   current.stats.livesLost += livesDropped; // batch 58: an AFK retire drops every remaining life
   if (afkRetire && room.quickplay) (room.qpAfk || (room.qpAfk = new Set())).add(current.id); // batch 59
   if (afkRetire) {
@@ -3127,10 +3158,10 @@ function onTurnTimeout(code) {
     storage.recordAfkGame({ gameId: game.gameId, identityKey }).catch(err => console.error('afk_games insert failed:', err.message));
   }
   current.stats.currentStreak = 0; // a timeout breaks the valid-word streak
-  secrets.lifeLost(room, game, current, false); // batch 92
+  if (!game.coop) secrets.lifeLost(room, game, current, false); // batch 92 (batch 100: co-op has no losers)
   // Batch 43: the bomb exploded on this player's turn - a miss for the safety meter.
   storage.recordTurnMiss({
-    mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer',
+    mode: game.mode === 'sabotage' ? 'sabotage' : (game.coop ? 'coop' : 'multiplayer'),
     deviceId: current.deviceId, userId: current.userId, gameId: game.gameId,
   }).catch(err => console.error('turn_miss insert failed:', err.message));
 
@@ -3159,6 +3190,7 @@ function onTurnTimeout(code) {
     lives: current.lives,
     eliminated: current.lives === 0,
     reason: afkRetire ? 'away' : null, // batch 52: elimination presentation shows "away" for an AFK retire
+    ...(game.coop ? { coop: coop.state(game) } : null), // batch 100: the pool, for every heart on screen
   };
   if (!persistence) {
     // Everyone may see the answer: the string dies with this turn.
@@ -3207,10 +3239,11 @@ function onTurnTimeout(code) {
     }
   }
   if (game.well) wellDry(code, game, current.name); // batch 94: the miss ends this well
+  if (game.haunt && current.lives <= 0) haunting.eliminated(game, current); // batch 100: a new ghost
 
   const alive = game.players.filter(p => p.lives > 0);
-  if (alive.length <= 1) {
-    endGame(code, alive[0] || null);
+  if (game.coop ? game.coop.lives <= 0 : alive.length <= 1) { // batch 100: co-op ends only when the pool is empty
+    endGame(code, game.coop ? null : (alive[0] || null));
     return;
   }
   game.currentIndex = nextAliveIndex(game, game.currentIndex);
@@ -3223,6 +3256,8 @@ function endGame(code, winner) {
   const game = room.game;
   const wasSabotage = game.mode === 'sabotage';
   clearTurnTimer(game);
+  if (game.coop) winner = null; // batch 100: a co-op game has no winner, ever
+  if (game.haunt) haunting.end(game); // batch 100: open ghost choices close with the game
   // Batch 94: a well still open when the game ends counts toward the room's deepest.
   if (game.well && game.well.prompt && game.well.depth > 0 && (!room.deepestWell || game.well.depth > room.deepestWell.depth)) {
     room.deepestWell = { depth: game.well.depth, prompt: game.well.prompt };
@@ -3284,7 +3319,10 @@ function endGame(code, winner) {
     };
   }
 
+  // Batch 100: the co-op result (and its stored run), only in a co-op game.
+  const coopResult = game.coop ? coop.finish(code, room, game, everyone) : null;
   io.to(code).emit('game_over', {
+    ...(coopResult ? { coop: { won: coopResult.won, cleared: coopResult.cleared, goal: coopResult.goal } } : null),
     mode: game.mode, // 'classic' | 'scramble'; batch 28 restyles per mode
     winner: winner ? { id: winner.id, name: winner.name, accountId: winner.userId ?? null } : null,
     winningWord: lastEntry ? { word: lastEntry.word, prompt: lastEntry.prompt } : null,
@@ -3386,6 +3424,7 @@ function endGame(code, winner) {
     topWord, // highest-scoring word of the game: { word, tier, score, player }
     wordOfGame,
     ...(game.well ? { well: { deepest: room.deepestWell || null } } : null), // batch 94: only after a Well game
+    ...(coopResult ? { coop: coopResult } : null), // batch 100: only after a co-op game
   });
 
   // Tier distribution of the game, for later calibration from live logs.
@@ -3402,7 +3441,9 @@ function endGame(code, winner) {
   // Batch 80: achievements. Everyone signed in who was seated at the start
   // gets the game (leavers as a loss); a win needs two distinct people at the
   // start and three words from the winner (rules in achievements.js).
-  ach.onGameEnd({
+  // Batch 100: a co-op game is not a contest: no game, win or loss is counted
+  // (its words already counted through the word events).
+  if (!game.coop) ach.onGameEnd({
     mode: game.mode, quickplay: !!room.quickplay,
     seatIds: game.seatIds || [], seatUids: [...(game.seatUserIds || [])],
     players: game.players.filter(p => p.userId != null).map(p => ({
@@ -3412,7 +3453,8 @@ function endGame(code, winner) {
   });
 
   if (wasSabotage) duelOnGameEnd(code, game, winner); // batch 93: rate the duel (async, never blocks)
-  secrets.gameEnd(room, game, winner); secretNotice([...(game.seatUserIds || [])]); // batch 92
+  if (!game.coop) secrets.gameEnd(room, game, winner); // batch 100: win and loss trophies never come from co-op
+  secretNotice([...(game.seatUserIds || [])]); // batch 92
 
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
@@ -3824,8 +3866,13 @@ function beginGame(code) {
     pendingRestriction: null,   // sabotage: letters the NEXT turn will consume (Set | null)
     currentRestriction: null,   // sabotage: letters active for the turn in progress
   };
+  // Batch 100: Defuse Together and Haunting, Classic room settings like The Well.
+  // One rule at a time (update_settings keeps them apart; this is the backstop).
+  const b100Room = mode === 'classic' && !room.quickplay && !room.hidden;
+  if (b100Room && room.settings.coop) coop.start(room.game);
+  else if (b100Room && room.settings.haunting && !room.settings.well) haunting.start(room.game);
   // The Well (batch 94): a Classic room setting, never Quick Play or a duel room.
-  if (mode === 'classic' && room.settings.well && !room.quickplay && !room.hidden) {
+  if (mode === 'classic' && room.settings.well && !room.quickplay && !room.hidden && !room.game.coop) {
     room.game.well = { prompt: null, depth: 0, remaining: 0, seen: new Set() };
   }
 
@@ -4405,6 +4452,7 @@ io.on('connection', (socket) => {
     const prevMode = rooms[code].settings.mode || 'classic';
     const nextMode = ROOM_MODES.includes(settings.mode) ? settings.mode : prevMode; // sabotage is not a room mode
     const prevWell = !!rooms[code].settings.well; // batch 94
+    const prevCoop = !!rooms[code].settings.coop, prevHaunt = !!rooms[code].settings.haunting; // batch 100
     rooms[code].settings = {
       timerDuration: clamp(settings.timerDuration, 5, 30),
       startingLives: clamp(settings.startingLives, 1, 5),
@@ -4422,6 +4470,24 @@ io.on('connection', (socket) => {
       if (settings.well === false) well = false;
       else if (settings.well === true) well = prevWell || featureOn('the_well', socket.data.uid);
       if (well) rooms[code].settings.well = true; // absent when off: the payload is unchanged for every other room
+    }
+    // Batch 100: Defuse Together and Haunting, gated exactly like The Well. One of
+    // the three rules at a time: a switch the host has just turned on wins and
+    // turns the others off (the client unticks them at once too).
+    {
+      const want = (key, prev, feature) => settings[key] === false ? false
+        : settings[key] === true ? (prev || featureOn(feature, socket.data.uid)) : prev;
+      let coopOn = want('coop', prevCoop, 'defuse_together');
+      let hauntOn = want('haunting', prevHaunt, 'haunting');
+      let wellOn = !!rooms[code].settings.well;
+      if (coopOn && !prevCoop) { wellOn = false; hauntOn = false; }
+      else if (wellOn && !prevWell) { coopOn = false; hauntOn = false; }
+      else if (hauntOn && !prevHaunt) { coopOn = false; wellOn = false; }
+      else if (coopOn) { wellOn = false; hauntOn = false; }
+      else if (wellOn) hauntOn = false;
+      if (!wellOn) delete rooms[code].settings.well;
+      if (coopOn) rooms[code].settings.coop = true; // absent when off, like well
+      if (hauntOn) rooms[code].settings.haunting = true;
     }
     touch(code);
     broadcastRoom(code);
@@ -4502,7 +4568,7 @@ io.on('connection', (socket) => {
         reason: result.reason,
       });
       storage.recordWordRejection({
-        mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
+        mode: game.mode === 'sabotage' ? 'sabotage' : (game.coop ? 'coop' : 'multiplayer'), deviceId: current.deviceId, userId: current.userId, // batch 100: co-op tag
         gameId: game.gameId, word: normalized, reason: result.reason,
       }).catch(err => console.error('word_rejection insert failed:', err.message));
       return;
@@ -4523,7 +4589,8 @@ io.on('connection', (socket) => {
     // Persistence spine: one event per accepted word, fire-and-forget (rule:
     // gameplay never blocks on the database).
     storage.recordWordEvent({
-      mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId, gameId: game.gameId,
+      // Batch 100: co-op words are tagged 'coop' and count for rarity, the vault and legendaries like any room game.
+      mode: game.mode === 'sabotage' ? 'sabotage' : (game.coop ? 'coop' : 'multiplayer'), deviceId: current.deviceId, userId: current.userId, gameId: game.gameId,
       round: game.round, word: normalized, tier, points, ms: timeMs, prompt: game.prompt,
     }).catch(err => console.error('word_event insert failed:', err.message));
     current.stats.answerTimes.push(timeMs);
@@ -4561,7 +4628,8 @@ io.on('connection', (socket) => {
     // so an accepted word never lights a letter, never emits alphabet_update /
     // letter_bonus / alphabet_bonus, and never grants an extra life or bumps
     // stats.extraLives. Classic and scramble are unchanged.
-    if (game.mode !== 'sabotage') {
+    // Batch 100: co-op skips it too: the shared pool is fixed, so no alphabet lives.
+    if (game.mode !== 'sabotage' && !game.coop) {
       for (const ch of normalized) {
         if (ch >= 'a' && ch <= 'z') current.alphabet.add(ch);
       }
@@ -4619,10 +4687,16 @@ io.on('connection', (socket) => {
       if (game.well.remaining <= 0) wellDry(code, game, null);
     }
 
-    game.currentIndex = nextAliveIndex(game, game.currentIndex);
-    startTurn(code);
+    const roomMode = game.coop ? 'coop' : (rooms[code].quickplay ? 'quickplay-' : '') + game.mode;
+    // Batch 100: in co-op the word clears a prompt; the 40th wins the game for the table.
+    if (game.coop && coop.cleared(game)) {
+      endGame(code, null);
+    } else {
+      game.currentIndex = nextAliveIndex(game, game.currentIndex);
+      startTurn(code);
+    }
     // Batch 91: after the turn has passed, never over the fuse that just ended.
-    try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode: (rooms[code].quickplay ? 'quickplay-' : '') + game.mode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
+    try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
   });
 
   // Batch 91: a player who reconnects, joins late or just got the feature asks
@@ -4640,6 +4714,23 @@ io.on('connection', (socket) => {
 
   // It Was Right There (batch 94): the client says once per connection when the
   // player has switched the line off, so the server never sends it.
+  // Batch 100: Haunting. A ghost (a seat out of lives in a Haunting game) opens
+  // a choice, flips one of three face-down prompts, and names a living player.
+  // Every rule and check is in haunting.js; anything else is ignored.
+  const hauntSeat = () => {
+    const code = socket.data.roomCode;
+    const game = code && rooms[code] && rooms[code].game;
+    if (!game || !game.started || !game.haunt) return null;
+    const seat = game.players.find(p => p.id === socket.id);
+    return seat && seat.lives <= 0 ? { game, seat } : null;
+  };
+  socket.on('haunt:open', () => { const h = hauntSeat(); if (h) haunting.open(h.game, h.seat); });
+  socket.on('haunt:flip', (p) => { const h = hauntSeat(); if (h) haunting.flip(h.game, h.seat, p && p.card); });
+  socket.on('haunt:assign', (p) => {
+    const h = hauntSeat();
+    if (h && p && typeof p.victimId === 'string' && p.victimId.length < 64) haunting.assign(h.game, h.seat, p.victimId);
+  });
+
   socket.on('right_there_pref', (p) => {
     const now = Date.now(); // at most 5 changes per 10 seconds per connection
     const recent = (socket.data.rtPrefTimes || []).filter(t => now - t < 10000);

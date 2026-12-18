@@ -311,6 +311,21 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_created ON duel_results (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_pair ON duel_results (LEAST(winner_id, loser_id), GREATEST(winner_id, loser_id), created_at DESC)`,
+  // Batch 100: Defuse Together. One row per co-op run: a hash of the room (its
+  // code plus a per-room salt, never the code itself), the day, the accounts at
+  // the table, prompts cleared and whether they cleared them all. game_id makes
+  // a run idempotent. Never read on a turn path.
+  `CREATE TABLE IF NOT EXISTS coop_runs (
+    id BIGSERIAL PRIMARY KEY,
+    game_id TEXT NOT NULL UNIQUE,
+    room_hash TEXT NOT NULL,
+    played_on DATE NOT NULL DEFAULT ((now() AT TIME ZONE 'UTC')::date),
+    user_ids BIGINT[] NOT NULL DEFAULT '{}',
+    cleared INTEGER NOT NULL,
+    cleared_all BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_coop_runs_room ON coop_runs (room_hash, cleared DESC)`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -1190,6 +1205,13 @@ function createPgBackend(url) {
       );
     },
     // Batch 43: fire-and-forget miss meter, same discipline as recordWordEvent.
+    // Batch 100: one Defuse Together run (fire-and-forget from endGame).
+    async recordCoopRun({ gameId, roomHash, userIds, cleared, clearedAll }) {
+      const ids = (userIds || []).map(Number).filter(n => Number.isInteger(n) && n > 0);
+      await pool.query(
+        `INSERT INTO coop_runs (game_id, room_hash, user_ids, cleared, cleared_all) VALUES ($1, $2, $3::bigint[], $4, $5) ON CONFLICT (game_id) DO NOTHING`,
+        [String(gameId), String(roomHash), ids, Math.max(0, cleared | 0), !!clearedAll]);
+    },
     async recordTurnMiss(evt) {
       await pool.query(
         `INSERT INTO turn_misses (mode, device_id, user_id, game_id)
@@ -2133,6 +2155,7 @@ function createMemoryBackend() {
     async careerStats() { return null; },
     // ── Percentiles (batch 43) ── postgres-only, same posture as accounts.
     async recordTurnMiss() { /* no database: misses are skipped */ },
+    async recordCoopRun() { /* no database: co-op runs are kept in memory for the session only */ },
     async rebuildRankSnapshots() { return null; },
     async getRankSnapshot() { return null; },
     async getSnapshotMeta() { return null; },
