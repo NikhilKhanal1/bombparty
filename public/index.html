@@ -888,6 +888,18 @@
     .cr-tile-value { font-size: 28px; font-weight: 500; color: var(--text); margin-top: 4px; }
     .cr-chip { font-size: 11px; color: var(--blue); margin-top: 4px; }
     .cr-chip.dash { color: var(--text-muted); }
+    /* Batch 93: duel rating. A fifth Overview tile, the ladder link on the duel card, and the ladder list (Daily leaderboard rows). */
+    .cr-tiles.with-duel { grid-template-columns: repeat(5, 1fr); }
+    .cr-duel-tier { font-size: 12px; font-weight: 400; color: var(--text-muted); margin-left: 8px; }
+    .duel-ladder-link { display: block; margin: 10px auto 0; background: none; border: none; color: var(--text-muted); font-size: 12px; cursor: pointer; text-decoration: underline; }
+    .duel-ladder-card { width: 460px; max-width: calc(100vw / 0.9 - 24px); }
+    .duel-ladder-list { max-height: calc(56vh / 0.9); overflow-y: auto; margin-bottom: 14px; }
+    .duel-ladder-list .dlb-row { cursor: default; grid-template-columns: 34px 24px minmax(0, 1fr) auto; }
+    .duel-ladder-list .dlb-row:hover { background: none; }
+    .duel-ladder-list .dlb-row.me:hover { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+    .duel-ladder-list .dlb-score { text-align: right; }
+    .duel-ladder-sub { grid-column: 3 / -1; color: var(--text-muted); font-size: 0.8rem; text-align: left; margin-top: -6px; }
+    .duel-ladder-note { color: var(--text-muted); font-size: 12px; margin-bottom: 14px; }
     .cr-section { margin-bottom: 26px; }
     .cr-seclabel { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
     .cr-tierbar { height: 16px; border-radius: 8px; overflow: hidden; display: flex; }
@@ -948,6 +960,11 @@
     .tc-locked .tc-name { color: var(--text-muted); }
     .tc-date { font-size: 11px; }
     .tc-prog { font-size: 11px; color: var(--text-muted); }
+    /* Batch 92: secret trophies (same cards; one extra line of small print) */
+    .tc-note { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
+    .tc-secrets-head { margin-top: -14px; }
+    .secret-line { font-size: 12px; color: var(--text-muted); text-align: center; margin: 0 0 10px; }
+    #stats-screen .secret-line { margin: 24px 0 -14px; }
     /* Batch 80: achievements list (plain on purpose; the visual pass comes later) */
     .bp-notice.ach-toast { bottom: auto; top: 64px; width: max-content; max-width: calc(100vw / 0.9 - 32px); box-sizing: border-box; text-align: center; }
     .ach-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-sizing: border-box; }
@@ -984,6 +1001,8 @@
       #career-screen { padding: 24px 18px; }
       .cr-body { grid-template-columns: 1fr; }
       .cr-tiles { grid-template-columns: repeat(2, 1fr); }
+      .cr-tiles.with-duel { grid-template-columns: repeat(2, 1fr); }
+      .cr-tiles.with-duel .cr-duel-tile { grid-column: 1 / -1; }
     }
     /* Batch 49: landing v3 - two columns (1.45fr / 1fr), single column at 980.
        Batch 49b: cards fill the viewport again (full-bleed like pre-49).
@@ -3102,6 +3121,26 @@
     @keyframes goldFlashStrong {
       0% { opacity: 0; } 20% { opacity: 0.42; } 55% { opacity: 0.22; } 100% { opacity: 0; }
     }
+
+    /* ── Batch 91: Distant Thunder (Nuke words). Everything here is inert
+       unless the 'nuke' feature is on for this player. Hard edges, stepped
+       frames, theme variables only. ── */
+    .nk-flash { position: absolute; left: 50%; top: 56%; width: 236px; height: 236px; transform: translate(-50%, -50%); pointer-events: none; z-index: 6; image-rendering: pixelated; }
+    #scramble-stage > .nk-flash { top: 50%; z-index: var(--z-sc-fx); }
+    .nk-flash rect { fill: var(--gold-hi); }
+    .nk-flash[data-f="1"] .nk-b, .nk-flash[data-f="1"] .nk-c, .nk-flash[data-f="2"] .nk-c { display: none; }
+    .nk-flash[data-f="3"] { opacity: 0.55; }
+    .nk-flash[data-f="4"] { opacity: 0.22; }
+    .nk-scorch { position: absolute; width: 64px; height: 36px; pointer-events: none; z-index: -1; image-rendering: pixelated; }
+    #scramble-stage > .nk-scorch { z-index: 1; }
+    .nk-scorch .nk-d { fill: var(--bomb-body); opacity: 0.85; }
+    .nk-scorch .nk-m { fill: var(--bomb-body); opacity: 0.45; }
+    .nk-scorch .nk-a { fill: var(--text-muted); opacity: 0.5; }
+    .nk-scorch .nk-s { fill: var(--fuse); opacity: 0.8; }
+    .daily-tier-badge.tier-nuke { background-color: var(--bomb-body); color: var(--bomb-text); border-radius: 0; box-shadow: -3px 0 0 var(--danger); }
+    #nuke-home-line { position: absolute; left: 0; right: 0; bottom: 7px; margin: 0; text-align: center; font-size: 12px; color: var(--text-muted); pointer-events: none; }
+    /* One column: its own row above the first card, with room around it. */
+    @media (max-width: 980px) { #nuke-home-line { position: static; order: -1; margin: 4px 0 -12px; line-height: 1.4; } }
 
     /* ── Join Room: minimal centered column in the daily/practice pregame
        language. Manual code entry only; /CODE deep links never come here. ── */
@@ -7347,8 +7386,8 @@
           inner.appendChild(banner);
         }
 
-        if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic);
-        else if (activeTab === 'trophies') renderTrophyCase();
+        if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic, avail ? data.duel : null);
+        else if (activeTab === 'trophies') renderTrophyCase(isPublic);
         else if (ACH_UI && activeTab === 'achievements') renderAchievements(isPublic); // batch 80
         else renderVault(vault, ov, ranks, displayName, isPublic);
       }
@@ -7611,12 +7650,29 @@
         return rail;
       }
 
-      function renderOverview(ov, ranks, ownEmpty) {
+      // Batch 93: the Duel rating tile. Only built when the server sent a rating view (feature on for this viewer).
+      function duelTile(duel) {
+        const t = el('div', 'cr-tile cr-duel-tile');
+        t.appendChild(el('div', 'cr-tile-label', 'Duel rating'));
+        if (!duel.rated) {
+          t.appendChild(el('div', 'cr-tile-value', 'Unrated'));
+          t.appendChild(el('div', 'cr-chip dash', 'Play a duel to get a rating.'));
+          return t;
+        }
+        const v = el('div', 'cr-tile-value', String(duel.rating));
+        v.appendChild(el('span', 'cr-duel-tier', duel.tier));
+        t.appendChild(v);
+        t.appendChild(el('div', 'cr-chip dash', duel.wins + ' W, ' + duel.losses + ' L'));
+        t.appendChild(el('div', 'cr-chip dash', 'peak ' + duel.peak));
+        return t;
+      }
+      function renderOverview(ov, ranks, ownEmpty, duel) {
         const tiles = el('div', 'cr-tiles');
         tiles.appendChild(heroTile('Words', ov.words.toLocaleString(), null, rankPct(ranks, 'words')));
         tiles.appendChild(heroTile('Points', ov.points.toLocaleString(), null, rankPct(ranks, 'points')));
         tiles.appendChild(heroTile('Games', ov.games.toLocaleString(), null, rankPct(ranks, 'games')));
         tiles.appendChild(heroTile('Legendary', (ov.tiers.LEGENDARY || 0).toLocaleString(), 'var(--gold-1)', rankPct(ranks, 'legendaries')));
+        if (duel && BP.feature('duel_rating')) { tiles.classList.add('with-duel'); tiles.appendChild(duelTile(duel)); } // batch 93
         inner.appendChild(tiles);
 
         if (ownEmpty) {
@@ -7807,6 +7863,8 @@
         volume: { base: 'var(--text)', shade: 'var(--text-muted)', hi: 'var(--gold-hi)', accent: 'var(--text)' },
         unique: { base: 'var(--purple)', shade: 'var(--purple)', hi: 'var(--gold-hi)', accent: 'var(--purple)' },
         daily: { base: 'var(--success)', shade: 'var(--success)', hi: 'var(--gold-hi)', accent: 'var(--success)' },
+        stone: { base: 'var(--text-muted)', shade: 'var(--border)', hi: 'var(--text)', accent: 'var(--text-muted)' }, // batch 92
+        bomb: { base: 'var(--bomb-body)', shade: 'var(--gold-2)', hi: 'var(--gold-1)', accent: 'var(--gold-1)' }, // batch 92: the logo's own bomb
       };
       const LEG_CUP = [[4, 2, 8, 6, 'base'], [2, 3, 2, 3, 'shade'], [12, 3, 2, 3, 'shade'], [6, 8, 4, 2, 'shade'], [5, 11, 6, 2, 'base'], [6, 4, 2, 1, 'hi'], [5, 3, 1, 2, 'hi']];
       const SS_BOLT = [[6, 1, 4, 5, 'base'], [4, 6, 6, 4, 'base'], [7, 10, 4, 5, 'base'], [8, 6, 2, 2, 'hi']];
@@ -7832,9 +7890,9 @@
         daily_top10x10: [[5, 1, 2, 5, 'shade'], [9, 1, 2, 5, 'shade'], [4, 6, 8, 7, 'base'], [4, 12, 8, 1, 'shade'], [7, 8, 2, 3, 'hi']],
       };
       const CRITERION = { daily_perfect: 'Reach round 30' };
-      function trophySprite(id, locked) {
-        const rects = TROPHY_RECTS[id] || [];
-        const pal = TROPHY_PALETTE[TROPHY_FAMILY[id]];
+      function trophySprite(id, locked, icon) { // batch 92: `icon` = { f, r } sent by the server for an earned secret
+        const rects = icon ? icon.r : (TROPHY_RECTS[id] || []);
+        const pal = TROPHY_PALETTE[icon ? icon.f : TROPHY_FAMILY[id]];
         const colorFor = (role) => {
           if (locked) return 'var(--trophy-silhouette)'; // batch 47: visible on every scheme (incl paper)
           return ({ base: pal.base, shade: pal.shade, hi: pal.hi, bg: 'var(--bg)' })[role] || pal.base;
@@ -7951,7 +8009,65 @@
         });
       }
 
-      function renderTrophyCase() {
+      // ── Secrets (batch 92) ── a second group on the shelf. The server sends only
+      // the secrets this account has earned (name, small print and icon included);
+      // nothing about the rest exists in this file. Blank cards fill out the last
+      // row of six, so their number says nothing about how many there are.
+      const SECRET_BLANK = [[5, 2, 6, 2], [4, 3, 2, 2], [10, 4, 2, 3], [7, 7, 4, 2], [7, 9, 2, 2], [7, 12, 2, 2]];
+      const SECRET_ROLES = { base: 1, shade: 1, hi: 1, bg: 1 };
+      function secretIcon(icon) { // only whole numbers on the 16 grid and known roles reach the sprite
+        const n = v => Math.max(0, Math.min(16, Math.floor(Number(v)) || 0));
+        if (!icon || !TROPHY_PALETTE[icon.f] || !Array.isArray(icon.r)) return { f: 'stone', r: [] };
+        return { f: icon.f, r: icon.r.slice(0, 24).map(q => [n(q[0]), n(q[1]), n(q[2]), n(q[3]), SECRET_ROLES[q[4]] ? q[4] : 'base']) };
+      }
+      function buildSecretCard(t) {
+        if (!t) { // not found yet
+          const card = el('div', 'tc-card tc-locked');
+          const sp = el('div', 'tc-sprite-wrap'); sp.innerHTML = trophySprite('', true, { f: 'stone', r: SECRET_BLANK });
+          card.appendChild(sp);
+          card.appendChild(el('div', 'tc-name', '???'));
+          return card;
+        }
+        const icon = secretIcon(t.icon);
+        const card = el('div', 'tc-card tc-earned');
+        card.setAttribute('data-tid', String(t.key));
+        const sp = el('div', 'tc-sprite-wrap'); sp.innerHTML = trophySprite('', false, icon);
+        card.appendChild(sp);
+        card.appendChild(el('div', 'tc-name', String(t.name || '')));
+        const when = new Date(t.earned_at);
+        const d = el('div', 'tc-date', isNaN(when) ? '' : fmtMonDayYear(when.toISOString().slice(0, 10)));
+        d.style.color = TROPHY_PALETTE[icon.f].accent;
+        card.appendChild(d);
+        if (t.note) card.appendChild(el('div', 'tc-note', String(t.note)));
+        return card;
+      }
+      function renderSecrets(isPublic) {
+        if (!BP.feature('secret_trophies') || !data || !Array.isArray(data.secrets)) return;
+        const found = data.secrets.filter(t => t && t.earned_at);
+        if (isPublic && !found.length) return; // someone else's shelf shows only what they found
+        const sec = el('div', 'cr-section');
+        const head = el('div', 'tc-head tc-secrets-head');
+        head.appendChild(el('span', 'tc-head-label', 'Secrets'));
+        head.appendChild(el('span', 'tc-head-count', found.length + ' found'));
+        sec.appendChild(head);
+        const shelf = el('div', 'tc-shelf');
+        found.forEach(t => shelf.appendChild(buildSecretCard(t)));
+        if (!isPublic) { const blanks = 6 - (found.length % 6); for (let i = 0; i < blanks; i++) shelf.appendChild(buildSecretCard(null)); }
+        sec.appendChild(shelf);
+        inner.appendChild(sec);
+        if (isPublic) return;
+        // The same one-shot earn ceremony as the shelf, once per secret per device.
+        let seen; try { seen = new Set(JSON.parse(localStorage.getItem('bp-secrets-seen') || '[]')); } catch (e) { seen = new Set(); }
+        const newly = found.map(t => String(t.key)).filter(id => !seen.has(id));
+        if (!newly.length) return;
+        requestAnimationFrame(() => {
+          if (!reduceMotion()) [...shelf.children].forEach((c) => { if (newly.includes(c.getAttribute('data-tid'))) playCeremony(c); });
+          newly.forEach(id => seen.add(id));
+          try { localStorage.setItem('bp-secrets-seen', JSON.stringify([...seen])); } catch (e) {}
+        });
+      }
+
+      function renderTrophyCase(isPublic) {
         const trophies = (data && data.trophies) || [];
         const legendaries = (data && data.legendaries) || [];
         const earnedCount = trophies.filter(t => t.earned_at).length;
@@ -7972,6 +8088,7 @@
         });
         shelfSec.appendChild(shelf);
         inner.appendChild(shelfSec);
+        renderSecrets(isPublic); // batch 92
 
         const wallSec = el('div', 'cr-section');
         const whead = el('div', 'tc-head');
@@ -10357,6 +10474,7 @@
     }
 
     function showDailyResults(state, fromCache) {
+      if (BP.clearSecretLine) BP.clearSecretLine(); // batch 92
       document.body.classList.remove('daily-live');
       dailyStart.style.display = 'none';
       dailyGame.style.display = 'none';
@@ -11370,6 +11488,23 @@
     // plus Start Game if they are the host and 2+ players have joined.
     let roomQuickplay = false, roomGamesPlayed = 0; // batch 85: from room_updated
     socket.on('features', (f) => BP.setFeatures(f)); // batch 90
+    // Batch 92: one quiet line on a results screen after a secret trophy is found.
+    // Sent only after a game or a Daily has ended; ignored anywhere else.
+    {
+      const line = document.createElement('div');
+      line.className = 'secret-line';
+      line.textContent = 'New secret found. It is on your shelf.';
+      BP.clearSecretLine = () => line.remove();
+      const shown = id => { const n = document.getElementById(id); return !!n && getComputedStyle(n).display !== 'none'; };
+      socket.on('game_over', BP.clearSecretLine);
+      socket.on('secret_found', () => {
+        line.remove();
+        if (!BP.feature('secret_trophies')) return;
+        const at = (shown('winner-screen') || shown('stats-screen')) ? document.getElementById('stats-actions')
+          : (shown('daily-results') ? document.querySelector('#daily-results .daily-actions') : null);
+        if (at) at.before(line); // just above the results buttons
+      });
+    }
     socket.on('seat_refused', (message) => { if (BP.notice) BP.notice(String(message || ''), 5000); }); // batch 85
     function applyLobbyButtons() {
       joinGameBtn.style.display  = myInGame ? 'none' : 'inline-block';
@@ -13733,6 +13868,104 @@
 
     socket.on('stats:end', (data) => { statsEndData = data; });
 
+    // ── Batch 93: duel rating (preview switch: duel_rating) ──────────────────
+    // The server sends 'duel_rating' after a duel's results, and only to players
+    // who may see the feature. Nothing here runs or shows during play.
+    const duelCards = new Map(); // seat id -> its results card
+    let duelRatingData = null;
+    function applyDuelRating() {
+      poPlayers.querySelectorAll('.duel-line').forEach(n => n.remove());
+      const d = duelRatingData;
+      if (!d || !BP.feature('duel_rating') || !duelCards.size) return;
+      if (d.rated) {
+        for (const pl of d.players || []) {
+          const card = duelCards.get(pl.id);
+          if (!card) continue;
+          const row = mk('div', 'po-stat duel-line');
+          row.append(mk('span', 'po-stat-label', 'Duel rating'), mk('span', 'po-stat-value', pl.rating + ' (' + (pl.delta > 0 ? '+' : '') + pl.delta + ')'));
+          card.appendChild(row);
+        }
+      } else {
+        const why = { pair_cap: 'Friendly. Played each other ' + (d.cap || 5) + ' times today.', rematch: 'Friendly. Rematches are not rated.', no_play: 'Friendly. Nobody played a word.' };
+        const line = mk('div', 'po-empty duel-line', why[d.reason] || 'Friendly. No rating change.');
+        line.style.gridColumn = '1 / -1';
+        poPlayers.appendChild(line);
+      }
+    }
+    let duelGameId = null; // the game whose results are on screen (the server says which, right after game over)
+    socket.on('duel_rating', (d) => {
+      if (!d || typeof d !== 'object') return;
+      if (d.pending) { duelGameId = d.gameId || null; return; }
+      if (!d.gameId || d.gameId !== duelGameId) return; // a late line for some other game
+      duelRatingData = d;
+      if (statsScreen.style.display === 'block') applyDuelRating();
+    });
+    socket.on('game_start', () => { duelRatingData = null; duelGameId = null; });
+    socket.on('game_over', () => { duelRatingData = null; duelGameId = null; }); // the line for this game arrives after it
+
+    // The ladder: a small text link on the duel card opens a list built from the
+    // Daily leaderboard's rows. The link only exists while the feature is on.
+    function openDuelLadder() {
+      const backdrop = mk('div', 'bp-modal-backdrop');
+      const card = mk('div', 'bp-modal-card duel-ladder-card');
+      backdrop.appendChild(card);
+      const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+      backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+      document.addEventListener('keydown', onKey);
+      card.appendChild(mk('div', 'bp-modal-title', 'Duel ladder'));
+      const note = mk('div', 'duel-ladder-note', '');
+      card.appendChild(note);
+      const list = mk('div', 'duel-ladder-list');
+      list.appendChild(mk('div', 'dlb-empty', 'Loading...'));
+      card.appendChild(list);
+      const foot = mk('div', 'bp-modal-row right');
+      const done = mk('button', 'bp-btn-secondary', 'Close'); done.type = 'button'; done.addEventListener('click', close);
+      foot.appendChild(done); card.appendChild(foot);
+      document.body.appendChild(backdrop);
+      const addRow = (e, isMe) => {
+        const row = mk('div', 'dlb-row' + (isMe ? ' me' : ''));
+        const av = mk('span', 'dlb-avatar');
+        if (BP.renderAvatar) BP.renderAvatar(av, e.avatarUrl || null, e.avatarAnimal || ('u:' + e.id), 24);
+        const name = mk('span', 'dlb-name');
+        BP.applyNameLink(name, e.name, e.id);
+        if (name.classList.contains('cr-namelink')) name.addEventListener('click', close);
+        row.append(mk('span', 'dlb-rank', '#' + e.rank), av, name, mk('span', 'dlb-score', String(e.rating)),
+          mk('span', 'duel-ladder-sub', e.tier + ' · ' + e.wins + ' W, ' + e.losses + ' L'));
+        list.appendChild(row);
+      };
+      fetch('/duel/leaderboard').then(r => r.json()).then(data => {
+        list.textContent = '';
+        if (!data || !data.available) { list.appendChild(mk('div', 'dlb-empty', 'Ladder unavailable.')); return; }
+        const min = data.minGames || 5;
+        note.textContent = 'Top 50 by rating. It takes ' + min + ' rated duels to get on, with one in the last ' + (data.activeDays || 30) + ' days.';
+        const entries = data.entries || [], me = data.me || null;
+        if (!entries.length) list.appendChild(mk('div', 'dlb-empty', 'Nobody is on the ladder yet.'));
+        entries.forEach(e => addRow(e, !!(me && me.rank != null && e.id === me.id)));
+        if (me && me.rank != null && !entries.some(e => e.id === me.id)) {
+          list.appendChild(mk('div', 'dlb-gap', '...'));
+          const u = BP.getUser ? BP.getUser() : null;
+          addRow({ ...me, name: (u && (u.displayName || u.name)) || 'You' }, true);
+        } else if (me && me.rank == null) {
+          const left = Math.max(0, min - (me.games || 0));
+          list.appendChild(mk('div', 'dlb-empty', 'You: ' + me.rating + ', ' + me.tier + '. ' + (left > 0
+            ? left + ' more rated duel' + (left === 1 ? '' : 's') + ' to get on the ladder.'
+            : 'Play a rated duel to get back on the ladder.')));
+        }
+      }).catch(() => { list.textContent = ''; list.appendChild(mk('div', 'dlb-empty', 'Ladder unavailable.')); });
+    }
+    function syncDuelLadderLink() {
+      const host = document.getElementById('card-duel');
+      let link = document.getElementById('duel-ladder-link');
+      if (!BP.feature('duel_rating')) { if (link) link.remove(); return; }
+      if (link || !host) return;
+      link = mk('button', 'duel-ladder-link', 'Ladder'); link.id = 'duel-ladder-link'; link.type = 'button';
+      link.addEventListener('click', (e) => { e.stopPropagation(); openDuelLadder(); });
+      host.appendChild(link);
+    }
+    window.addEventListener('bp:features', syncDuelLadderLink);
+    syncDuelLadderLink();
+
     const fmtMs = ms => (ms == null ? '-' : (ms / 1000).toFixed(1) + 's');
 
     // The six postgame awards, each with tooltip copy that states its actual
@@ -13875,6 +14108,7 @@
         return b.totalValid - a.totalValid;
       });
       poPlayers.innerHTML = '';
+      duelCards.clear(); // batch 93
       const isWinner = p => !!(d.winner && p.id === d.winner.id);
       if (players.length <= 4) {
         players.forEach(p => {
@@ -13915,7 +14149,9 @@
           stat('Best streak', [String(p.longestStreak)]);
           stat('Lives left', [p.left ? 'Left' : String(p.livesRemaining)]); // batch 85
           poPlayers.appendChild(card);
+          duelCards.set(p.id, card); // batch 93
         });
+        applyDuelRating(); // batch 93: no-op unless the server sent a rating line for this game
       } else {
         // Compact table beyond 4 players
         const wrap = document.createElement('div');
@@ -14090,6 +14326,284 @@
       });
     })();
     // ── END TEMPORARY DEBUG HOOK ──
+
+    // ════════ Batch 91: DISTANT THUNDER (Nuke words) ════════
+    // Server events: nuke_room { word } (this room, after the turn has passed or
+    // at the scramble reveal), nuke_state { words } (marks already in this game,
+    // on request), nuke_rumble { at, test } (sitewide). The server sends none of
+    // them unless the 'nuke' feature is on for this player; the checks below are
+    // a second lock. Nothing here plays over the local player's burning fuse.
+    (() => {
+      const on = () => BP.feature('nuke');
+      let homeLine = null; // created only when there is something to say
+      const stage = document.getElementById('scramble-stage');
+      const arenaCenter = document.getElementById('arena-center');
+      const SVGNS = 'http://www.w3.org/2000/svg';
+      let marked = [];        // Nuke words shown in this game, in order
+      let waiting = [];       // room moments held back while my fuse burns
+      let waitTimer = null, rumbleTimer = null, lineTimer = null;
+
+      // My own fuse, in any mode.
+      const fuseBurning = () =>
+        (gameInProgress && (currentGameMode === 'scramble' ? scrambleCanSubmit : isMyTurn)) ||
+        dailyTimerRAF != null || prTimerRAF != null;
+
+      function px(svg, cls, x, y, w, h) {
+        const r = document.createElementNS(SVGNS, 'rect');
+        r.setAttribute('class', cls); r.setAttribute('x', x); r.setAttribute('y', y);
+        r.setAttribute('width', w || 1); r.setAttribute('height', h || 1);
+        svg.appendChild(r);
+      }
+
+      // Scorch mark: 16x9 pixels, drawn by hand, a little lopsided on purpose.
+      const SCORCH = [
+        '......m...a.....',
+        '..a..mmm........',
+        '..mmddddmm..a...',
+        '.mddddaddmm.s...',
+        'mmdddddddddm....',
+        '.mmddaddddm..a..',
+        '..s.mmdmm.......',
+        '.a.....m....m...',
+        '................',
+      ];
+      const SPOTS = [ // offsets from the stage centre, classic then scramble; third mark is flipped
+        { c: [40, 116], s: [-36, -92], flip: false },  // scramble: above the plate, clear of the fuse cords
+        { c: [-104, 120], s: [44, -98], flip: true },
+        { c: [52, 84], s: [-108, -80], flip: true },
+      ];
+      function addScorch() {
+        const scr = currentGameMode === 'scramble';
+        const host = scr ? stage : arenaCenter;
+        if (!host) return;
+        const n = host.querySelectorAll('.nk-scorch').length;
+        if (n >= SPOTS.length) return; // three marks is plenty
+        const svg = document.createElementNS(SVGNS, 'svg');
+        svg.setAttribute('class', 'nk-scorch'); svg.setAttribute('viewBox', '0 0 16 9');
+        svg.setAttribute('shape-rendering', 'crispEdges'); svg.setAttribute('aria-hidden', 'true');
+        SCORCH.forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.') px(svg, 'nk-' + ch, x, y); }));
+        const sp = SPOTS[n], o = scr ? sp.s : sp.c;
+        const k = ((scr ? stage : arena).clientWidth || 600) < 430 ? 0.6 : 1; // phones: smaller and tucked in, clear of the seats
+        if (k !== 1) { svg.style.width = Math.round(64 * k) + 'px'; svg.style.height = Math.round(36 * k) + 'px'; }
+        const ox = Math.round(o[0] * k);
+        if (scr) { svg.style.left = 'calc(50% + ' + ox + 'px)'; svg.style.top = 'calc(50% + ' + Math.round(o[1] * k) + 'px)'; }
+        else { svg.style.left = 'calc(50% + ' + ox + 'px)'; svg.style.top = o[1] + 'px'; }
+        if (sp.flip) svg.style.transform = 'scaleX(-1)';
+        host.appendChild(svg);
+      }
+      function clearScorch() { document.querySelectorAll('.nk-scorch, .nk-flash').forEach(e => e.remove()); }
+
+      // Four hard frames, about a third of a second: core, burst, then two fades.
+      function flash() {
+        if (reducedMotion.matches) return;
+        const host = currentGameMode === 'scramble' ? stage : bomb;
+        if (!host) return;
+        const svg = document.createElementNS(SVGNS, 'svg');
+        svg.setAttribute('class', 'nk-flash'); svg.setAttribute('viewBox', '0 0 16 16');
+        svg.setAttribute('shape-rendering', 'crispEdges'); svg.setAttribute('aria-hidden', 'true');
+        px(svg, 'nk-a', 6, 6, 4, 4);
+        px(svg, 'nk-b', 5, 4, 6, 8); px(svg, 'nk-b', 4, 5, 8, 6); px(svg, 'nk-b', 3, 7, 10, 2); px(svg, 'nk-b', 7, 3, 2, 10);
+        px(svg, 'nk-c', 3, 3, 10, 10); px(svg, 'nk-c', 2, 5, 12, 6); px(svg, 'nk-c', 5, 2, 6, 12);
+        px(svg, 'nk-c', 1, 7, 14, 2); px(svg, 'nk-c', 7, 1, 2, 14); px(svg, 'nk-c', 12, 2, 1, 1); px(svg, 'nk-c', 2, 12, 1, 1);
+        svg.dataset.f = '1';
+        host.appendChild(svg);
+        [2, 3, 4].forEach((f, i) => setTimeout(() => { svg.dataset.f = String(f); }, (i + 1) * 85));
+        setTimeout(() => svg.remove(), 340);
+      }
+
+      // The word log line says NUKE in place of the tier.
+      function badgeFor(word) {
+        const btn = wordVoteRows[String(word).toLowerCase()];
+        const meta = btn && btn.closest('.wl-meta');
+        return meta ? meta.querySelector('.daily-tier-badge') : null;
+      }
+      function markRow(word) {
+        swapBadge(badgeFor(word));
+      }
+      function swapBadge(b) {
+        if (!b || b.dataset.nkWas) return;
+        b.dataset.nkWas = b.className;
+        b.dataset.nkText = b.textContent;
+        b.className = 'daily-tier-badge tier-nuke';
+        b.textContent = '';
+        b.appendChild(mk('span', null, 'NUKE'));
+      }
+      // Scramble: the station under a bomb shows the same label as the log. Its
+      // slot is filled a beat after the reveal, so look again for a few seconds.
+      let stationTimer = null, stationUntil = 0;
+      function markStationsNow() {
+        if (!stage || !marked.length) return;
+        stage.querySelectorAll('.sc-slot-word').forEach(wd => {
+          if (!marked.includes(String(wd.title || '').toLowerCase())) return;
+          swapBadge(wd.parentNode && wd.parentNode.querySelector('.daily-tier-badge'));
+        });
+      }
+      function markStations() {
+        if (currentGameMode !== 'scramble') return;
+        markStationsNow();
+        stationUntil = Date.now() + 4000;
+        if (!stationTimer) stationTimer = setInterval(() => {
+          if (on()) markStationsNow();
+          if (Date.now() > stationUntil) { clearInterval(stationTimer); stationTimer = null; }
+        }, 150);
+      }
+      function unmarkRows() {
+        document.querySelectorAll('.daily-tier-badge[data-nk-was]').forEach(b => {
+          b.className = b.dataset.nkWas;
+          b.textContent = '';
+          b.appendChild(mk('span', null, b.dataset.nkText || ''));
+          delete b.dataset.nkWas; delete b.dataset.nkText;
+        });
+      }
+
+      const stageUp = () => gameScreen.style.display === 'flex' && currentGameMode != null;
+      let owed = 0; // scorch marks waiting for the stage to exist (late joiners)
+      function land(word, quiet) {
+        const fresh = !marked.includes(word);
+        if (fresh) marked.push(word);
+        markRow(word);
+        markStations();
+        if (!fresh) return;
+        if (!stageUp()) { owed++; return; }
+        if (!quiet) flash();
+        addScorch();
+      }
+      function settle() { while (owed > 0 && stageUp()) { owed--; addScorch(); } }
+      socket.on('turn_start', settle);
+      socket.on('round_start', settle);
+      function drain() {
+        if (!waiting.length) { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } return; }
+        if (fuseBurning()) return;
+        const list = waiting; waiting = [];
+        list.forEach(e => land(e.w, e.quiet));
+        drain();
+      }
+      // Everything goes through here: nothing lands while my own fuse burns.
+      function arrive(w, quiet) {
+        if (waiting.some(e => e.w === w)) return;
+        if (fuseBurning()) {
+          waiting.push({ w, quiet });
+          if (!waitTimer) waitTimer = setInterval(drain, 200);
+        } else land(w, quiet);
+      }
+      socket.on('nuke_room', ({ word }) => {
+        if (!on() || typeof word !== 'string') return;
+        const w = word.toLowerCase();
+        if (marked.includes(w)) return;
+        arrive(w, false);
+      });
+      // Marks that were already there (reconnect, late join, feature just turned on): no flash.
+      socket.on('nuke_state', ({ words }) => {
+        if (!on() || !Array.isArray(words)) return;
+        words.forEach(w => { if (typeof w === 'string') arrive(w.toLowerCase(), true); });
+      });
+      function resetGame() { marked = []; waiting = []; owed = 0; clearScorch(); }
+      socket.on('game_start', resetGame);
+      socket.on('room_joined', () => { resetGame(); if (on()) socket.emit('nuke_sync'); });
+      // A rebind sends room_joined first, so the sync above is already on its way
+      // and its answer arrives after this.
+      socket.on('rejoin_state', () => { marked = []; owed = 0; clearScorch(); });
+
+      // ── Sitewide: one low, far-off rumble. Brown noise through a low-pass plus
+      // a sinking sine, on the shared audio context. Follows the sound toggle
+      // and the SFX volume, and stays silent until audio is unlocked. ──
+      function rumbleSound() {
+        if (!soundOn || !(zzfxV > 0)) return;
+        try {
+          const ctx = zzfxX;
+          if (ctx.state !== 'running') return;
+          const t0 = ctx.currentTime + 0.02, dur = 1.5, R = ctx.sampleRate;
+          const buf = ctx.createBuffer(1, Math.floor(R * dur), R), d = buf.getChannelData(0);
+          let last = 0;
+          for (let i = 0; i < d.length; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; }
+          const src = ctx.createBufferSource(); src.buffer = buf;
+          const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 150; lp.Q.value = 0.6;
+          const g = ctx.createGain();
+          const peak = zzfxV * 0.3;
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(peak, t0 + 0.22);
+          g.gain.linearRampToValueAtTime(peak * 0.6, t0 + 0.6);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+          const master = ctx.createGain(); master.gain.value = 1; master.connect(ctx.destination);
+          src.connect(lp); lp.connect(g); g.connect(master);
+          const osc = ctx.createOscillator(); osc.type = 'sine';
+          osc.frequency.setValueAtTime(62, t0); osc.frequency.exponentialRampToValueAtTime(38, t0 + dur);
+          const og = ctx.createGain();
+          og.gain.setValueAtTime(0.0001, t0);
+          og.gain.linearRampToValueAtTime(zzfxV * 0.22, t0 + 0.18);
+          og.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+          osc.connect(og); og.connect(master);
+          src.start(t0); src.stop(t0 + dur); osc.start(t0); osc.stop(t0 + dur);
+          // Never over my own turn: if my fuse lights while this plays, it is
+          // faded out within about 80 ms (checked every 30 ms, 40 ms fade).
+          const watch = setInterval(() => {
+            if (!fuseBurning()) return;
+            clearInterval(watch);
+            try {
+              const t = ctx.currentTime;
+              master.gain.cancelScheduledValues(t);
+              master.gain.setValueAtTime(master.gain.value, t);
+              master.gain.linearRampToValueAtTime(0, t + 0.04);
+            } catch (e) {}
+          }, 30);
+          setTimeout(() => clearInterval(watch), dur * 1000 + 100);
+          return master;
+        } catch (e) { /* audio not available */ }
+        return null;
+      }
+      BP.nukeRumbleSound = rumbleSound; // for the owner to audition from the console
+      function homeNudge() { // the home screen bomb dips two pixels, once
+        if (reducedMotion.matches || document.body.classList.contains('in-game')) return;
+        if (!vgBombEl || !vgBombEl.animate || lobbyScreen.style.display === 'none') return;
+        vgBombEl.animate([
+          { transform: 'translate(-50%,-50%)' }, { transform: 'translate(-50%, calc(-50% + 2px))' }, { transform: 'translate(-50%,-50%)' },
+        ], { duration: 260, easing: 'steps(3)' });
+      }
+      function showLine(ms) {
+        if (lineTimer) { clearTimeout(lineTimer); lineTimer = null; }
+        if (!(ms > 0)) { if (homeLine) { homeLine.remove(); homeLine = null; } return; }
+        if (!homeLine) {
+          const grid = document.getElementById('landing-grid');
+          if (!grid) return;
+          homeLine = mk('p', null, 'Somewhere, someone played a Nuke word.');
+          homeLine.id = 'nuke-home-line';
+          homeLine.setAttribute('aria-live', 'polite');
+          grid.appendChild(homeLine);
+        }
+        lineTimer = setTimeout(() => showLine(0), Math.min(ms, 60 * 60 * 1000));
+      }
+      socket.on('nuke_rumble', ({ test }) => {
+        if (!on()) return;
+        showLine(test ? 15000 : 60 * 60 * 1000);
+        // Sound waits for my fuse; if that takes longer than 20 seconds it is dropped.
+        if (rumbleTimer) clearInterval(rumbleTimer);
+        const began = Date.now();
+        const go = () => {
+          if (fuseBurning()) { if (Date.now() - began > 20000) { clearInterval(rumbleTimer); rumbleTimer = null; } return; }
+          if (rumbleTimer) { clearInterval(rumbleTimer); rumbleTimer = null; }
+          if (on()) { rumbleSound(); homeNudge(); }
+        };
+        if (fuseBurning()) rumbleTimer = setInterval(go, 300); else go();
+      });
+      function fetchLast() {
+        fetch('/nuke/last').then(r => r.ok ? r.json() : {}).then(j => {
+          if (on() && j && j.until && j.now && j.until > j.now) showLine(j.until - j.now);
+        }).catch(() => {});
+      }
+      // The switch can flip while connected: off removes every trace at once.
+      let was = false;
+      window.addEventListener('bp:features', () => {
+        const now = on();
+        if (now === was) return;
+        was = now;
+        if (now) { fetchLast(); if (gameInProgress) socket.emit('nuke_sync'); }
+        else {
+          waiting = []; marked = []; owed = 0;
+          if (rumbleTimer) { clearInterval(rumbleTimer); rumbleTimer = null; }
+          clearScorch(); unmarkRows(); showLine(0);
+        }
+      });
+    })();
   </script>
 
 </body>

@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
 const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
+const duelRating = require('./duelRating'); // batch 93: duel rating rules and maths
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
 const rightThere = require('./right-there'); // batch 94: It Was Right There
@@ -31,6 +32,31 @@ const ach = require('./achievement-tracker').createTracker({
   const recordWordEvent = storage.recordWordEvent.bind(storage);
   storage.recordWordEvent = (evt) => { ach.onWord(evt); return recordWordEvent(evt); };
 }
+// Batch 92: secret trophies (see secret-trophies.js). Tracked for every signed-in
+// account whatever the preview switch says; only what is SHOWN is gated. Every
+// call into `secrets` is fire-and-forget and never throws.
+const secretTrophies = require('./secret-trophies');
+const secretNews = new Set(); // accounts with a secret found since their last results screen
+const secrets = secretTrophies.createSecrets({
+  storage,
+  isValid: (word, prompt, used) => isValidWord(word, prompt, used).valid,
+  onNew: (uid) => { if (secretNews.size < 5000) secretNews.add(uid); },
+});
+// After a game or a Daily ends: one quiet line on the results screen for anyone
+// who found a secret. Sent a moment later so the write has landed, to that
+// account's own sockets only, and only when the feature is on for them.
+function secretNotice(uids) {
+  const list = [...new Set((uids || []).filter(u => u != null).map(Number))];
+  if (!secrets.enabled || !list.length) return;
+  const t = setTimeout(() => {
+    for (const uid of list) {
+      if (!secretNews.delete(uid) || !featureOn('secret_trophies', uid)) continue;
+      for (const sid of onlineUsers.get(uid) || []) { const sk = io.sockets.sockets.get(sid); if (sk) sk.emit('secret_found'); }
+    }
+  }, SECRET_NOTICE_MS);
+  if (t.unref) t.unref();
+}
+const SECRET_NOTICE_MS = Number(process.env.BP_SECRET_NOTICE_MS) || 1500;
 const PORT = process.env.PORT || 3000;
 
 // ── Batch 82: link previews + installable site ────────────────────────────────
@@ -289,6 +315,7 @@ function dailyIdentity(userId, deviceId) {
 function ensureDaily() {
   const info = utcDateInfo();
   if (!dailyCache || dailyCache.int !== info.int) {
+    if (dailyCache) secrets.dailyRollover(dailySessions, dailyCache.int, DAILY_TIMER_MS + DAILY_GRACE_MS); // batch 92: runs in progress at midnight
     dailyCache = { int: info.int, iso: info.iso, prompts: generateDailyPrompts(info.int) };
     dailySessions.clear();
     dailyByIdentity.clear();
@@ -399,6 +426,7 @@ function endDaily(session, daily, req, reason) {
     maxStreak: session.maxStreak, alphabetClears: session.alphabetClears, total: DAILY_TOTAL,
   });
   insightsOnFinish(session); // batch 60: count the run in the live insights now
+  secrets.dailyEnd(session); secretNotice([session.userId]); // batch 92
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
   for (const t of session.tiles) tc[t] = (tc[t] || 0) + 1;
@@ -537,6 +565,7 @@ app.post('/daily/submit', (req, res) => {
   if (!result.valid) {
     // Free retry (base-game parity): no penalty, it just breaks the clean streak.
     session.streak = 0;
+    secrets.dailyReject(session); // batch 92
     storage.recordWordRejection({
       mode: 'daily', deviceId: session.deviceId, userId: session.userId, gameId: session.id,
       word, reason: result.reason,
@@ -556,6 +585,7 @@ app.post('/daily/submit', (req, res) => {
   session.maxStreak = Math.max(session.maxStreak, session.streak);
   session.tiles.push(tier);
   session.words.push({ word, tier, points, prompt });
+  secrets.dailyWord(session, word, prompt, elapsed, DAILY_TIMER_MS); // batch 92
   // Persistence spine: one event per accepted word, fire-and-forget (rule:
   // gameplay never blocks on the database).
   storage.recordWordEvent({
@@ -1743,6 +1773,54 @@ app.post('/admin/api/feature', async (req, res) => {
     res.json({ ok: true, name, state });
   } catch (err) { console.error('feature set failed:', err.message); res.status(500).json({ error: 'server error' }); }
 });
+// ── Batch 91: Distant Thunder (Nuke words) ───────────────────────────────────
+// Rules and state live in nuke.js. The list is secret: only the admin routes
+// below ever return it. /nuke/last says only that a rumble happened.
+const nuke = require('./nuke').createNuke({ storage, io, featureOn, validWords });
+app.get('/nuke/last', (req, res, next) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  const uid = sess ? sess.uid : null;
+  if (!featureOn('nuke', uid)) return next(); // feature off for the caller: this path does not exist
+  res.set('Cache-Control', 'no-store');
+  res.json(nuke.last(uid));
+});
+app.get('/admin/api/nuke', async (req, res) => {
+  if (requireAdmin(req, res) == null) return;
+  try { res.json(await nuke.adminList()); } catch (err) { console.error('nuke list failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+app.post('/admin/api/nuke/word', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const b = req.body || {};
+  const action = String(b.action || '');
+  if (action !== 'add' && action !== 'remove') return res.status(400).json({ error: 'bad action' });
+  if (typeof b.word !== 'string' || b.word.length > 64) return res.status(400).json({ error: 'bad word' });
+  try {
+    const out = action === 'add' ? await nuke.adminAdd(b.word) : await nuke.adminRemove(b.word);
+    if (out.error) return res.status(400).json(out);
+    await storage.adminLogAction({ adminId, action: 'nuke_' + action, targetUserId: null, detail: { word: out.word } }).catch(() => {});
+    res.json(out);
+  } catch (err) { console.error('nuke word change failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+app.post('/admin/api/nuke/bulk', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const b = req.body || {};
+  if (typeof b.words !== 'string' || b.words.length > 6000) return res.status(400).json({ error: 'bad words' });
+  try {
+    const out = await nuke.adminAddMany(b.words);
+    if (out.error) return res.status(400).json(out);
+    if (out.added.length) await storage.adminLogAction({ adminId, action: 'nuke_add', targetUserId: null, detail: { word: out.added.join(' ') } }).catch(() => {});
+    res.json(out);
+  } catch (err) { console.error('nuke bulk add failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+app.post('/admin/api/nuke/test', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const sent = nuke.testRumble(); // nothing recorded, cooldown untouched
+  await storage.adminLogAction({ adminId, action: 'nuke_test', targetUserId: null, detail: { sent } }).catch(() => {});
+  res.json({ ok: true, sent });
+});
 const adminRead = (fn) => async (req, res) => {
   if (requireAdmin(req, res) == null) return;
   if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
@@ -1998,7 +2076,15 @@ function acctFields(acct) {
 async function trophiesAndWall(identity, payload) {
   const earned = await storage.awardTrophies(identity);
   const legendaries = await storage.legendaryWall(identity);
-  return { trophies: buildTrophyList(earned, payload), legendaries };
+  return { trophies: buildTrophyList(earned, payload), legendaries, earned };
+}
+// Batch 92: the Secrets row of the shelf. Present only when the feature is on
+// for the VIEWER, and only ever the secrets that account has earned.
+// Clients never see a stored trophy id (s01..s21 would tell them how many
+// exist). Each earned secret gets a stable opaque key instead.
+const secretKey = id => createHmac('sha256', SESSION_SECRET || 'bombparty').update('secret-trophy:' + id).digest('hex').slice(0, 8);
+function secretShelf(viewerUid, earned) {
+  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned, secretKey) } : {};
 }
 
 app.get('/career/stats', async (req, res) => {
@@ -2012,8 +2098,8 @@ app.get('/career/stats', async (req, res) => {
       const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
       let unclaimedWords = 0;
       if (deviceId) { try { unclaimedWords = (await storage.claimPreview(deviceId)).words; } catch (e) { unclaimedWords = 0; } }
-      const { trophies, legendaries } = await trophiesAndWall({ userId: acct.id }, payload);
-      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries });
+      const { trophies, legendaries, earned } = await trophiesAndWall({ userId: acct.id }, payload);
+      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...secretShelf(acct.id, earned), ...(await duelCareerField(req, acct.id)) });
     }
     // Guest device career: only unclaimed rows for that device (no account fields).
     const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
@@ -2084,7 +2170,8 @@ app.get('/career/player/:id', async (req, res) => {
     if (!acct) return res.status(404).json({ error: 'not found' });
     const payload = await storage.careerStats({ userId: id });
     if (!payload) return res.json({ available: false });
-    const { trophies, legendaries } = await trophiesAndWall({ userId: id }, payload);
+    const { trophies, legendaries, earned } = await trophiesAndWall({ userId: id }, payload);
+    const viewer = authEnabled() ? readSession(req) : null; // batch 92
     // Batch 80: earned achievements are public (earned ones only, never progress).
     let earnedAchievements = { total: achievements.CATALOGUE.length, categories: achievements.CATEGORIES, earned: [] };
     try {
@@ -2092,7 +2179,7 @@ app.get('/career/player/:id', async (req, res) => {
       const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
       earnedAchievements = achievements.publicView(rows);
     } catch (e) { console.error('achievements read failed:', e.message); }
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements });
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...secretShelf(viewer ? viewer.uid : null, earned), ...(await duelCareerField(req, id)) });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -2251,10 +2338,12 @@ storage.init().then(async () => {
     } catch (err) {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
     }
+    nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91: not awaited, nothing waits on it
     startRankScheduler();
     liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
+    nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91
     liveRarity.markReady(); // batch 81: no database, living rarity is off
   }
 }).catch(err => {
@@ -2920,6 +3009,7 @@ function startTurn(code) {
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
   const current = game.players[game.currentIndex];
+  secrets.turnStart(game); // batch 92
 
   io.to(code).emit('turn_start', {
     currentId: current.id,
@@ -3037,6 +3127,7 @@ function onTurnTimeout(code) {
     storage.recordAfkGame({ gameId: game.gameId, identityKey }).catch(err => console.error('afk_games insert failed:', err.message));
   }
   current.stats.currentStreak = 0; // a timeout breaks the valid-word streak
+  secrets.lifeLost(room, game, current, false); // batch 92
   // Batch 43: the bomb exploded on this player's turn - a miss for the safety meter.
   storage.recordTurnMiss({
     mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer',
@@ -3320,6 +3411,9 @@ function endGame(code, winner) {
     })),
   });
 
+  if (wasSabotage) duelOnGameEnd(code, game, winner); // batch 93: rate the duel (async, never blocks)
+  secrets.gameEnd(room, game, winner); secretNotice([...(game.seatUserIds || [])]); // batch 92
+
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
   // Batch 59 review: a seat whose socket dropped mid-game had its grace timer
@@ -3381,6 +3475,7 @@ function startScrambleRound(code) {
   game.roundStartedAt = Date.now();
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
+  secrets.turnStart(game); // batch 92
 
   io.to(code).emit('round_start', {
     prompt: game.prompt,
@@ -3446,6 +3541,7 @@ function onScrambleTimeout(code) {
     p.stats.livesLost += 1;
     p.stats.currentStreak = 0;
     if (p.lives === 0) eliminated.push(p.id);
+    secrets.lifeLost(room, game, p, game.roundSubs.has(p.id)); // batch 92
     io.to(code).emit('life_lost', {
       playerId: p.id, playerName: p.name, lives: p.lives, eliminated: p.lives === 0,
     });
@@ -3477,6 +3573,7 @@ function onScrambleTimeout(code) {
     lives: game.players.map(clientPlayer),
     eliminated,
   });
+  try { nuke.showInRoom(code, game, submissions.map(x => x.word)); } catch (err) { console.error('nuke hook failed:', err && err.message); } // batch 91: only words just made public
 
   // After the reveal pause: advance, or end. The window is full only when a
   // stage-2 loser sequence will play (all-submit round with a lowest-word loss);
@@ -3510,6 +3607,7 @@ function handleScrambleSubmit(code, socket, word) {
   game.roundInput.add(player.id);
 
   const reject = (reason) => {
+    secrets.rejected(game, player, normalized); // batch 92
     socket.emit('word_rejected', {
       playerId: player.id, playerName: player.name, word: normalized, reason,
     });
@@ -3534,6 +3632,7 @@ function handleScrambleSubmit(code, socket, word) {
   const tier = getWordTier(normalized);
   const points = getWordScore(normalized);
   game.roundSubs.set(player.id, { word: normalized, points, tier, ms });
+  secrets.accepted(game, player, normalized, ms); // batch 92
 
   const firstTimeThisGame = !room.playedWords.has(normalized);
   room.playedWords.add(normalized);
@@ -3552,6 +3651,8 @@ function handleScrambleSubmit(code, socket, word) {
     mode: 'scramble', deviceId: player.deviceId, userId: player.userId, gameId: game.gameId,
     round: game.round, word: normalized, tier, points, ms, prompt: game.prompt,
   }).catch(err => console.error('word_event insert failed:', err.message));
+  // Batch 91: the room moment waits for the reveal (the word is secret until then).
+  try { nuke.onAccepted({ code, game, player, word: normalized, roomMode: (room.quickplay ? 'quickplay-' : '') + 'scramble', defer: true }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
 
   // Alphabet mechanic, identical to classic per accepted word.
   for (const ch of normalized) {
@@ -3688,6 +3789,7 @@ function beginGame(code) {
     io.to(code).emit('game_start');
     broadcastLobby();
     console.log(`Game started in room ${code} (scramble)`);
+    secrets.gameStart(room.game); // batch 92
     startScrambleRound(code);
     return;
   }
@@ -3727,11 +3829,143 @@ function beginGame(code) {
     room.game.well = { prompt: null, depth: 0, remaining: 0, seen: new Set() };
   }
 
+  duelTagGame(room); // batch 93: who started this duel, and whether the public queue paired them
   io.to(code).emit('game_start');
   broadcastLobby(); // flip the in-progress badge in the public list
   console.log(`Game started in room ${code}${mode === 'sabotage' ? ' (sabotage)' : ''}`);
+  secrets.gameStart(room.game); // batch 92
   startTurn(code);
 }
+
+// ── Duel rating (batch 93) ───────────────────────────────────────────────────
+// Every finished duel between two accounts is recorded and, when it qualifies,
+// rated (rules and maths in duelRating.js). This runs for everyone from the day
+// it ships; the `duel_rating` preview switch only gates what players can SEE:
+// the results line, the Career tile and the ladder.
+// A duel is rated only from here, the server's own game-over path. Nothing a
+// client sends can report a result. A server restart loses the game in memory,
+// so an interrupted duel changes no rating.
+const DUEL_CACHE_MS = 60 * 1000;
+const DUEL_FAIL_MS = 10 * 1000;  // a failed or slow lookup counts as "unknown" this long, so callers do not pile up queries
+const DUEL_RETRY_MS = 3000;      // a result that could not be written is tried once more after this, then dropped
+// uid -> { at, ttl, promise }. The promise itself is cached, so there is never
+// more than one lookup per account in flight. It resolves to the row (null =
+// never played) or rejects when the rating is unknown right now.
+const duelRowCache = new Map();
+function duelRowFor(uid) {
+  if (uid == null || storage.name !== 'postgres') return Promise.resolve(null);
+  const hit = duelRowCache.get(uid);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.promise;
+  const entry = { at: Date.now(), ttl: DUEL_CACHE_MS, promise: within(storage.getDuelRating(uid), 1500) };
+  entry.promise.catch(() => { entry.at = Date.now(); entry.ttl = DUEL_FAIL_MS; });
+  if (duelRowCache.size > 5000) duelRowCache.clear();
+  duelRowCache.set(uid, entry);
+  return entry.promise;
+}
+// Called once as a duel starts. Remembers the two starting seats and their
+// accounts as they were at the start (a seat's account can change on a rebind),
+// and whether this pairing came from the public queue. Only the FIRST game of a
+// queue pairing can be rated: the pairing is used up here, so a rematch in the
+// same room (which the host can start alone) is always a friendly.
+function duelTagGame(room) {
+  const game = room && room.game;
+  if (!game || game.mode !== 'sabotage' || game.players.length !== 2) return;
+  const uids = game.players.map(p => p.userId ?? null);
+  const q = room.duelQueueUids;
+  const queue = !!q && uids.every(u => u != null) && uids.slice().sort().join() === q.slice().sort().join();
+  const rematch = !q && !!room.duelQueueUsed;
+  room.duelQueueUids = null; room.duelQueueUsed = true;
+  game.duel = { queue, rematch, done: false, seats: game.players.map(p => ({ seat: p, uid: p.userId ?? null, deviceId: p.deviceId || null })) };
+}
+function duelOnGameEnd(code, game, winner) {
+  try {
+    const d = game && game.duel;
+    if (!d || d.done) return; // not a duel, or this game end already ran
+    d.done = true;
+    const w = winner && d.seats.find(x => x.seat === winner);
+    const l = w && d.seats.find(x => x !== w);
+    if (!w || !l) return; // no winner: nothing to rate, nothing to say
+    // The winner's own connection was already gone when the loser timed out: nobody was playing.
+    const verdict = duelRating.judge({ queue: d.queue, rematch: d.rematch, winner: w, loser: l, bothGone: !!winner.disconnectedAt,
+      winnerWords: (winner.stats && winner.stats.words && winner.stats.words.length) || 0 });
+    // Who gets told: the sockets in the room right now that may see the feature.
+    const watchers = [...(io.sockets.adapter.rooms.get(code) || [])];
+    const tell = (payload) => {
+      for (const sid of watchers) {
+        const sock = io.sockets.sockets.get(sid);
+        if (sock && featureOn('duel_rating', sock.data.uid)) sock.emit('duel_rating', payload);
+      }
+    };
+    const friendly = (reason) => ({ gameId: game.gameId, rated: false, reason, cap: duelRating.PAIR_CAP });
+    // First, which game the results now on screen belong to; the client ignores a line for any other game.
+    tell({ gameId: game.gameId, pending: true });
+    if (!verdict.record || storage.name !== 'postgres') { tell(friendly(verdict.reason || 'friendly')); return; }
+    const write = () => storage.recordDuelResult({ gameId: game.gameId, winnerId: w.uid, loserId: l.uid, eligible: verdict.eligible, reason: verdict.reason })
+      .then(res => {
+        if (!res || res.duplicate) return;
+        duelRowCache.delete(w.uid); duelRowCache.delete(l.uid);
+        if (!res.rated) { tell(friendly(res.reason)); return; }
+        const line = (x, r) => ({ id: x.seat.id, rating: r.after, delta: r.delta, tier: duelRating.tierFor(r.after) });
+        tell({ gameId: game.gameId, rated: true, players: [line(w, res.winner), line(l, res.loser)] });
+      });
+    // A busy or locked database: one more try a little later (the game id keeps
+    // it idempotent), then the result is dropped. Nothing ever waits on this.
+    write().catch(err => {
+      console.error('duel rating write failed (will retry once):', err.message);
+      setTimeout(() => write().catch(err2 => console.error('duel rating write dropped:', err2.message)), DUEL_RETRY_MS);
+    });
+  } catch (err) { console.error('duel rating failed:', err && err.message); }
+}
+// The Career tile. Returns {} for a viewer who may not see the feature, so the
+// payload is byte-identical to before for them.
+async function duelCareerField(req, targetUid) {
+  try {
+    const sess = authEnabled() ? readSession(req) : null;
+    if (!featureOn('duel_rating', sess ? sess.uid : null) || storage.name !== 'postgres') return {};
+    return { duel: duelRating.publicView(await duelRowFor(Number(targetUid))) };
+  } catch (err) { console.error('duel rating read failed:', err.message); return {}; }
+}
+// The ladder: top 50 by rating among accounts with enough rated duels and a
+// recent one (locked accounts never appear), plus the caller's own place.
+// One query per minute however many people look.
+let duelLadderCache = null; // { at, promise }
+function duelLadderCached() {
+  const now = Date.now();
+  if (duelLadderCache && now - duelLadderCache.at < DUEL_CACHE_MS) return duelLadderCache.promise;
+  const entry = { at: now, promise: storage.duelLadder() };
+  entry.promise.catch(() => { if (duelLadderCache === entry) duelLadderCache = null; });
+  duelLadderCache = entry;
+  return entry.promise;
+}
+const duelName = (n) => (n && isAllowedIdentityText(n) && !removedWords.has(String(n).trim().toLowerCase())) ? String(n) : 'Player';
+app.get('/duel/leaderboard', async (req, res, next) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  const uid = sess ? Number(sess.uid) : null;
+  if (!featureOn('duel_rating', uid)) return next(); // feature off: exactly what an unknown path returns
+  res.set('Cache-Control', 'no-store');
+  if (storage.name !== 'postgres') return res.json({ available: true, players: 0, entries: [], me: null, minGames: duelRating.LADDER_MIN_GAMES });
+  try {
+    const all = await within(duelLadderCached(), 4000);
+    const row = (x, i) => ({ rank: i + 1, id: x.id, name: duelName(x.name), rating: x.rating, tier: duelRating.tierFor(x.rating),
+      wins: x.wins, losses: x.losses, avatarUrl: x.avatarUrl, avatarAnimal: x.avatarAnimal });
+    let me = null;
+    if (uid != null) {
+      const idx = all.findIndex(x => x.id === uid);
+      if (idx !== -1) me = row(all[idx], idx);
+      else {
+        const mine = duelRating.publicView(await duelRowFor(uid).catch(() => null));
+        if (mine.rated) me = { rank: null, id: uid, rating: mine.rating, tier: mine.tier, wins: mine.wins, losses: mine.losses, games: mine.games };
+      }
+    }
+    res.json({ available: true, players: all.length, entries: all.slice(0, duelRating.LADDER_SIZE).map(row), me, minGames: duelRating.LADDER_MIN_GAMES, activeDays: duelRating.LADDER_ACTIVE_DAYS });
+  } catch (err) {
+    console.error('duel ladder read failed:', err.message);
+    res.status(503).json({ error: 'leaderboard_unavailable' });
+  }
+});
+// Admin: a sanity check before release (rated counts, top 10, latest results).
+app.get('/admin/api/duel-ratings', adminRead(async () => ({ duel: await storage.adminDuelRatings(), tiers: duelRating.TIERS.map(t => ({ name: t.name, min: Number.isFinite(t.min) ? t.min : null })) })));
+
 
 // ── Sabotage matchmaking ─────────────────────────────────────────────────────
 // A single global FIFO queue. Press one button, get paired with whoever else is
@@ -3784,6 +4018,7 @@ function sabotageMatch(a, b) {
   }
   // A departure between shift and here could leave < 2 seated; bail cleanly.
   if (rooms[code].players.length < 2) { delete rooms[code]; return; }
+  rooms[code].duelQueueUids = [a.userId ?? null, b.userId ?? null]; // batch 93: the pair the public queue made
   for (const e of [a, b]) {
     const opp = e === a ? b : a;
     // room_joined MUST precede match_found (the client wires the room first).
@@ -4237,6 +4472,7 @@ io.on('connection', (socket) => {
         current.stats.submissions.push({ word: normalized, valid: false, timeToAnswer: Date.now() - game.turnStartedAt, turnNumber: game.round });
         current.stats.currentStreak = 0;
         game.turnAttempts += 1;
+        secrets.rejected(game, current, normalized); // batch 92
         io.to(code).emit('word_rejected', {
           playerId: current.id,
           playerName: current.name,
@@ -4258,6 +4494,7 @@ io.on('connection', (socket) => {
       current.stats.submissions.push({ word: normalized, valid: false, timeToAnswer: Date.now() - game.turnStartedAt, turnNumber: game.round });
       current.stats.currentStreak = 0;
       game.turnAttempts += 1;
+      secrets.rejected(game, current, normalized); // batch 92
       io.to(code).emit('word_rejected', {
         playerId: current.id,
         playerName: current.name,
@@ -4281,6 +4518,7 @@ io.on('connection', (socket) => {
     const firstTimeThisGame = !rooms[code].playedWords.has(normalized);
     rooms[code].playedWords.add(normalized);
     current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier, points });
+    secrets.accepted(game, current, normalized, timeMs); // batch 92
     (game.wordLog || (game.wordLog = [])).push({ word: normalized, tier, score: points, prompt: game.prompt }); // batch 85: replayed to a rejoining player
     // Persistence spine: one event per accepted word, fire-and-forget (rule:
     // gameplay never blocks on the database).
@@ -4383,6 +4621,21 @@ io.on('connection', (socket) => {
 
     game.currentIndex = nextAliveIndex(game, game.currentIndex);
     startTurn(code);
+    // Batch 91: after the turn has passed, never over the fuse that just ended.
+    try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode: (rooms[code].quickplay ? 'quickplay-' : '') + game.mode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
+  });
+
+  // Batch 91: a player who reconnects, joins late or just got the feature asks
+  // which Nuke marks this game already has. Nothing is sent without the feature.
+  socket.on('nuke_sync', () => {
+    const t = Date.now();
+    if (socket.data.nukeSyncAt && t - socket.data.nukeSyncAt < 1000) return;
+    socket.data.nukeSyncAt = t;
+    if (!featureOn('nuke', socket.data.uid)) return;
+    const code = socket.data.roomCode;
+    const game = code && rooms[code] && rooms[code].game;
+    if (!game || !game.started) return;
+    try { socket.emit('nuke_state', nuke.stateFor(game)); } catch (err) { console.error('nuke hook failed:', err && err.message); }
   });
 
   // It Was Right There (batch 94): the client says once per connection when the
@@ -4559,6 +4812,7 @@ io.on('connection', (socket) => {
     if (!room.chatLog) room.chatLog = [];
     room.chatSeq = (room.chatSeq || 0) + 1;
     const msg = { id: room.chatSeq, name, text, playerId: socket.id, uid: socket.data.uid ?? null, at: now };
+    secrets.chat(room, socket.id, socket.data.uid, text); // batch 92
     room.chatLog.push(msg);
     if (room.chatLog.length > CHAT_HISTORY_MAX) room.chatLog.shift();
     // Sent socket by socket so a player you blocked never reaches your chat.
