@@ -311,6 +311,19 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_created ON duel_results (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_pair ON duel_results (LEAST(winner_id, loser_id), GREATEST(winner_id, loser_id), created_at DESC)`,
+  // Batch 96: an admin-added word keeps the tier the admin chose (prev_tier is
+  // the tier before the last change, for undo). Day switches: scoring rules that
+  // change only at a UTC midnight (state applies from effective_date, prev_state before).
+  `ALTER TABLE word_overrides ADD COLUMN IF NOT EXISTS tier TEXT`,
+  `ALTER TABLE word_overrides ADD COLUMN IF NOT EXISTS prev_tier TEXT`,
+  `CREATE TABLE IF NOT EXISTS day_switches (
+    name TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    prev_state TEXT NOT NULL,
+    effective_date INTEGER NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `ALTER TABLE day_switches ADD COLUMN IF NOT EXISTS history JSONB`, // batch 96 review: every transition, not only the last
   // Batch 99: The Pilot Light. One row (id 1): when the unbroken run of hours
   // with a finished room game began, and the last such hour.
   `CREATE TABLE IF NOT EXISTS pilot_light (
@@ -1214,15 +1227,39 @@ function createPgBackend(url) {
       return { lastRumbleAt: last && last.at, today };
     },
     async getWordOverrides() {
-      return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
+      return (await pool.query(`SELECT word, action, tier, prev_tier, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
     },
     // action 'add' | 'remove' stores the decision; null clears it (back to the dictionary files).
-    async setWordOverride(word, action, adminId) {
+    // Batch 96: tier is the grade an admin-added word plays at (null for removals and
+    // base words); the tier it had before is kept in prev_tier for undo.
+    async setWordOverride(word, action, adminId, tier) {
       if (action == null) return (await pool.query(`DELETE FROM word_overrides WHERE word = $1`, [word])).rowCount === 1;
+      const t = action === 'add' && tier ? tier : null;
       await pool.query(
-        `INSERT INTO word_overrides (word, action, admin_id) VALUES ($1, $2, $3)
-         ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now()`, [word, action, adminId ?? null]);
+        `INSERT INTO word_overrides (word, action, admin_id, tier) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now(),
+           prev_tier = CASE WHEN word_overrides.action <> 'add' OR EXCLUDED.action <> 'add' THEN NULL
+                            WHEN word_overrides.tier IS DISTINCT FROM EXCLUDED.tier THEN word_overrides.tier
+                            ELSE word_overrides.prev_tier END,
+           tier = EXCLUDED.tier`, [word, action, adminId ?? null, t]);
       return true;
+    },
+    // Batch 96: day switches (see day-switch.js).
+    async getDaySwitches() {
+      return (await pool.query(`SELECT name, state, prev_state, effective_date, history FROM day_switches`)).rows;
+    },
+    async setDaySwitch(name, state, prevState, effectiveDate, history) {
+      await pool.query(
+        `INSERT INTO day_switches (name, state, prev_state, effective_date, history) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, prev_state = EXCLUDED.prev_state,
+           effective_date = EXCLUDED.effective_date, history = EXCLUDED.history, updated_at = now()`,
+        [name, state, prevState, effectiveDate, history ? JSON.stringify(history) : null]);
+      return true;
+    },
+    // Batch 96: the top Daily score of each day in [fromInt, toInt) (Daily chart axis).
+    async getDailyTopScores(fromInt, toInt) {
+      return (await pool.query(
+        `SELECT date_int, MAX(score)::int AS top FROM daily_runs WHERE date_int >= $1 AND date_int < $2 GROUP BY date_int`, [fromInt, toInt])).rows;
     },
     async getFeedbackRow(id) {
       return (await pool.query(`SELECT id, kind, word, handled_at FROM feedback WHERE id = $1`, [id])).rows[0] || null;
@@ -2220,6 +2257,9 @@ function createMemoryBackend() {
     async nukeBootState() { return null; },
     async getWordOverrides() { return []; },
     async setWordOverride() { return false; },
+    async getDaySwitches() { return []; }, // batch 96: no database, switches live in memory only
+    async setDaySwitch() { return false; },
+    async getDailyTopScores() { return []; }, // batch 96: the memory board keeps only today
     async getFeedbackRow() { return null; },
     async adminHandleWordFeedback() { return 0; },
     async adminResetField() { return false; },

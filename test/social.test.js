@@ -261,8 +261,10 @@ test('admin word decisions: approve adds a word to live play, undo restores, gua
   assert.equal(row.valid_now, false);
   assert.equal((await call(ids.ana, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).status, 403);
   assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: 'false' })).status, 400);
-  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).body.ok, true);
-  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).status, 409, 'a second decision is refused');
+  // Batch 96: approving a new word needs a tier.
+  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true })).status, 400);
+  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true, tier: 'UNCOMMON' })).body.ok, true);
+  assert.equal((await call(admin, '/admin/api/action', { action: 'word_decision', id: row.id, approve: true, tier: 'UNCOMMON' })).status, 409, 'a second decision is refused');
   assert.equal((await suggest({ kind: 'word_add', word, deviceId: RUN })).note, 'already_valid', 'the word is live at once');
   assert.equal((await call(admin, '/admin/api/word', { word, change: 'clear' })).body.valid, false, 'undo removes it again');
   assert.equal((await call(admin, '/admin/api/word', { word: 'ab', change: 'add' })).status, 400);

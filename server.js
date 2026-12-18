@@ -6,9 +6,13 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
+const { suggestTier, adminAddedWords, isBaseWord, TIER_NAMES } = require('./dictionary'); // batch 96
 const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
 const duelRating = require('./duelRating'); // batch 93: duel rating rules and maths
-const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
+const liveRarity = require('./live-rarity'); // batch 81: living rarity (batch 96: admin switch, BP_LIVE_RARITY overrides)
+const daySwitch = require('./day-switch'); // batch 96: scoring switches that change only at a UTC midnight
+const dictionary = require('./dictionary'); // batch 96
+dictionary.setFamilyTiersProvider((dateInt) => daySwitch.isOn('family_tiers', dateInt)); // batch 96
 const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
 const rightThere = require('./right-there'); // batch 94: It Was Right There
 
@@ -679,6 +683,8 @@ app.get('/daily/leaderboard', async (req, res) => {
 // today's runs, cached for 60s; `mine` (with ?id=<sessionId>) adds, for each of
 // that run's words, how many runs played the same word on the same prompt.
 const INSIGHTS_TTL_MS = 60 * 1000;
+const dailyChart = require('./daily-chart'); // batch 96: Daily score chart v2
+const dailyChartAxis = dailyChart.createAxis(storage);
 const INSIGHTS_BINS = 24;
 let insightsCache = null;    // { dateInt, at, scores (asc), counts[i]: Map word->{count,tier}, answered[], ids:Set }
 let insightsBuilding = null; // one shared rebuild at a time
@@ -773,8 +779,15 @@ app.get('/daily/insights', async (req, res) => {
       const e = j < daily.prompts.length ? data.counts[j].get(String(w.word).toLowerCase()) : null;
       return { i: j, word: w.word, tier: w.tier, count: e ? e.count : null };
     });
-    res.json({ date: daily.iso, players: scores.length, rounds, mine,
-      curve: { bins, max, score: run.score, below, others: scores.length - 1 } });
+    const out = { date: daily.iso, players: scores.length, rounds, mine,
+      curve: { bins, max, score: run.score, below, others: scores.length - 1 } };
+    // Batch 96: chart v2 (preview switch). Players without it get the payload above, unchanged.
+    const sess = authEnabled() ? readSession(req) : null;
+    if (featureOn('daily_chart_v2', sess ? sess.uid : null)) {
+      try { out.curve2 = dailyChart.buildChart(scores, run.score, await dailyChartAxis(daily.int)); }
+      catch (err) { out.curve2 = null; } // no axis yet: the old chart shows
+    }
+    res.json(out);
   } catch (err) {
     console.error('daily insights failed:', err.message);
     res.status(503).json({ error: 'insights_unavailable' });
@@ -1729,6 +1742,11 @@ const FEATURE_DEFS = [
   { name: 'duel_rating', label: 'Duel rating and leaderboard', note: 'A visible rating for 1v1 duels, with a leaderboard.' },
   { name: 'the_well', label: 'The Well (held prompt)', note: 'A room setting: the prompt stays until someone fails it.' },
   { name: 'right_there', label: 'It Was Right There', note: 'After you explode, the game shows one word that would have worked.' },
+  // Batch 96: scoring rules that must be the same for everyone. Off or On only,
+  // and a change applies from the next UTC midnight (day-switch.js).
+  { name: 'family_tiers', day: true, label: 'Family tiers', note: 'A plural or tense of a word takes the tier of its base word (etaerios grades like etaerio). Changes points for everyone. Stored points and trophies stay as earned.' },
+  { name: 'living_rarity', day: true, label: 'Living rarity', note: 'Words many players keep playing drift down a tier or two (see the Rarity tab). Changes points for everyone. Needs its table built before midnight: switched on in the last few minutes of a UTC day, it starts a day later.' },
+  { name: 'daily_chart_v2', label: 'Daily score chart v2', note: 'Daily results: a labelled bar chart on a fixed axis for the day, one plain line above it, hidden until 20 players have finished.' },
   // Batch 99: small game-feel touches.
   { name: 'honk_words', label: 'Honk Words', note: 'About 150 noise words (moo, quack, gong, kazoo...) play a short sound for the room after the turn passes.' },
   { name: 'rarity_stamp', label: 'Rarity Rubber Stamp', note: 'Your accept sound and a small mark on the word log row scale with the word\'s rarity.' },
@@ -1745,11 +1763,12 @@ const FEATURE_DEFS = [
   { name: 'first_footprint', label: 'First Footprint', note: 'The first account to play each word owns it. Shown in Vault and word log hovers, plus a count on the profile.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
-const featureState = new Map(FEATURE_DEFS.map(f => [f.name, 'off']));
+const featureState = new Map(FEATURE_DEFS.filter(f => !f.day).map(f => [f.name, 'off']));
 const featureFromEnv = new Set();
 for (const part of String(process.env.BP_FEATURES || '').split(',')) {
   const [n, st] = part.split('=').map(x => (x || '').trim());
   if (featureState.has(n) && FEATURE_STATES.includes(st)) { featureState.set(n, st); featureFromEnv.add(n); }
+  if (daySwitch.isName(n) && (st === 'on' || st === 'off')) daySwitch.setOverride(n, st); // batch 96
 }
 function featureOn(name, uid) {
   const st = featureState.get(name);
@@ -1757,7 +1776,7 @@ function featureOn(name, uid) {
 }
 function featuresFor(uid) {
   const out = {};
-  for (const f of FEATURE_DEFS) if (featureOn(f.name, uid)) out[f.name] = true;
+  for (const f of FEATURE_DEFS) if (!f.day && featureOn(f.name, uid)) out[f.name] = true;
   return out;
 }
 async function loadFeatureFlags() {
@@ -1777,13 +1796,30 @@ app.get('/features', (req, res) => {
 });
 app.get('/admin/api/features', (req, res) => {
   if (requireAdmin(req, res) == null) return;
-  res.json({ features: FEATURE_DEFS.map(f => ({ name: f.name, label: f.label, note: f.note || '', state: featureState.get(f.name) })) });
+  res.json({ features: FEATURE_DEFS.map(f => {
+    if (!f.day) return { name: f.name, label: f.label, note: f.note || '', state: featureState.get(f.name) };
+    // Batch 96: a day switch shows today's state and any change waiting for midnight.
+    const v = daySwitch.view(f.name);
+    const forced = f.name === 'living_rarity' && String(process.env.BP_LIVE_RARITY || '').trim() !== ''
+      ? (liveRarity.enabled() ? 'on' : 'off') : v.forced;
+    return { name: f.name, label: f.label, note: f.note || '', day: true, state: forced || v.state, pending: forced ? null : v.pending, forced, loadError: v.loadError };
+  }) });
 });
 app.post('/admin/api/feature', async (req, res) => {
   const adminId = requireAdmin(req, res);
   if (adminId == null) return;
   const b = req.body || {};
   const name = String(b.name || ''), state = String(b.state || '');
+  if (daySwitch.isName(name)) { // batch 96: Off or On, from the next UTC midnight
+    if (state !== 'on' && state !== 'off') return res.status(400).json({ error: 'This switch is Off or On only.' });
+    if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+    try {
+      const v = await daySwitch.set(storage, name, state);
+      await storage.adminLogAction({ adminId, action: 'feature_' + state, targetUserId: null, detail: { name, from: v.pending ? v.pending.from : v.today } }).catch(() => {});
+      if (name === 'living_rarity') liveRarity.onSwitchChange();
+      return res.json({ ok: true, name, state: v.state, pending: v.pending });
+    } catch (err) { console.error('day switch set failed:', err.message); return res.status(500).json({ error: 'server error' }); }
+  }
   if (!featureState.has(name) || !FEATURE_STATES.includes(state)) return res.status(400).json({ error: 'bad feature or state' });
   try {
     if (storage.name === 'postgres') {
@@ -1893,7 +1929,17 @@ app.get('/admin/api/feedback', adminRead(async () => {
   const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides().catch(() => [])]);
   // Tell the admin what the game does with each suggested word right now.
   for (const f of feedback) if (f.word) f.valid_now = validWords.has(f.word);
-  return { feedback, overrides };
+  // Batch 96: a pre-selected tier for words an approval would add, and every word
+  // the admin has added with the tier it plays at.
+  for (const f of feedback) {
+    if (f.word && f.kind === 'word_add' && !isBaseWord(f.word)) { f.needs_tier = true; f.suggest = suggestTier(f.word); }
+  }
+  const byWord = new Map(overrides.map(o => [o.word, o]));
+  const added = adminAddedWords().map(a => {
+    const o = byWord.get(a.word) || {};
+    return { word: a.word, tier: a.tier, prev_tier: o.prev_tier || null, created_at: o.created_at || null, suggest: suggestTier(a.word) };
+  }).sort((x, y) => String(y.created_at || '').localeCompare(String(x.created_at || '')));
+  return { feedback, overrides, added, tiers: TIER_NAMES };
 }));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
 app.get('/admin/api/live-rarity', adminRead(async () => liveRarity.adminView(storage))); // batch 81
@@ -1908,13 +1954,16 @@ app.post('/admin/api/word', async (req, res) => {
   if (word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
   if (!['add', 'remove', 'clear'].includes(b.change)) return res.status(400).json({ error: 'bad change' });
   if (b.change === 'add' && removedWords.has(word)) return res.status(400).json({ error: 'That word is on the blocked list (data/removals.txt).' });
+  // Batch 96: a word the dictionary files do not have plays at a tier the admin picks.
+  const tier = b.change === 'add' && !isBaseWord(word) ? b.tier : null;
+  if (b.change === 'add' && !isBaseWord(word) && !TIER_NAMES.includes(tier)) return res.status(400).json({ error: 'Pick a tier for this word.' });
   try {
-    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId, tier);
     if (b.change === 'clear' && !stored) return res.json({ ok: true, valid: validWords.has(word) }); // nothing to undo
-    applyWordOverride(word, b.change);
+    applyWordOverride(word, b.change, tier);
     if (b.change !== 'clear') await storage.adminHandleWordFeedback(word);
-    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: { word } });
-    res.json({ ok: true, valid: validWords.has(word) });
+    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: tier ? { word, tier } : { word } });
+    res.json({ ok: true, valid: validWords.has(word), tier: tier || null });
   } catch (err) {
     console.error('admin word change failed:', err.message);
     res.status(500).json({ error: 'failed' });
@@ -1941,14 +1990,18 @@ app.post('/admin/api/action', async (req, res) => {
       if (row.handled_at) return res.status(409).json({ error: 'That suggestion was already answered.' });
       if (b.approve && row.kind === 'word_add' && removedWords.has(row.word)) return res.status(400).json({ error: 'That word is on the blocked list. Reject it instead.' });
       if (b.approve && row.kind === 'word_add' && row.word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters. Reject it instead.' });
+      // Batch 96: approving a new word needs a tier (COMMON..LEGENDARY).
+      const addTier = b.approve && row.kind === 'word_add' && !isBaseWord(row.word) ? b.tier : null;
+      if (b.approve && row.kind === 'word_add' && !isBaseWord(row.word) && !TIER_NAMES.includes(addTier)) return res.status(400).json({ error: 'Pick a tier for this word.' });
       // Claim the suggestion first so a second click or a stale tab cannot decide it twice.
       if (!(await storage.adminHandleWordFeedback(row.word))) return res.status(409).json({ error: 'That suggestion was already answered.' });
       if (b.approve) {
         const change = row.kind === 'word_add' ? 'add' : 'remove';
-        await storage.setWordOverride(row.word, change, adminId);
-        applyWordOverride(row.word, change);
+        await storage.setWordOverride(row.word, change, adminId, addTier);
+        applyWordOverride(row.word, change, addTier);
       }
       ok = true; detail = { word: row.word, kind: row.kind, approved: !!b.approve };
+      if (addTier) detail.tier = addTier;
     } else if (b.action === 'reset_field') {
       if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
       ok = await storage.adminResetField(id, b.field);
@@ -2359,6 +2412,17 @@ console.log(
 );
 
 ensureDaily(); // build today's daily sequence up front
+// Batch 96 (review): with a database, scoring waits only for one quick read of
+// the day switches. Both off (and BP_LIVE_RARITY unset): released at once, as
+// before. Living rarity on today: held until today's table is loaded (start()).
+// Family tiers alone needs nothing more than the read. A failed or slow read
+// keeps the hold until the full boot step below (capped per request as before).
+if (storage.name === 'postgres' && liveRarity.isReady()) { // (BP_LIVE_RARITY on already holds until start())
+  liveRarity.expectStart();
+  daySwitch.load({ getDaySwitches: () => within(storage.getDaySwitches(), 1500).catch(err => { if (err && err.code === '42P01') return []; throw err; }) }, { tries: 1 }) // 42P01: first boot, no table yet
+    .then((ok) => { if (ok && !liveRarity.enabled()) liveRarity.markReady(); })
+    .catch(() => {});
+}
 
 // Persistence boot: run migrations (pg) and print exactly one status line;
 // these lines are the deploy-logs verification signal. A failed init is loud
@@ -2371,6 +2435,7 @@ storage.init().then(async () => {
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
     await loadFeatureFlags(); // batch 90
+    if (!(await daySwitch.load(storage))) console.error('DAY SWITCHES NOT LOADED: family tiers and living rarity play as off until a restart reads them'); // batch 96
     // Batch 97: the one-off records backfill (paced, resumable) and the daily
     // gold check, both off the request path, a little after boot.
     {
@@ -2384,7 +2449,9 @@ storage.init().then(async () => {
     try {
       const overrides = await storage.getWordOverrides();
       let n = 0;
-      for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action)) n++;
+      dictionary.setFamilyBatching(true); // batch 96 review: one family rebuild after all stored decisions
+      try { for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action, o.tier)) n++; }
+      finally { dictionary.setFamilyBatching(false); }
       console.log(`word decisions applied: ${n}`);
     } catch (err) {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
