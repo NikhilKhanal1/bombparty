@@ -1779,6 +1779,8 @@ const FEATURE_DEFS = [
   // Batch 100: two Classic room settings. Only the host's toggle is gated; once a room has one on, everyone in it plays it.
   { name: 'defuse_together', label: 'Defuse Together (co-op)', note: 'A room setting: the table shares 3 lives and tries to clear 40 prompts. Never rated, never a win.' },
   { name: 'haunting', label: 'Haunting', note: 'A room setting: eliminated players become ghosts and pick the prompt for a living player\'s next turn.' },
+  // Batch 105: recorded CC0 sounds (Kenney Interface Sounds) in public/sfx.
+  { name: 'real_sounds', label: 'Recorded sounds', note: 'Button, word accepted and word rejected use recorded sounds instead of synth.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
 const featureState = new Map(FEATURE_DEFS.filter(f => !f.day).map(f => [f.name, 'off']));
