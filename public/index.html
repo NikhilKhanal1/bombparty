@@ -15961,7 +15961,8 @@
       const PENTA = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36];
       BP.clack = (n) => {
         if (!BP.feature('key_clacks') || !clacksWanted()) return false;
-        const step = PENTA[Math.max(0, Math.min(PENTA.length - 1, (n || 1) - 1))];
+        const i = Math.round((Math.max(1, Math.min(30, n || 1)) - 1) * (PENTA.length - 1) / 29); // batch 104: spread over 30 letters
+        const step = PENTA[i];
         const f = 330 * Math.pow(2, step / 12);
         play([{ w: 'sine', f, d: 0.03, v: 0.5 }, { w: 'noise', d: 0.008, hp: 2500, v: 0.06 }], 0.05, false); // batch 103: soft
         return true;

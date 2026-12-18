@@ -91,11 +91,11 @@ function roomMeta(code, room, facts) {
   if (room.playing) parts.push('game in progress');
   if (facts && Number.isFinite(Number(facts.seats)) && Number(facts.max) > 0) {
     const seats = Math.max(0, Math.min(99, Math.floor(Number(facts.seats))));
-    parts[1] = `${seats} of ${Math.floor(Number(facts.max))} seats taken`;
+    parts[1] = `${seats}/${Math.floor(Number(facts.max))} players`;
     let line = `${parts.join(', ')}.`;
     const st = facts.streak;
     const name = st ? cleanText(st.name, 20) : '';
-    if (name && Number(st.count) >= 2) line += ` ${name} has won ${Math.min(999, Math.floor(Number(st.count)))} in a row.`;
+    if (name && Number(st.count) >= 2) line += ` ${name} won the last ${Math.min(999, Math.floor(Number(st.count)))}.`;
     return { title: `Join my room on ${SITE.name}`, description: line, path };
   }
   return { title: `Join my room on ${SITE.name}`, description: `${parts.join(', ')}. ${SITE.tagline}`, path };
@@ -109,13 +109,12 @@ function dareMeta(id, facts) {
   const n = facts ? Math.floor(Number(facts.length)) : 0;
   const tier = facts ? TIER_LABELS[facts.tier] : '';
   if (!prompt || !(n > 0 && n < 100) || !tier) {
-    return { title: `A dare on ${SITE.name}`, tabTitle: `Dare on ${SITE.name}`, description: 'One attempt at one prompt, on the same fuse.', path };
+    return { title: `A dare on ${SITE.name}`, tabTitle: `Dare on ${SITE.name}`, description: 'You get one try.', path };
   }
-  const article = /^(8|11|18)$/.test(String(n)) || String(n).startsWith('8') ? 'an' : 'a';
   return {
-    title: `Dare: prompt ${prompt}, ${article} ${n}-letter ${tier} word`,
+    title: `Dare: beat my word on ${prompt}`,
     tabTitle: `Dare on ${SITE.name}`,
-    description: 'One attempt, same fuse. The word stays hidden until you answer or the bomb goes off.',
+    description: `${n} letters, ${tier}. You get one try.`,
     path,
   };
 }
