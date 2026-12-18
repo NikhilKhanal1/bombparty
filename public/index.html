@@ -13628,20 +13628,22 @@
           card.appendChild(row);
         }
       } else {
-        const line = mk('div', 'po-empty duel-line', d.reason === 'pair_cap'
-          ? 'Friendly. Played each other ' + (d.cap || 5) + ' times today.'
-          : 'Friendly. No rating change.');
+        const why = { pair_cap: 'Friendly. Played each other ' + (d.cap || 5) + ' times today.', rematch: 'Friendly. Rematches are not rated.', no_play: 'Friendly. Nobody played a word.' };
+        const line = mk('div', 'po-empty duel-line', why[d.reason] || 'Friendly. No rating change.');
         line.style.gridColumn = '1 / -1';
         poPlayers.appendChild(line);
       }
     }
+    let duelGameId = null; // the game whose results are on screen (the server says which, right after game over)
     socket.on('duel_rating', (d) => {
       if (!d || typeof d !== 'object') return;
+      if (d.pending) { duelGameId = d.gameId || null; return; }
+      if (!d.gameId || d.gameId !== duelGameId) return; // a late line for some other game
       duelRatingData = d;
       if (statsScreen.style.display === 'block') applyDuelRating();
     });
-    socket.on('game_start', () => { duelRatingData = null; });
-    socket.on('game_over', () => { duelRatingData = null; }); // the line for this game arrives after it
+    socket.on('game_start', () => { duelRatingData = null; duelGameId = null; });
+    socket.on('game_over', () => { duelRatingData = null; duelGameId = null; }); // the line for this game arrives after it
 
     // The ladder: a small text link on the duel card opens a list built from the
     // Daily leaderboard's rows. The link only exists while the feature is on.

@@ -8,11 +8,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { io } = require('socket.io-client');
 const R = require('../duelRating');
+const { validWords } = require('../dictionary');
 
 const DB = process.env.TEST_DATABASE_URL;
 const skip = DB ? false : 'needs TEST_DATABASE_URL';
 const ROOT = path.join(__dirname, '..');
-const PORT = 9300 + Math.floor(Math.random() * 45) * 2; // main server; PORT + 1 is the no-database one
+const PORT = 9300 + Math.floor(Math.random() * 25) * 2; // main server (9300 to 9348, even); PORT + 1 is the no-database one (odd, up to 9349)
 const URL = 'http://localhost:' + PORT;
 const MEM = 'http://localhost:' + (PORT + 1);
 const RUN = crypto.randomBytes(4).toString('hex');
@@ -94,25 +95,22 @@ test('rating: tier names come from one table', () => {
 
 test('rating: which duels are rated and which are friendly', () => {
   const A = { uid: 10, deviceId: 'da' }, B = { uid: 11, deviceId: 'db' };
-  assert.deepEqual(R.judge({ queue: true, winner: A, loser: B }), { record: true, eligible: true, reason: null });
+  assert.deepEqual(R.judge({ queue: true, winner: A, loser: B, winnerWords: 1 }), { record: true, eligible: true, reason: null });
   // A friend challenge, a private room, or anything else the queue did not pair.
-  assert.deepEqual(R.judge({ queue: false, winner: A, loser: B }), { record: true, eligible: false, reason: 'not_queue' });
+  assert.deepEqual(R.judge({ queue: false, winner: A, loser: B, winnerWords: 9 }), { record: true, eligible: false, reason: 'not_queue' });
+  assert.equal(R.judge({ queue: false, rematch: true, winner: A, loser: B, winnerWords: 9 }).reason, 'rematch');
+  // No free points: the winner must have landed a word.
+  assert.deepEqual(R.judge({ queue: true, winner: A, loser: B, winnerWords: 0 }), { record: true, eligible: false, reason: 'no_play' });
+  assert.equal(R.judge({ queue: true, winner: A, loser: B }).reason, 'no_play');
   assert.equal(R.judge({ queue: true, winner: A, loser: { uid: null, deviceId: 'db' } }).reason, 'guest');
   assert.equal(R.judge({ queue: true, winner: A, loser: { uid: null, deviceId: 'db' } }).record, false);
   assert.equal(R.judge({ queue: true, winner: A, loser: { uid: 10, deviceId: 'db' } }).reason, 'same_account');
   assert.equal(R.judge({ queue: true, winner: A, loser: { uid: 10, deviceId: 'db' } }).record, false);
-  assert.equal(R.judge({ queue: true, winner: A, loser: { uid: 11, deviceId: 'da' } }).reason, 'same_device');
-  assert.equal(R.judge({ queue: true, winner: A, loser: { uid: 11, deviceId: null } }).eligible, false);
-  assert.equal(R.judge({ queue: true, winner: A, loser: B, bothGone: true }).reason, 'both_disconnected');
+  assert.equal(R.judge({ queue: true, winner: A, loser: { uid: 11, deviceId: 'da' }, winnerWords: 3 }).reason, 'same_device');
+  assert.equal(R.judge({ queue: true, winner: A, loser: { uid: 11, deviceId: null }, winnerWords: 3 }).reason, 'no_device');
+  assert.equal(R.judge({ queue: true, winner: { uid: 10, deviceId: '' }, loser: B, winnerWords: 3 }).reason, 'no_device');
+  assert.equal(R.judge({ queue: true, winner: A, loser: B, bothGone: true, winnerWords: 3 }).reason, 'both_disconnected');
   assert.equal(R.judge({ queue: true, winner: null, loser: B }).record, false); // no winner, nothing to rate
-});
-
-test('rating: the queue is first come, first served until three are waiting', () => {
-  const rate = e => e.rating;
-  assert.equal(R.pickPartner([{ rating: 1000 }, { rating: 1900 }], rate), 1);
-  assert.equal(R.pickPartner([{ rating: 1000 }, { rating: 1900 }, { rating: 1010 }], rate), 2);
-  assert.equal(R.pickPartner([{ rating: 1000 }, { rating: 1100 }, { rating: 900 }], rate), 1); // a tie goes to the longer waiter
-  assert.equal(R.pickPartner([{ rating: 1500 }, { rating: 1000 }, { rating: 1000 }, { rating: 1480 }], rate), 3);
 });
 
 test('rating: the view a player sees', () => {
@@ -141,9 +139,33 @@ async function meet(base, uidA, uidB, devA, devB) {
 }
 async function start(pair) {
   const ga = once(pair.a, 'game_start'), gb = once(pair.b, 'game_start');
+  pair.turn = null; pair.lastRound = 0;
+  // Both sockets hear every turn; a copy of a turn already played must not count as a new one.
+  for (const s of [pair.a, pair.b]) { s.removeAllListeners('turn_start'); s.on('turn_start', t => { if (t.round > pair.lastRound) pair.turn = t; }); }
   pair.a.emit('sabotage_ready'); pair.b.emit('sabotage_ready');
   await Promise.all([ga, gb]);
-  await sleep(50);
+  for (let i = 0; i < 40 && !pair.turn; i++) await sleep(25);
+}
+// Whoever's turn it is plays a real word (never one already used, never a locked letter).
+const usedWords = new Set();
+async function playTurn(pair) {
+  const t = pair.turn, me = t.currentId === pair.a.id ? pair.a : pair.b;
+  const p = String(t.prompt).toLowerCase(), locked = (t.disabledLetters || []).map(x => String(x).toLowerCase());
+  let word = null;
+  for (const w of validWords) { if (w.length <= 9 && w.includes(p) && !usedWords.has(w) && !locked.some(c => w.includes(c))) { word = w; break; } }
+  assert.ok(word, 'no word for ' + p);
+  usedWords.add(word);
+  const ok = once(me, 'word_accepted');
+  pair.lastRound = t.round; pair.turn = null;
+  me.emit('submit_word', { word });
+  await ok;
+  for (let i = 0; i < 80 && !pair.turn; i++) await sleep(25);
+  return me;
+}
+// Play until `winner` has landed a word (at most two turns), so the duel counts.
+async function landWord(pair, winner) {
+  for (let i = 0; i < 2; i++) if ((await playTurn(pair)) === winner) return;
+  throw new Error('the winner never got a turn');
 }
 const results = async (u1, u2) => (await db.query(`SELECT * FROM duel_results WHERE LEAST(winner_id, loser_id) = $1 AND GREATEST(winner_id, loser_id) = $2 ORDER BY id`, [Math.min(u1, u2), Math.max(u1, u2)])).rows;
 async function waitResults(u1, u2, n) {
@@ -159,10 +181,12 @@ test('rating: with no database a guest duel ends cleanly as a friendly', async (
   assert.deepEqual(lb.body.entries, []);
   const pair = await meet(MEM, null, null);
   await start(pair);
-  const over = once(pair.a, 'game_over'), told = once(pair.a, 'duel_rating');
+  const over = once(pair.a, 'game_over');
   pair.b.emit('leave_room');
   assert.equal((await over).winner.name, 'Ann');
-  const d = await told;
+  for (let i = 0; i < 60 && pair.a.seen.length < 2; i++) await sleep(50);
+  assert.equal(pair.a.seen[0].pending, true);
+  const d = pair.a.seen[1];
   assert.equal(d.rated, false);
   assert.equal(d.players, undefined);
   assert.equal((await fetch(MEM + '/features')).ok, true); // still up
@@ -170,9 +194,10 @@ test('rating: with no database a guest duel ends cleanly as a friendly', async (
 });
 
 test('rating: a caller without the feature gets nothing from the ladder', async () => {
-  const r = await get(URL, '/duel/leaderboard');
-  assert.equal(r.status, 404);
-  assert.deepEqual(r.body, { available: false });
+  // Exactly what an unknown path returns: same status, same headers that matter, same body.
+  const raw = async (u, uid) => { const r = await fetch(URL + u, { headers: uid ? { cookie: cookie(uid) } : {} }); return { status: r.status, type: r.headers.get('content-type'), cache: r.headers.get('cache-control'), text: await r.text() }; };
+  assert.deepEqual(await raw('/duel/leaderboard'), await raw('/duel/nothinghere'));
+  assert.equal((await raw('/duel/leaderboard')).type.includes('json'), false);
 });
 
 // ── Storage rules (direct) ───────────────────────────────────────────────────
@@ -235,12 +260,16 @@ test('rating: a queue duel is rated, the leaver loses, and only a feature-on pla
   const adminBefore = await ratingRow(1);
   const pair = await meet(URL, 1, p);
   await start(pair);
+  await landWord(pair, pair.a);
   assert.equal((await results(1, p)).length, 0); // nothing during play
   assert.equal(pair.a.seen.length + pair.b.seen.length, 0);
-  const told = once(pair.a, 'duel_rating'), over = once(pair.a, 'game_over');
+  const over = once(pair.a, 'game_over');
   pair.b.emit('leave_room');
   await over;
-  const d = await told;
+  for (let i = 0; i < 60 && pair.a.seen.length < 2; i++) await sleep(50);
+  assert.deepEqual(Object.keys(pair.a.seen[0]).sort(), ['gameId', 'pending']); // first, which game this is
+  const d = pair.a.seen[1];
+  assert.equal(d.gameId, pair.a.seen[0].gameId);
   const want = R.elo(adminBefore.rating, 1000, adminBefore.games, 0);
   assert.equal(d.rated, true);
   const mine = d.players.find(x => x.id === pair.a.id), theirs = d.players.find(x => x.id !== pair.a.id);
@@ -253,7 +282,7 @@ test('rating: a queue duel is rated, the leaver loses, and only a feature-on pla
   assert.equal((await ratingRow(p)).losses, 1);
   await sleep(300);
   assert.equal(pair.b.seen.length, 0); // the feature-off player was sent nothing
-  assert.equal(pair.a.seen.length, 1);
+  assert.equal(pair.a.seen.length, 2);
   pair.a.close(); pair.b.close();
 });
 
@@ -261,6 +290,7 @@ test('rating: two feature-off players are rated silently', { skip }, async () =>
   const x = await account(), y = await account();
   const pair = await meet(URL, x, y);
   await start(pair);
+  await landWord(pair, pair.a);
   const over = once(pair.a, 'game_over');
   pair.b.emit('leave_room');
   await over;
@@ -289,6 +319,7 @@ test('rating: a player who disconnects past the grace loses a rated duel', { ski
   const x = await account(), y = await account();
   const pair = await meet(URL, x, y);
   await start(pair);
+  await landWord(pair, pair.a);
   const over = once(pair.a, 'game_over');
   pair.b.close();
   await over;
@@ -312,9 +343,10 @@ test('rating: two accounts on one device play a friendly, and the feature-on pla
   const adminBefore = await ratingRow(1);
   const pair = await meet(URL, 1, p, 'shared-' + RUN, 'shared-' + RUN);
   await start(pair);
-  const told = once(pair.a, 'duel_rating');
+  await landWord(pair, pair.a);
   pair.b.emit('leave_room');
-  const d = await told;
+  for (let i = 0; i < 60 && pair.a.seen.length < 2; i++) await sleep(50);
+  const d = pair.a.seen[1];
   assert.deepEqual([d.rated, d.reason, d.players], [false, 'same_device', undefined]);
   const rows = await waitResults(1, p, 1);
   assert.deepEqual([rows[0].rated, rows[0].reason], [false, 'same_device']);
@@ -355,7 +387,8 @@ test('rating: the Career tile data goes only to a viewer with the feature', { sk
     assert.equal('duel' in r.body, false);
   }
   assert.equal('duel' in (await get(URL, '/career/stats', p)).body, false);
-  assert.equal((await get(URL, '/duel/leaderboard', p)).status, 404);
+  assert.equal((await get(URL, '/duel/leaderboard', p)).status, (await get(URL, '/duel/nothinghere', p)).status);
+  assert.equal((await get(URL, '/duel/leaderboard', p)).body, (await get(URL, '/duel/nothinghere', p)).body);
   assert.deepEqual((await get(URL, '/features', p)).body.features, {});
 });
 
@@ -407,4 +440,105 @@ test('rating: the admin block is for admins only', { skip }, async () => {
   assert.ok(r.body.duel.top.length >= 1 && r.body.duel.top.length <= 10);
   assert.ok(r.body.duel.recent.length >= 1 && r.body.duel.recent.length <= 20);
   assert.equal(r.body.tiers.length, 6);
+});
+
+// ── Review fixes ─────────────────────────────────────────────────────────────
+test('rating: a duel won without playing a word is a friendly (no free points)', { skip }, async () => {
+  const p = await account();
+  const adminBefore = await ratingRow(1);
+  const pair = await meet(URL, 1, p);
+  await start(pair);
+  pair.b.emit('leave_room'); // the opponent leaves at once
+  for (let i = 0; i < 60 && pair.a.seen.length < 2; i++) await sleep(50);
+  assert.deepEqual([pair.a.seen[1].rated, pair.a.seen[1].reason], [false, 'no_play']);
+  const rows = await waitResults(1, p, 1);
+  assert.deepEqual([rows[0].rated, rows[0].reason, rows[0].delta_w, rows[0].delta_l], [false, 'no_play', 0, 0]);
+  assert.deepEqual(await ratingRow(1), adminBefore);
+  assert.equal((await ratingRow(p)).games, 0);
+  pair.a.close(); pair.b.close();
+});
+
+test('rating: only the first game of a queue pairing is rated; a rematch is a friendly', { skip, timeout: 90000 }, async () => {
+  const x = await account(), y = await account();
+  const pair = await meet(URL, x, y);
+  await start(pair);
+  // Played to the end with both still seated: a lands words, b lets every fuse run out.
+  const over = once(pair.a, 'game_over', 70000);
+  let done = false; over.then(() => { done = true; });
+  while (!done) {
+    if (pair.turn && pair.turn.currentId === pair.a.id) await playTurn(pair).catch(() => {});
+    else await sleep(100);
+  }
+  assert.equal((await over).winner.id, pair.a.id);
+  const first = await waitResults(x, y, 1);
+  assert.deepEqual([Number(first[0].winner_id), first[0].rated], [x, true]);
+  const afterFirst = [await ratingRow(x), await ratingRow(y)];
+  // The host starts a rematch on their own; the other player lands a word, then leaves.
+  await sleep(300);
+  const ga = once(pair.a, 'game_start'), gb = once(pair.b, 'game_start');
+  pair.turn = null; pair.lastRound = 0;
+  pair.a.emit('start_game'); pair.b.emit('start_game'); // only the host's counts
+  await Promise.all([ga, gb]);
+  for (let i = 0; i < 40 && !pair.turn; i++) await sleep(25);
+  await landWord(pair, pair.a);
+  const over2 = once(pair.a, 'game_over');
+  pair.b.emit('leave_room');
+  await over2;
+  const rows = await waitResults(x, y, 2);
+  assert.equal(rows.filter(r => r.rated).length, 1); // exactly one rated row
+  assert.deepEqual([rows[1].rated, rows[1].reason, rows[1].delta_w], [false, 'rematch', 0]);
+  assert.deepEqual([await ratingRow(x), await ratingRow(y)], afterFirst);
+  pair.a.close(); pair.b.close();
+});
+
+test('rating: a locked duel table never slows the rest of the site, and the result is written once it clears', { skip, timeout: 60000 }, async () => {
+  const { Client } = require('pg');
+  const x = await account(), y = await account(), target = await account('Target');
+  const pair = await meet(URL, x, y);
+  await start(pair);
+  await landWord(pair, pair.a);
+  const locker = new Client({ connectionString: DB });
+  await locker.connect();
+  await locker.query('BEGIN');
+  await locker.query('LOCK TABLE duel_ratings IN ACCESS EXCLUSIVE MODE');
+  const lockedAt = Date.now();
+  try {
+    // One result write, several rating lookups for the same and different accounts, several queue joins.
+    pair.b.emit('leave_room');
+    const timed = async (u, uid) => { const t = Date.now(); const r = await get(URL, u, uid); return { ms: Date.now() - t, status: r.status, body: r.body }; };
+    const waiting = [];
+    for (let i = 0; i < 6; i++) waiting.push(timed('/career/player/' + target, 1)); // feature-on viewer: needs the rating
+    waiting.push(timed('/career/stats', 1), timed('/duel/leaderboard', 1));
+    const joiners = [];
+    for (let i = 0; i < 4; i++) { const s = client(URL, await account()); joiners.push(s); s.on('connect', () => s.emit('sabotage_queue_join', { name: 'J' + i, deviceId: 'lock-' + RUN + i })); }
+    await sleep(300);
+    // The rest of the site answers promptly while all of that is stuck.
+    for (let i = 0; i < 3; i++) {
+      const [career, daily, feats] = await Promise.all([timed('/career/player/' + target, y), timed('/daily/leaderboard'), timed('/features')]);
+      assert.ok(career.ms < 1500 && daily.ms < 1500 && feats.ms < 1500, `slow: ${career.ms} ${daily.ms} ${feats.ms}`);
+      assert.equal(career.body.available, true);
+      assert.equal(daily.status, 200);
+    }
+    // The feature-on views come back too (without a rating they could not read), none of them hanging.
+    for (const r of await Promise.all(waiting)) assert.ok(r.ms < 5000, 'hung for ' + r.ms);
+    const prof = await timed('/career/player/' + target, 1);
+    assert.ok(prof.ms < 500, 'the unknown rating was not cached: ' + prof.ms); // cached as unknown for 10 s
+    assert.equal(prof.body.available, true);
+    assert.equal('duel' in prof.body, false);
+    assert.equal((await results(x, y)).length, 0); // nothing could be written yet
+    for (const s of joiners) s.close();
+    await sleep(Math.max(0, 2600 - (Date.now() - lockedAt))); // the first write attempt has given up by now
+  } finally {
+    await locker.query('ROLLBACK');
+    await locker.end();
+  }
+  // The retry lands once the lock is gone.
+  const rows = await waitResults(x, y, 1);
+  assert.deepEqual([Number(rows[0].winner_id), rows[0].rated], [x, true]);
+  assert.equal((await ratingRow(x)).wins, 1);
+  await sleep(4000); // any late retry must not count it twice
+  assert.equal((await results(x, y)).length, 1);
+  assert.equal((await ratingRow(x)).games, 1);
+  assert.equal((await get(URL, '/features')).status, 200);
+  pair.a.close();
 });

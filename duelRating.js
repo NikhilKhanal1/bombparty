@@ -46,7 +46,7 @@ function elo(winnerRating, loserRating, winnerGames, loserGames) {
 }
 
 // Whether a finished duel may be rated, from what the server itself knows.
-// d = { queue, winner: {uid, deviceId}, loser: {uid, deviceId}, bothGone }
+// d = { queue, rematch, winner: {uid, deviceId}, loser: {uid, deviceId}, bothGone, winnerWords }
 // Returns { record, eligible, reason }. `record` false means nothing is stored
 // (a guest was playing, or one account on both sides). The per-pair daily cap
 // is applied later, inside the storage transaction.
@@ -55,26 +55,13 @@ function judge(d) {
   if (!w || !l) return { record: false, eligible: false, reason: 'no_winner' };
   if (w.uid == null || l.uid == null) return { record: false, eligible: false, reason: 'guest' };
   if (w.uid === l.uid) return { record: false, eligible: false, reason: 'same_account' };
-  if (!d.queue) return { record: true, eligible: false, reason: 'not_queue' };
-  if (!w.deviceId || !l.deviceId || w.deviceId === l.deviceId) return { record: true, eligible: false, reason: 'same_device' };
+  if (!d.queue) return { record: true, eligible: false, reason: d.rematch ? 'rematch' : 'not_queue' };
+  if (!w.deviceId || !l.deviceId) return { record: true, eligible: false, reason: 'no_device' };
+  if (w.deviceId === l.deviceId) return { record: true, eligible: false, reason: 'same_device' };
   if (d.bothGone) return { record: true, eligible: false, reason: 'both_disconnected' };
+  // No free points: the winner must have landed at least one accepted word.
+  if (!(d.winnerWords >= 1)) return { record: true, eligible: false, reason: 'no_play' };
   return { record: true, eligible: true, reason: null };
-}
-
-// Waiting players are paired first come, first served. Only with three or more
-// waiting does rating matter: the longest waiter is paired with whoever is
-// closest in rating. Nobody ever waits for a better match.
-// queue: entries, oldest first. ratingOf(entry) -> number (unknown or guest =
-// START). Returns the index (>= 1) of the partner for queue[0].
-function pickPartner(queue, ratingOf) {
-  if (queue.length < 3) return 1;
-  const mine = ratingOf(queue[0]);
-  let best = 1, bestGap = Infinity;
-  for (let i = 1; i < queue.length; i++) {
-    const gap = Math.abs(ratingOf(queue[i]) - mine);
-    if (gap < bestGap) { best = i; bestGap = gap; } // ties go to the longer waiter
-  }
-  return best;
 }
 
 // What a player may see about a rating row (or the lack of one).
@@ -84,4 +71,4 @@ function publicView(row) {
 }
 
 module.exports = { START, K_NEW, K_SETTLED, K_NEW_GAMES, PAIR_CAP, PAIR_WINDOW_MS, LADDER_MIN_GAMES, LADDER_ACTIVE_DAYS, LADDER_SIZE,
-  TIERS, tierFor, kFor, elo, judge, pickPartner, publicView };
+  TIERS, tierFor, kFor, elo, judge, publicView };

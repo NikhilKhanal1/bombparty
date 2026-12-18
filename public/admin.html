@@ -405,7 +405,7 @@
           const dr = await api('/admin/api/duel-ratings'); if (stale()) return;
           const q = dr.duel;
           if (q) {
-            const WHY = { pair_cap: 'played each other 5 times in 24 hours', not_queue: 'not paired by the queue', same_device: 'same device', both_disconnected: 'both players disconnected' };
+            const WHY = { pair_cap: 'played each other 5 times in 24 hours', not_queue: 'not paired by the queue', rematch: 'rematch', no_play: 'winner played no word', no_device: 'no device id', same_device: 'same device', both_disconnected: 'both players disconnected' };
             const signed = n => (n > 0 ? '+' : '') + n;
             main.appendChild(el('h2', '', 'Duel ratings'));
             main.appendChild(el('div', 'muted', 'Rated duels: ' + num(q.rated_today) + ' in the last 24 hours, ' + num(q.rated_week) + ' in the last 7 days. Friendly duels between two accounts: '

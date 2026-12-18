@@ -3641,33 +3641,36 @@ function beginGame(code) {
 // client sends can report a result. A server restart loses the game in memory,
 // so an interrupted duel changes no rating.
 const DUEL_CACHE_MS = 60 * 1000;
-const duelRowCache = new Map(); // uid -> { at, row } (row null = never played)
-async function duelRowFor(uid) {
-  if (uid == null || storage.name !== 'postgres') return null;
+const DUEL_FAIL_MS = 10 * 1000;  // a failed or slow lookup counts as "unknown" this long, so callers do not pile up queries
+const DUEL_RETRY_MS = 3000;      // a result that could not be written is tried once more after this, then dropped
+// uid -> { at, ttl, promise }. The promise itself is cached, so there is never
+// more than one lookup per account in flight. It resolves to the row (null =
+// never played) or rejects when the rating is unknown right now.
+const duelRowCache = new Map();
+function duelRowFor(uid) {
+  if (uid == null || storage.name !== 'postgres') return Promise.resolve(null);
   const hit = duelRowCache.get(uid);
-  if (hit && Date.now() - hit.at < DUEL_CACHE_MS) return hit.row;
-  const row = await within(storage.getDuelRating(uid), 1500);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.promise;
+  const entry = { at: Date.now(), ttl: DUEL_CACHE_MS, promise: within(storage.getDuelRating(uid), 1500) };
+  entry.promise.catch(() => { entry.at = Date.now(); entry.ttl = DUEL_FAIL_MS; });
   if (duelRowCache.size > 5000) duelRowCache.clear();
-  duelRowCache.set(uid, { at: Date.now(), row });
-  return row;
-}
-// A queue entry learns its rating a moment after joining. Pairing never waits
-// for it: an entry without one counts as a new player.
-function duelQueueRating(entry) {
-  if (!entry || entry.userId == null) return;
-  duelRowFor(entry.userId).then(row => { if (row && row.games) entry.rating = row.rating; }).catch(() => {});
+  duelRowCache.set(uid, entry);
+  return entry.promise;
 }
 // Called once as a duel starts. Remembers the two starting seats and their
 // accounts as they were at the start (a seat's account can change on a rebind),
-// and whether this pairing came from the public queue. A rematch in the same
-// room between the same two accounts still counts as queue-made.
+// and whether this pairing came from the public queue. Only the FIRST game of a
+// queue pairing can be rated: the pairing is used up here, so a rematch in the
+// same room (which the host can start alone) is always a friendly.
 function duelTagGame(room) {
   const game = room && room.game;
   if (!game || game.mode !== 'sabotage' || game.players.length !== 2) return;
   const uids = game.players.map(p => p.userId ?? null);
   const q = room.duelQueueUids;
   const queue = !!q && uids.every(u => u != null) && uids.slice().sort().join() === q.slice().sort().join();
-  game.duel = { queue, done: false, seats: game.players.map(p => ({ seat: p, uid: p.userId ?? null, deviceId: p.deviceId || null })) };
+  const rematch = !q && !!room.duelQueueUsed;
+  room.duelQueueUids = null; room.duelQueueUsed = true;
+  game.duel = { queue, rematch, done: false, seats: game.players.map(p => ({ seat: p, uid: p.userId ?? null, deviceId: p.deviceId || null })) };
 }
 function duelOnGameEnd(code, game, winner) {
   try {
@@ -3678,7 +3681,8 @@ function duelOnGameEnd(code, game, winner) {
     const l = w && d.seats.find(x => x !== w);
     if (!w || !l) return; // no winner: nothing to rate, nothing to say
     // The winner's own connection was already gone when the loser timed out: nobody was playing.
-    const verdict = duelRating.judge({ queue: d.queue, winner: w, loser: l, bothGone: !!winner.disconnectedAt });
+    const verdict = duelRating.judge({ queue: d.queue, rematch: d.rematch, winner: w, loser: l, bothGone: !!winner.disconnectedAt,
+      winnerWords: (winner.stats && winner.stats.words && winner.stats.words.length) || 0 });
     // Who gets told: the sockets in the room right now that may see the feature.
     const watchers = [...(io.sockets.adapter.rooms.get(code) || [])];
     const tell = (payload) => {
@@ -3688,16 +3692,23 @@ function duelOnGameEnd(code, game, winner) {
       }
     };
     const friendly = (reason) => ({ gameId: game.gameId, rated: false, reason, cap: duelRating.PAIR_CAP });
+    // First, which game the results now on screen belong to; the client ignores a line for any other game.
+    tell({ gameId: game.gameId, pending: true });
     if (!verdict.record || storage.name !== 'postgres') { tell(friendly(verdict.reason || 'friendly')); return; }
-    storage.recordDuelResult({ gameId: game.gameId, winnerId: w.uid, loserId: l.uid, eligible: verdict.eligible, reason: verdict.reason })
+    const write = () => storage.recordDuelResult({ gameId: game.gameId, winnerId: w.uid, loserId: l.uid, eligible: verdict.eligible, reason: verdict.reason })
       .then(res => {
         if (!res || res.duplicate) return;
         duelRowCache.delete(w.uid); duelRowCache.delete(l.uid);
         if (!res.rated) { tell(friendly(res.reason)); return; }
         const line = (x, r) => ({ id: x.seat.id, rating: r.after, delta: r.delta, tier: duelRating.tierFor(r.after) });
         tell({ gameId: game.gameId, rated: true, players: [line(w, res.winner), line(l, res.loser)] });
-      })
-      .catch(err => console.error('duel rating write failed:', err.message));
+      });
+    // A busy or locked database: one more try a little later (the game id keeps
+    // it idempotent), then the result is dropped. Nothing ever waits on this.
+    write().catch(err => {
+      console.error('duel rating write failed (will retry once):', err.message);
+      setTimeout(() => write().catch(err2 => console.error('duel rating write dropped:', err2.message)), DUEL_RETRY_MS);
+    });
   } catch (err) { console.error('duel rating failed:', err && err.message); }
 }
 // The Career tile. Returns {} for a viewer who may not see the feature, so the
@@ -3722,11 +3733,11 @@ function duelLadderCached() {
   return entry.promise;
 }
 const duelName = (n) => (n && isAllowedIdentityText(n) && !removedWords.has(String(n).trim().toLowerCase())) ? String(n) : 'Player';
-app.get('/duel/leaderboard', async (req, res) => {
+app.get('/duel/leaderboard', async (req, res, next) => {
   const sess = authEnabled() ? readSession(req) : null;
   const uid = sess ? Number(sess.uid) : null;
+  if (!featureOn('duel_rating', uid)) return next(); // feature off: exactly what an unknown path returns
   res.set('Cache-Control', 'no-store');
-  if (!featureOn('duel_rating', uid)) return res.status(404).json({ available: false });
   if (storage.name !== 'postgres') return res.json({ available: true, players: 0, entries: [], me: null, minGames: duelRating.LADDER_MIN_GAMES });
   try {
     const all = await within(duelLadderCached(), 4000);
@@ -3737,7 +3748,7 @@ app.get('/duel/leaderboard', async (req, res) => {
       const idx = all.findIndex(x => x.id === uid);
       if (idx !== -1) me = row(all[idx], idx);
       else {
-        const mine = duelRating.publicView(await duelRowFor(uid));
+        const mine = duelRating.publicView(await duelRowFor(uid).catch(() => null));
         if (mine.rated) me = { rank: null, id: uid, rating: mine.rating, tier: mine.tier, wins: mine.wins, losses: mine.losses, games: mine.games };
       }
     }
@@ -3854,10 +3865,8 @@ function sabotageAbortMatch(code, reason, leavingId) {
 
 function sabotageRunMatcher() {
   while (sabotageQueue.length >= 2) {
-    // Batch 93: with three or more waiting, the longest waiter gets the closest rating; otherwise first come, first served.
-    const bi = duelRating.pickPartner(sabotageQueue, e => (e.rating != null ? e.rating : duelRating.START));
     const a = sabotageQueue.shift();
-    const b = sabotageQueue.splice(bi - 1, 1)[0];
+    const b = sabotageQueue.shift();
     sabotageMatch(a, b);
   }
 }
@@ -3920,7 +3929,6 @@ io.on('connection', (socket) => {
       userId: socket.data.uid ?? null,
       joinedAt: Date.now(),
     });
-    duelQueueRating(sabotageQueue[sabotageQueue.length - 1]); // batch 93: cached, in the background
     broadcastSabotageOnline();
     sabotageRunMatcher(); // pairs off the moment two are waiting
   });

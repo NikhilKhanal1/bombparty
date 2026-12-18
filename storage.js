@@ -350,6 +350,18 @@ function createPgBackend(url) {
     }
     return achPool;
   };
+  // Batch 93: duel rating reads and writes get two connections of their own, so
+  // a slow or locked duel table can never hold any of the game's pool. A third
+  // caller waits up to 2 s for one of the two, then fails. Every statement ends
+  // within 4 s and every lock wait within 2 s.
+  let duelPool = null;
+  const duel = () => {
+    if (!duelPool) {
+      duelPool = new Pool({ connectionString: url, max: 2, statement_timeout: 4000, query_timeout: 5000, connectionTimeoutMillis: 2000, idleTimeoutMillis: 30000, allowExitOnIdle: true, options: '-c lock_timeout=2000' });
+      duelPool.on('error', err => console.error('duel rating pool error:', err.message));
+    }
+    return duelPool;
+  };
   // Mandatory: idle clients emit 'error' when the server drops connections;
   // unhandled, that crashes the whole process. Log and keep playing.
   pool.on('error', (err) => {
@@ -971,6 +983,9 @@ function createPgBackend(url) {
     // rows are locked in id order (concurrent games cannot deadlock, and the
     // per-pair daily cap is counted under the lock). A game id that is already
     // stored returns the stored result untouched, flagged duplicate.
+    // Pool safety: every duel-rating query runs on a pool of its own, two
+    // connections at most (see duelPool above), so this feature can never take a
+    // slot in the game's pool, and no statement or lock wait outlives its timeout.
     async recordDuelResult({ gameId, winnerId, loserId, eligible, reason }) {
       winnerId = Number(winnerId); loserId = Number(loserId);
       if (!gameId || !Number.isInteger(winnerId) || !Number.isInteger(loserId) || winnerId === loserId) return null;
@@ -979,9 +994,11 @@ function createPgBackend(url) {
         winner: { before: r.winner_before, delta: r.delta_w, after: r.winner_before + r.delta_w },
         loser: { before: r.loser_before, delta: r.delta_l, after: r.loser_before + r.delta_l },
       });
-      const client = await pool.connect();
+      const client = await duel().connect();
       try {
         await client.query('BEGIN');
+        await client.query(`SET LOCAL lock_timeout = '2s'`);
+        await client.query(`SET LOCAL statement_timeout = '4s'`);
         await client.query(`INSERT INTO duel_ratings (user_id) SELECT unnest($1::bigint[]) ORDER BY 1 ON CONFLICT (user_id) DO NOTHING`, [[winnerId, loserId].sort((a, b) => a - b)]);
         const rows = (await client.query(`SELECT user_id, rating, games FROM duel_ratings WHERE user_id = ANY($1::bigint[]) ORDER BY user_id FOR UPDATE`, [[winnerId, loserId]])).rows;
         const seen = (await client.query(`SELECT * FROM duel_results WHERE game_id = $1`, [String(gameId)])).rows[0];
@@ -1014,12 +1031,12 @@ function createPgBackend(url) {
       }
     },
     async getDuelRating(userId) {
-      const r = (await pool.query(`SELECT rating, games, wins, losses, peak FROM duel_ratings WHERE user_id = $1`, [userId])).rows[0];
+      const r = (await duel().query(`SELECT rating, games, wins, losses, peak FROM duel_ratings WHERE user_id = $1`, [userId])).rows[0];
       return r || null;
     },
     // Everyone who qualifies for the ladder, best first (the server caches this).
     async duelLadder() {
-      return (await pool.query(
+      return (await duel().query(
         `SELECT r.user_id, r.rating, r.games, r.wins, r.losses, r.peak, a.display_name, a.avatar_url, a.avatar_animal
          FROM duel_ratings r JOIN accounts a ON a.id = r.user_id
          WHERE r.games >= $1 AND r.updated_at > now() - ($2 || ' days')::interval AND NOT a.locked
@@ -1029,7 +1046,7 @@ function createPgBackend(url) {
           avatarUrl: x.avatar_url || null, avatarAnimal: x.avatar_animal || null }));
     },
     async adminDuelRatings() {
-      const q = async (sql, args) => (await pool.query(sql, args)).rows;
+      const q = async (sql, args) => (await duel().query(sql, args)).rows;
       const counts = (await q(`SELECT COUNT(*) FILTER (WHERE rated AND created_at > now() - interval '1 day')::int AS rated_today,
           COUNT(*) FILTER (WHERE rated)::int AS rated_week,
           COUNT(*) FILTER (WHERE NOT rated AND created_at > now() - interval '1 day')::int AS friendly_today,
@@ -1209,7 +1226,7 @@ function createPgBackend(url) {
       await pool.query(`DELETE FROM live_rarity_words WHERE date_int = $1`, [dateInt]);
       await pool.query(`DELETE FROM live_rarity_days WHERE date_int = $1`, [dateInt]);
     },
-    async close() { await pool.end(); if (achPool) await achPool.end().catch(() => {}); }, // batch 81: lets a test that uses this backend directly exit cleanly
+    async close() { await pool.end(); if (achPool) await achPool.end().catch(() => {}); if (duelPool) await duelPool.end().catch(() => {}); }, // batch 81: lets a test that uses this backend directly exit cleanly
     async pruneLiveRaritySnapshots(beforeDateInt) {
       await pool.query(`DELETE FROM live_rarity_words WHERE date_int < $1`, [beforeDateInt]);
       await pool.query(`DELETE FROM live_rarity_days WHERE date_int < $1`, [beforeDateInt]);
