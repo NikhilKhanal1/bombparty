@@ -1438,6 +1438,9 @@
     .scheme-row:active:not(:disabled) { transform: none; box-shadow: none; }
     .scheme-row.active { background: color-mix(in srgb, var(--primary) 14%, transparent); }
     .scheme-div { height: 1px; background: var(--border); opacity: 0.7; margin: 6px 4px; }
+    /* Batch 108: Sound credits link at the foot of the settings menu */
+    .sound-credits-link { align-self: flex-start; margin: 6px 10px 2px; font-size: 0.75rem; color: var(--text-muted, var(--text)); opacity: 0.7; text-decoration: underline; }
+    .sound-credits-link:hover { opacity: 1; }
     .scheme-toggle .scheme-name { font-weight: 600; }
     .scheme-swatches { display: inline-flex; gap: 3px; flex: none; }
     .scheme-swatch {
@@ -6844,6 +6847,16 @@
       if (BP.rtMenuRow) BP.rtMenuRow(schemePopover); // batch 94: Show a word I could have played
       if (BP.clackMenuRow) BP.clackMenuRow(schemePopover); // batch 99: Rising key clacks
       if (BP.tutMenuRow) BP.tutMenuRow(schemePopover); // batch 83: How to play
+      // Batch 108: Sound credits, small text, only for players who hear recordings.
+      if (BP.feature('honk_words') || BP.feature('real_sounds')) {
+        const cr = document.createElement('a');
+        cr.className = 'sound-credits-link';
+        cr.href = '/credits';
+        cr.target = '_blank';
+        cr.rel = 'noopener';
+        cr.textContent = 'Sound credits';
+        schemePopover.appendChild(cr);
+      }
     }
 
     // ── Shared popovers: one audio panel and one scheme panel, opened from
@@ -15783,7 +15796,7 @@
     // ════════ Batch 99: small game-feel touches ════════
     // Honk Words, Rarity Rubber Stamp, Squeaky Button, Racecar Replay, bomb
     // lines, Rising Key Clacks, Tab Title Whisper, The Pilot Light. Each is
-    // behind its own preview switch. Sounds are tiny WebAudio synths on the
+    // behind its own preview switch. Sounds (Honk Words uses recordings, batch 108) are tiny WebAudio synths on the
     // shared context and follow the sound toggle and the SFX volume. Nothing
     // here shows or sounds while my own fuse burns, except the key clacks,
     // which the player switches on for themselves.
@@ -15879,54 +15892,68 @@
       }
       const twice = (v, gap) => [v, { ...v, at: (v.at || 0) + gap }];
 
-      // ── 1. Honk Words: one recipe per sound family (the server names it). ──
-      const HONK = {
-        moo:    [{ w: 'sawtooth', f: 120, f2: 150, d: 0.16, lp: 700, v: 0.5, sus: true }, { w: 'sawtooth', f: 150, f2: 104, d: 0.42, at: 0.15, lp: 650, v: 0.5, sus: true, vib: [5, 3] }],
-        oink:   [...twice({ w: 'square', f: 320, f2: 220, d: 0.09, lp: 1400, v: 0.45 }, 0.13), { w: 'noise', d: 0.06, lp: 900, v: 0.2 }],
-        quack:  twice({ w: 'sawtooth', f: 560, f2: 380, d: 0.13, lp: 1500, v: 0.45 }, 0.18),
-        meow:   [{ w: 'triangle', f: 520, f2: 820, d: 0.16, v: 0.5 }, { w: 'triangle', f: 820, f2: 430, d: 0.26, at: 0.15, v: 0.5 }],
-        woof:   [...twice({ w: 'square', f: 230, f2: 120, d: 0.12, lp: 900, v: 0.5 }, 0.2), { w: 'noise', d: 0.05, lp: 700, v: 0.25 }],
-        baa:    [{ w: 'sawtooth', f: 390, f2: 340, d: 0.5, lp: 1600, v: 0.4, sus: true, vib: [14, 22] }],
-        neigh:  [{ w: 'square', f: 900, f2: 560, d: 0.45, lp: 2400, v: 0.3, vib: [18, 50] }],
-        croak:  [0, 0.1, 0.2].map(at => ({ w: 'square', f: 115, f2: 90, d: 0.08, at, lp: 800, v: 0.5 })),
-        hoot:   [{ w: 'sine', f: 420, f2: 390, d: 0.18, v: 0.6, sus: true }, { w: 'sine', f: 420, f2: 360, d: 0.34, at: 0.24, v: 0.6, sus: true }],
-        cluck:  [0, 0.08, 0.22].map(at => ({ w: 'square', f: 720, f2: 480, d: 0.05, at, lp: 2000, v: 0.4 })),
-        honk:   [...twice({ w: 'square', f: 300, d: 0.18, lp: 1200, v: 0.45, sus: true }, 0.24), ...twice({ w: 'sawtooth', f: 303, d: 0.18, lp: 1000, v: 0.2, sus: true }, 0.24)],
-        buzz:   [{ w: 'sawtooth', f: 185, d: 0.5, lp: 1200, v: 0.35, sus: true, vib: [28, 12] }],
-        hiss:   [{ w: 'noise', d: 0.45, hp: 4000, v: 0.35, a: 0.03, sus: true }],
-        chirp:  twice({ w: 'sine', f: 2200, f2: 3400, st: 3, d: 0.06, v: 0.35 }, 0.1),
-        roar:   [{ w: 'sawtooth', f: 92, f2: 70, d: 0.6, lp: 600, v: 0.55, a: 0.05, vib: [8, 5] }, { w: 'noise', d: 0.5, lp: 420, v: 0.3, a: 0.05 }],
-        boing:  [{ w: 'triangle', f: 160, f2: 280, d: 0.38, v: 0.55, vib: [16, 40] }],
-        splash: [{ w: 'noise', d: 0.5, lp: 3500, v: 0.35, a: 0.01 }, { w: 'sine', f: 900, f2: 300, d: 0.15, v: 0.3 }],
-        pop:    [{ w: 'sine', f: 620, f2: 240, d: 0.06, v: 0.6 }],
-        crash:  [{ w: 'noise', d: 0.7, hp: 2500, v: 0.4 }],
-        zap:    [{ w: 'square', f: 1600, f2: 120, st: 8, d: 0.18, lp: 3000, v: 0.3 }],
-        whoosh: [{ w: 'noise', d: 0.45, lp: 1200, v: 0.4, a: 0.2, sus: true }],
-        bang:   [{ w: 'noise', d: 0.25, lp: 1800, v: 0.45 }, { w: 'square', f: 90, f2: 50, d: 0.2, lp: 600, v: 0.4 }],
-        boom:   [{ w: 'sine', f: 90, f2: 40, d: 0.6, v: 0.8 }, { w: 'noise', d: 0.4, lp: 300, v: 0.35 }],
-        ding:   [{ w: 'triangle', f: 1568, d: 0.5, v: 0.4 }, { w: 'sine', f: 3136, d: 0.3, v: 0.12 }],
-        gong:   [{ w: 'sine', f: 196, d: 0.9, v: 0.5, vib: [3, 2] }, { w: 'sine', f: 293, d: 0.8, v: 0.22 }, { w: 'sine', f: 415, d: 0.6, v: 0.14 }],
-        click:  [{ w: 'square', f: 2000, d: 0.015, v: 0.3 }, { w: 'square', f: 1500, d: 0.015, at: 0.07, v: 0.3 }],
-        clang:  [{ w: 'square', f: 620, d: 0.35, lp: 3000, v: 0.3 }, { w: 'square', f: 931, d: 0.3, lp: 3000, v: 0.15 }],
-        thud:   [{ w: 'sine', f: 120, f2: 60, d: 0.12, v: 0.8 }, { w: 'noise', d: 0.06, lp: 300, v: 0.3 }],
-        beep:   [{ w: 'square', f: 880, d: 0.12, v: 0.3, sus: true }],
-        drip:   [{ w: 'sine', f: 900, f2: 1700, st: 3, d: 0.07, v: 0.5 }, { w: 'sine', f: 1200, f2: 2000, st: 3, d: 0.06, at: 0.25, v: 0.25 }],
-        crunch: [0, 0.07, 0.14].map(at => ({ w: 'noise', d: 0.05, at, lp: 2500, v: 0.4 })),
-        drum:   [...twice({ w: 'sine', f: 160, f2: 70, d: 0.18, v: 0.8 }, 0.2), { w: 'noise', d: 0.08, lp: 1200, v: 0.2 }],
-        bell:   [{ w: 'triangle', f: 1046, d: 0.7, v: 0.4 }, { w: 'sine', f: 2093, d: 0.5, v: 0.12 }, { w: 'sine', f: 2637, d: 0.4, v: 0.08 }],
-        horn:   [{ w: 'square', f: 349, d: 0.28, lp: 1500, v: 0.35, sus: true }, { w: 'square', f: 466, d: 0.34, at: 0.3, lp: 1500, v: 0.35, sus: true }],
-        pluck:  [{ w: 'triangle', f: 392, d: 0.25, v: 0.5 }, { w: 'triangle', f: 587, d: 0.3, at: 0.12, v: 0.45 }],
-        flute:  [{ w: 'sine', f: 784, d: 0.45, v: 0.45, a: 0.05, sus: true, vib: [6, 8] }],
-        kazoo:  [{ w: 'sawtooth', f: 330, f2: 392, st: 2, d: 0.4, lp: 2200, v: 0.3, sus: true, vib: [6, 10] }],
-        piano:  [523, 659, 784].map((f, i) => ({ w: 'triangle', f, d: 0.4, at: i * 0.09, v: 0.35 })),
+      // ── 1. Honk Words ──
+      // Batch 108: recorded clips replace the synth recipes. Each family the
+      // server names plays public/sfx/honk/<family>.ogg (mp3 where the browser
+      // has no ogg). A family with no recording yet plays nothing: there is no
+      // synth fallback. All clips are fetched once, as soon as honk_words is on
+      // for this player (about 150 KB in all), and decoded on the shared
+      // AudioContext. Each play gets its own gain at zzfxV times its level, so
+      // the effects slider, mute and the shared sound cap apply as elsewhere.
+      // Sources and licences are listed at /credits.
+      const HONK_LEVEL = {
+        moo: 0.5, oink: 0.7, quack: 0.5, meow: 0.5, woof: 0.5, baa: 0.5, neigh: 0.5,
+        croak: 0.5, hoot: 0.5, cluck: 0.5, honk: 0.5, buzz: 0.7, hiss: 0.5, chirp: 0.5,
       };
+      let honkExt = 'mp3';
+      try { if (new Audio().canPlayType('audio/ogg; codecs="vorbis"')) honkExt = 'ogg'; } catch (e) {}
+      const honkBufs = {};
+      let honkLoading = false;
+      function honkLoad() {
+        if (honkLoading || !BP.feature('honk_words')) return;
+        honkLoading = true;
+        for (const fam of Object.keys(HONK_LEVEL)) {
+          fetch('/sfx/honk/' + fam + '.' + honkExt)
+            .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+            .then(buf => new Promise((res, rej) => zzfxX.decodeAudioData(buf, res, rej)))
+            .then(b => { honkBufs[fam] = b; })
+            .catch(err => console.warn('Honk sound unavailable:', fam, err && err.message));
+        }
+      }
+      window.addEventListener('bp:features', honkLoad);
+      honkLoad();
+      function playHonk(fam, guard) {
+        const buf = honkBufs[fam];
+        if (!buf || !soundOn || !(zzfxV > 0)) return false;
+        const ctx = zzfxX;
+        if (!ctx || ctx.state !== 'running') return false;
+        if (SOUND_ALL.slot && !SOUND_ALL.slot()) return false; // the shared MAX_ACTIVE cap
+        try {
+          const src = ctx.createBufferSource();
+          const g = ctx.createGain();
+          g.gain.value = zzfxV * HONK_LEVEL[fam];
+          src.buffer = buf;
+          src.connect(g); g.connect(ctx.destination);
+          let watch = null;
+          src.onended = () => { if (watch) clearInterval(watch); try { g.disconnect(); } catch (e) {} };
+          if (guard) { // never over my own fuse: fade out within about 80 ms if it lights
+            watch = setInterval(() => {
+              if (!fuseBurning()) return;
+              clearInterval(watch); watch = null;
+              try { const t = ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + 0.04); src.stop(t + 0.05); } catch (e) {}
+            }, 30);
+          }
+          src.start();
+          return true;
+        } catch (e) { return false; }
+      }
       socket.on('honk', (p) => {
-        if (!BP.feature('honk_words') || !p || !HONK[p.family]) return;
+        if (!BP.feature('honk_words') || !p || !HONK_LEVEL[p.family]) return;
         if (fuseBurning()) return; // dropped, never queued
-        play(HONK[p.family], 0.3, true);
+        playHonk(p.family, true);
       });
-      BP.honkSound = (fam) => play(HONK[fam], 0.3, false); // for the owner to audition from the console
-      BP.honkFamilies = () => Object.keys(HONK);
+      BP.honkSound = (fam) => { honkLoad(); return playHonk(fam, false); }; // for the owner to audition from the console
+      BP.honkFamilies = () => Object.keys(HONK_LEVEL);
 
       // ── 2. Rarity Rubber Stamp ──
       const STAMP = {

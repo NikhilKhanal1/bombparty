@@ -43,10 +43,13 @@ test('honk: 100 to 150 words in 30 to 40 sound families, all real dictionary wor
   assert.equal(honkMod.familyFor('house'), null);
 });
 
-test('honk: the client has a recipe for every family, and the word list never reaches the client', () => {
+test('honk: every family the client plays is a server family, and the word list never reaches the client', () => {
+  // Batch 108: the client plays recordings, and only for families that have one.
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  const block = html.slice(html.indexOf('const HONK = {'), html.indexOf("socket.on('honk'"));
-  for (const fam of Object.keys(honkMod.FAMILIES)) assert.match(block, new RegExp('\\n\\s+' + fam + ':\\s+'), fam);
+  const block = html.slice(html.indexOf('const HONK_LEVEL = {'), html.indexOf('};', html.indexOf('const HONK_LEVEL = {')));
+  const fams = [...block.matchAll(/(\w+):\s*[\d.]+/g)].map(m => m[1]);
+  assert.ok(fams.length > 0);
+  for (const fam of fams) assert.ok(honkMod.FAMILIES[fam], fam);
   assert.ok(!/'quacked'|'kazoos'|'whistled'/.test(html), 'no honk word list in the client');
 });
 

@@ -1,0 +1,114 @@
+{
+ "moo": {
+  "name": "Cow moo",
+  "title": "Sound Ideas, COW - SINGLE MOO, ANIMAL 02.wav",
+  "author": "Sound Ideas",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Sound_Ideas,_COW_-_SINGLE_MOO,_ANIMAL_02.wav"
+ },
+ "oink": {
+  "name": "Pig oink",
+  "title": "Mudchute pig 2.ogg",
+  "author": "Secretlondon",
+  "license": "CC BY-SA 3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Mudchute_pig_2.ogg"
+ },
+ "quack": {
+  "name": "Duck quack",
+  "title": "Anas platyrhynchos - Mallard - XC62258.ogg",
+  "author": "Jonathon Jongsma",
+  "license": "CC BY-SA 3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Anas_platyrhynchos_-_Mallard_-_XC62258.ogg"
+ },
+ "woof": {
+  "name": "Dog bark",
+  "title": "Perro ladrando.ogg",
+  "author": "Armartinell",
+  "license": "CC BY-SA 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Perro_ladrando.ogg"
+ },
+ "baa": {
+  "name": "Sheep bleat",
+  "title": "Sheep bleating.ogg",
+  "author": "earthcalling",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg"
+ },
+ "neigh": {
+  "name": "Horse neigh",
+  "title": "Horse sound effect.wav",
+  "author": "Zagzav12",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Horse_sound_effect.wav"
+ },
+ "cluck": {
+  "name": "Hen cluck",
+  "title": "Hen announcing shes lain an egg.ogg",
+  "author": "alys",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Hen_announcing_shes_lain_an_egg.ogg"
+ },
+ "honk": {
+  "name": "Goose honk",
+  "title": "Branta canadensis.ogg",
+  "author": "Unknown author",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Branta_canadensis.ogg"
+ },
+ "chirp": {
+  "name": "Sparrow chirp",
+  "title": "Joseph Sardin - Passer domesticus tschilp call.oga",
+  "author": "Joseph Sardin",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Joseph_Sardin_-_Passer_domesticus_tschilp_call.oga"
+ },
+ "meow": {
+  "name": "Cat meow",
+  "title": "Meow normalized.opus",
+  "author": "Dcrosby (English Wikipedia)",
+  "license": "CC BY-SA 3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Meow_normalized.opus"
+ },
+ "croak": {
+  "name": "Frog croak",
+  "title": "Laubfrosch Balzruf.OGG",
+  "author": "Rabe19",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Laubfrosch_Balzruf.OGG"
+ },
+ "hoot": {
+  "name": "Owl hoot",
+  "title": "Strix aluco male.oga",
+  "author": "Vianney Bajart",
+  "license": "CC BY-SA 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Strix_aluco_male.oga"
+ },
+ "buzz": {
+  "name": "Bee buzz",
+  "title": "BioAcoustica 898 4 Apis mellifera (Honey Bee) 78.flac",
+  "author": "Natural History Museum, London (BioAcoustica)",
+  "license": "CC BY 3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:BioAcoustica_898_4_Apis_mellifera_(Honey_Bee)_78.flac"
+ },
+ "hiss": {
+  "name": "Cat hiss",
+  "title": "Gru\u00f1ido gato (Chacha).ogg",
+  "author": "Luisalvaz",
+  "license": "CC BY-SA 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Gru%C3%B1ido_gato_(Chacha).ogg"
+ }
+}
