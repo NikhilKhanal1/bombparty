@@ -82,7 +82,7 @@
 (() => {
   const main = document.getElementById('main');
   const nav = document.getElementById('nav');
-  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['rarity', 'Rarity'], ['log', 'Log']];
+  const TABS = [['overview', 'Overview'], ['reports', 'Reports'], ['profiles', 'Profiles'], ['feedback', 'Feedback'], ['achievements', 'Achievements'], ['rarity', 'Rarity'], ['features', 'Features'], ['log', 'Log']];
   let tab = (location.hash || '#overview').slice(1);
   if (!TABS.some(t => t[0] === tab)) tab = 'overview';
   let counts = { reports: 0, feedback: 0 };
@@ -400,6 +400,29 @@
         const dayLabel = n => { const t = String(n); return /^\d{8}$/.test(t) ? weekday(t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8)) : t; };
         main.appendChild(bars(d.dailyRuns, { key: 'runs', title: 'Runs per Daily (last 30 Dailies)', label: r => dayLabel(r.date_int),
           tip: r => [dayLabel(r.date_int), [['Runs', num(r.runs)], ['Best score', num(r.best)], ['Average score', num(r.avg_score)], ['Average round reached', r.avg_round == null ? '-' : String(r.avg_round) + ' of 30']]] }));
+        // Batch 93: duel ratings. Recorded for everyone whether or not the feature is released.
+        try {
+          const dr = await api('/admin/api/duel-ratings'); if (stale()) return;
+          const q = dr.duel;
+          if (q) {
+            const WHY = { pair_cap: 'played each other 5 times in 24 hours', not_queue: 'not paired by the queue', rematch: 'rematch', no_play: 'winner played no word', no_device: 'no device id', same_device: 'same device', both_disconnected: 'both players disconnected' };
+            const signed = n => (n > 0 ? '+' : '') + n;
+            main.appendChild(el('h2', '', 'Duel ratings'));
+            main.appendChild(el('div', 'muted', 'Rated duels: ' + num(q.rated_today) + ' in the last 24 hours, ' + num(q.rated_week) + ' in the last 7 days. Friendly duels between two accounts: '
+              + num(q.friendly_today) + ' and ' + num(q.friendly_week) + '. Players with a rating: ' + num(q.players) + '.'));
+            main.appendChild(el('h2', '', 'Duel ratings: top 10'));
+            main.appendChild(table(['Player', 'Rating', 'Rated duels', 'Won', 'Lost', 'Peak'], q.top || [], r => {
+              const tr = el('tr'); tr.appendChild(td(profileCell(r.display_name, r.user_id, r.locked))); tr.appendChild(td(r.rating)); tr.appendChild(td(r.games)); tr.appendChild(td(r.wins)); tr.appendChild(td(r.losses)); tr.appendChild(td(r.peak)); return tr;
+            }));
+            main.appendChild(el('h2', '', 'Duel ratings: last 20 results'));
+            main.appendChild(table(['When', 'Winner', 'Loser', 'Result'], q.recent || [], r => {
+              const tr = el('tr'); tr.appendChild(td(new Date(r.created_at).toLocaleString()));
+              tr.appendChild(td((r.winner_name || '#' + r.winner_id) + '  ' + r.winner_before + (r.rated ? ' to ' + (r.winner_before + r.delta_w) + ' (' + signed(r.delta_w) + ')' : '')));
+              tr.appendChild(td((r.loser_name || '#' + r.loser_id) + '  ' + r.loser_before + (r.rated ? ' to ' + (r.loser_before + r.delta_l) + ' (' + signed(r.delta_l) + ')' : '')));
+              tr.appendChild(td(r.rated ? 'Rated' : 'Friendly: ' + (WHY[r.reason] || r.reason || 'no reason given'))); return tr;
+            }));
+          }
+        } catch (e) { main.appendChild(el('div', 'empty', 'Duel ratings could not be loaded.')); }
       } else if (tab === 'reports') {
         const d = await api('/admin/api/reports'); if (stale()) return;
         main.innerHTML = '';
@@ -560,6 +583,106 @@
           tr.appendChild(td(fmtDate(r.created_at), 'muted'));
           return tr;
         }));
+      } else if (tab === 'features') {
+        // Batch 90: preview switch. Off, Preview (admins only, on the live site) or On (everyone).
+        const d = await api('/admin/api/features'); if (stale()) return;
+        main.innerHTML = '';
+        main.appendChild(el('p', 'muted', 'New things players can see or hear start Off. Preview shows a feature to you only, on the live site. On releases it to everyone. Changes apply at once, with no restart.'));
+        const tbl = el('table');
+        (d.features || []).forEach((f) => {
+          const tr = el('tr');
+          const name = td(''); name.appendChild(el('div', '', f.label)); if (f.note) name.appendChild(el('div', 'muted', f.note));
+          tr.appendChild(name);
+          const cell = td('');
+          [['off', 'Off'], ['preview', 'Preview (only you)'], ['on', 'On for everyone']].forEach(([st, label]) => {
+            const b = el('button', '', label); b.type = 'button';
+            b.disabled = f.state === st;
+            if (f.state === st) b.style.fontWeight = '700';
+            b.style.marginRight = '6px';
+            b.addEventListener('click', async () => {
+              if (st === 'on' && !confirm('Release "' + f.label + '" to every player now?')) return;
+              try { await api('/admin/api/feature', { name: f.name, state: st }); load(); } catch (e) { alert(e.message); }
+            });
+            cell.appendChild(b);
+          });
+          tr.appendChild(cell);
+          tbl.appendChild(tr);
+        });
+        main.appendChild(tbl);
+        // Batch 91: Nuke words (Distant Thunder). The list is secret; it is only ever shown here.
+        const nk = await api('/admin/api/nuke'); if (stale()) return;
+        main.appendChild(el('h2', '', 'Nuke words'));
+        main.appendChild(el('p', 'muted', 'Secret list, kept only in the database. A signed-in player who lands one in a multiplayer game with at least two different accounts seated marks the room and, at most once every ' + Math.round((nk.cooldownMs || 0) / 60000) + ' minutes, sends the rumble to everyone who has the feature. Players never see this list.'));
+        if (nk.fromEnv) main.appendChild(el('p', 'muted', 'This list comes from BP_NUKE_WORDS on this server, so changes here do not apply.'));
+        const nkList = el('table');
+        (nk.words || []).forEach((w) => {
+          const tr = el('tr');
+          tr.appendChild(td(w.word));
+          tr.appendChild(td(w.playable ? '' : 'not in the dictionary now, cannot trigger', 'muted'));
+          tr.appendChild(td(fmtDate(w.addedAt), 'muted'));
+          const c = td('');
+          const rm = el('button', '', 'Remove'); rm.type = 'button';
+          rm.addEventListener('click', async () => {
+            if (!confirm('Remove "' + w.word + '" from the Nuke words?')) return;
+            try { await api('/admin/api/nuke/word', { action: 'remove', word: w.word }); load(); } catch (e) { alert(e.message); }
+          });
+          c.appendChild(rm); tr.appendChild(c);
+          nkList.appendChild(tr);
+        });
+        if (!(nk.words || []).length) main.appendChild(el('p', 'muted', 'No Nuke words yet.'));
+        main.appendChild(nkList);
+        const nkRow = el('p');
+        const nkIn = el('input'); nkIn.type = 'text'; nkIn.maxLength = 45; nkIn.placeholder = 'a dictionary word, 8+ letters'; nkIn.autocomplete = 'off'; nkIn.spellcheck = false; nkIn.style.marginRight = '6px';
+        const nkAdd = el('button', '', 'Add word'); nkAdd.type = 'button'; nkAdd.style.marginRight = '6px';
+        const addWord = async () => {
+          const w = nkIn.value.trim().toLowerCase();
+          if (!w) return;
+          try { await api('/admin/api/nuke/word', { action: 'add', word: w }); load(); } catch (e) { alert(e.message); }
+        };
+        nkAdd.addEventListener('click', addWord);
+        nkIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') addWord(); });
+        const nkTest = el('button', '', 'Test rumble'); nkTest.type = 'button';
+        nkTest.title = 'Sends the sitewide rumble to everyone who can see the feature right now. Nothing is recorded.';
+        nkTest.addEventListener('click', async () => {
+          try { const r = await api('/admin/api/nuke/test', {}); nkTest.textContent = 'Sent to ' + r.sent + (r.sent === 1 ? ' player' : ' players'); setTimeout(() => { nkTest.textContent = 'Test rumble'; }, 2500); } catch (e) { alert(e.message); }
+        });
+        nkRow.append(nkIn, nkAdd, nkTest);
+        main.appendChild(nkRow);
+        // Bulk add: many words at once, with a line for each one that was refused.
+        const nkBulk = el('textarea'); nkBulk.rows = 3; nkBulk.maxLength = 6000; nkBulk.spellcheck = false;
+        nkBulk.placeholder = 'Add several: words separated by spaces, commas or new lines';
+        nkBulk.style.cssText = 'display:block;width:100%;max-width:520px;box-sizing:border-box;margin-bottom:6px';
+        const nkBulkBtn = el('button', '', 'Add all'); nkBulkBtn.type = 'button';
+        const nkBulkOut = el('div', 'muted'); nkBulkOut.style.marginTop = '6px';
+        nkBulkBtn.addEventListener('click', async () => {
+          if (!nkBulk.value.trim()) return;
+          nkBulkBtn.disabled = true;
+          try {
+            const r = await api('/admin/api/nuke/bulk', { words: nkBulk.value });
+            sessionStorage.setItem('nk-bulk', JSON.stringify(r));
+            load();
+          } catch (e) { alert(e.message); nkBulkBtn.disabled = false; }
+        });
+        main.append(nkBulk, nkBulkBtn, nkBulkOut);
+        try { // the result of the bulk add that just reloaded this tab
+          const r = JSON.parse(sessionStorage.getItem('nk-bulk') || 'null'); sessionStorage.removeItem('nk-bulk');
+          if (r) {
+            nkBulkOut.appendChild(el('div', '', 'Added ' + r.added.length + (r.added.length ? ': ' + r.added.join(', ') : '') + '.'));
+            (r.refused || []).forEach(x => nkBulkOut.appendChild(el('div', '', 'Refused ' + x.word + ': ' + x.why)));
+          }
+        } catch (e) {}
+        if ((nk.events || []).length) {
+          main.appendChild(el('h2', '', 'Recent detonations'));
+          main.appendChild(table(['Word', 'Player', 'Mode', 'Sitewide', 'When'], nk.events, r => {
+            const tr = el('tr');
+            tr.appendChild(td(r.word));
+            tr.appendChild(td(r.user_id ? profileCell(r.name, r.user_id, false) : (r.name || 'guest')));
+            tr.appendChild(td(r.room_mode || '', 'muted'));
+            tr.appendChild(td(r.sitewide ? 'yes' : 'room only', 'muted'));
+            tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+            return tr;
+          }));
+        }
       } else if (tab === 'rarity') {
         // Batch 81: living rarity. Biggest movers, applied today and as a dry run.
         const d = await api('/admin/api/live-rarity'); if (stale()) return;
