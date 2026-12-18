@@ -311,6 +311,81 @@ const MIGRATIONS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_created ON duel_results (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_duel_results_pair ON duel_results (LEAST(winner_id, loser_id), GREATEST(winner_id, loser_id), created_at DESC)`,
+  // Batch 96: an admin-added word keeps the tier the admin chose (prev_tier is
+  // the tier before the last change, for undo). Day switches: scoring rules that
+  // change only at a UTC midnight (state applies from effective_date, prev_state before).
+  `ALTER TABLE word_overrides ADD COLUMN IF NOT EXISTS tier TEXT`,
+  `ALTER TABLE word_overrides ADD COLUMN IF NOT EXISTS prev_tier TEXT`,
+  `CREATE TABLE IF NOT EXISTS day_switches (
+    name TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    prev_state TEXT NOT NULL,
+    effective_date INTEGER NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `ALTER TABLE day_switches ADD COLUMN IF NOT EXISTS history JSONB`, // batch 96 review: every transition, not only the last
+  // Batch 99: The Pilot Light. One row (id 1): when the unbroken run of hours
+  // with a finished room game began, and the last such hour.
+  `CREATE TABLE IF NOT EXISTS pilot_light (
+    id INTEGER PRIMARY KEY,
+    since TIMESTAMPTZ,
+    last_hour BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  // Batch 97: play history, Nemesis, First Footprint, the Contagious trophy and
+  // the money tree. All written off the game's pool (see records-store.js).
+  // One row per signed-in seat per finished room game. place and players are
+  // NULL on rows rebuilt from older word history (legacy = true).
+  `CREATE TABLE IF NOT EXISTS game_results (
+    user_id BIGINT NOT NULL,
+    game_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    quickplay BOOLEAN NOT NULL DEFAULT false,
+    place INTEGER,
+    players INTEGER,
+    words INTEGER NOT NULL DEFAULT 0,
+    legacy BOOLEAN NOT NULL DEFAULT false,
+    ended_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, game_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_gr_user_time ON game_results (user_id, ended_at DESC, game_id DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_we_user_game ON word_events (user_id, game_id) WHERE user_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_we_user_legendary_room ON word_events (user_id, played_at) WHERE tier = 'LEGENDARY' AND mode <> 'daily'`,
+  `CREATE INDEX IF NOT EXISTS idx_dr_user_id ON daily_runs (user_id, id DESC)`,
+  // Who eliminated whom, signed-in accounts only. One row per (victim, killer).
+  `CREATE TABLE IF NOT EXISTS knockouts (
+    victim BIGINT NOT NULL,
+    killer BIGINT NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    last_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (victim, killer)
+  )`,
+  // The first account to play each word in a room game.
+  `CREATE TABLE IF NOT EXISTS word_firsts (
+    word TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    mode TEXT,
+    played_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_wf_user ON word_firsts (user_id)`,
+  // The Contagious trophy: who caught it from whom. depth 0 is patient zero.
+  `CREATE TABLE IF NOT EXISTS contagion (
+    user_id BIGINT PRIMARY KEY,
+    caught_from BIGINT,
+    depth INTEGER NOT NULL DEFAULT 0,
+    game_id TEXT,
+    caught_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  // Money tree (data only for now): one row per account per UTC day played.
+  // gold names the day's gold moment, or NULL.
+  `CREATE TABLE IF NOT EXISTS play_days (
+    user_id BIGINT NOT NULL,
+    day DATE NOT NULL,
+    room BOOLEAN NOT NULL DEFAULT false,
+    daily BOOLEAN NOT NULL DEFAULT false,
+    gold TEXT,
+    PRIMARY KEY (user_id, day)
+  )`,
   // Batch 100: Defuse Together. One row per co-op run: a hash of the room (its
   // code plus a per-room salt, never the code itself), the day, the accounts at
   // the table, prompts cleared and whether they cleared them all. game_id makes
@@ -1005,6 +1080,37 @@ function createPgBackend(url) {
     async getFeatureFlags() {
       return (await pool.query(`SELECT name, state FROM feature_flags`)).rows;
     },
+    // ── Batch 99: The Pilot Light ──
+    async getPilotLight() {
+      const r = (await pool.query(`SELECT since, last_hour FROM pilot_light WHERE id = 1`)).rows[0];
+      return r ? { since: r.since, lastHour: r.last_hour != null ? Number(r.last_hour) : null } : null;
+    },
+    async setPilotLight({ since, lastHour }) {
+      await pool.query(
+        `INSERT INTO pilot_light (id, since, last_hour) VALUES (1, $1, $2)
+         ON CONFLICT (id) DO UPDATE SET since = EXCLUDED.since, last_hour = EXCLUDED.last_hour, updated_at = now()`,
+        [since != null ? new Date(since) : null, lastHour]);
+    },
+    // Boot only, when nothing is saved: the hours (newest first) of the last 60
+    // days that had a room game word, as a stand-in for game ends. One read on
+    // its own connection with a statement timeout, never on a game path.
+    async pilotLightHours() {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SET LOCAL statement_timeout = 8000`);
+        const r = await c.query(`
+          SELECT DISTINCT floor(extract(epoch FROM played_at) / 3600)::bigint AS h
+          FROM word_events
+          WHERE played_at > now() - interval '60 days' AND mode IN ('multiplayer', 'scramble', 'sabotage')
+          ORDER BY h DESC`);
+        await c.query('COMMIT');
+        return r.rows.map(x => Number(x.h));
+      } catch (err) {
+        try { await c.query('ROLLBACK'); } catch (e) {}
+        throw err;
+      } finally { c.release(); }
+    },
     async setFeatureFlag(name, state) {
       await pool.query(
         `INSERT INTO feature_flags (name, state) VALUES ($1, $2)
@@ -1136,15 +1242,39 @@ function createPgBackend(url) {
       return { lastRumbleAt: last && last.at, today };
     },
     async getWordOverrides() {
-      return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
+      return (await pool.query(`SELECT word, action, tier, prev_tier, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
     },
     // action 'add' | 'remove' stores the decision; null clears it (back to the dictionary files).
-    async setWordOverride(word, action, adminId) {
+    // Batch 96: tier is the grade an admin-added word plays at (null for removals and
+    // base words); the tier it had before is kept in prev_tier for undo.
+    async setWordOverride(word, action, adminId, tier) {
       if (action == null) return (await pool.query(`DELETE FROM word_overrides WHERE word = $1`, [word])).rowCount === 1;
+      const t = action === 'add' && tier ? tier : null;
       await pool.query(
-        `INSERT INTO word_overrides (word, action, admin_id) VALUES ($1, $2, $3)
-         ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now()`, [word, action, adminId ?? null]);
+        `INSERT INTO word_overrides (word, action, admin_id, tier) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now(),
+           prev_tier = CASE WHEN word_overrides.action <> 'add' OR EXCLUDED.action <> 'add' THEN NULL
+                            WHEN word_overrides.tier IS DISTINCT FROM EXCLUDED.tier THEN word_overrides.tier
+                            ELSE word_overrides.prev_tier END,
+           tier = EXCLUDED.tier`, [word, action, adminId ?? null, t]);
       return true;
+    },
+    // Batch 96: day switches (see day-switch.js).
+    async getDaySwitches() {
+      return (await pool.query(`SELECT name, state, prev_state, effective_date, history FROM day_switches`)).rows;
+    },
+    async setDaySwitch(name, state, prevState, effectiveDate, history) {
+      await pool.query(
+        `INSERT INTO day_switches (name, state, prev_state, effective_date, history) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, prev_state = EXCLUDED.prev_state,
+           effective_date = EXCLUDED.effective_date, history = EXCLUDED.history, updated_at = now()`,
+        [name, state, prevState, effectiveDate, history ? JSON.stringify(history) : null]);
+      return true;
+    },
+    // Batch 96: the top Daily score of each day in [fromInt, toInt) (Daily chart axis).
+    async getDailyTopScores(fromInt, toInt) {
+      return (await pool.query(
+        `SELECT date_int, MAX(score)::int AS top FROM daily_runs WHERE date_int >= $1 AND date_int < $2 GROUP BY date_int`, [fromInt, toInt])).rows;
     },
     async getFeedbackRow(id) {
       return (await pool.query(`SELECT id, kind, word, handled_at FROM feedback WHERE id = $1`, [id])).rows[0] || null;
@@ -2044,6 +2174,7 @@ function emptyCareer() {
 }
 
 function createMemoryBackend() {
+  let memPilot = null; // batch 99: The Pilot Light
   // The pre-database daily board, verbatim in behavior: one day's entries
   // keyed by sessionId, wiped when the UTC day rolls over.
   let board = { dateInt: 0, entries: new Map() };
@@ -2129,6 +2260,10 @@ function createMemoryBackend() {
     async adminLog() { return []; },
     async adminHandle() { return false; },
     async getFeatureFlags() { return []; },
+    // Batch 99: The Pilot Light, kept in memory only.
+    async getPilotLight() { return memPilot; },
+    async setPilotLight(v) { memPilot = { since: v.since, lastHour: v.lastHour }; },
+    async pilotLightHours() { return []; },
     async setFeatureFlag() { return false; },
     // Batch 93: duel rating is postgres-only (no accounts without a database).
     async recordDuelResult() { return null; },
@@ -2144,6 +2279,9 @@ function createMemoryBackend() {
     async nukeBootState() { return null; },
     async getWordOverrides() { return []; },
     async setWordOverride() { return false; },
+    async getDaySwitches() { return []; }, // batch 96: no database, switches live in memory only
+    async setDaySwitch() { return false; },
+    async getDailyTopScores() { return []; }, // batch 96: the memory board keeps only today
     async getFeedbackRow() { return null; },
     async adminHandleWordFeedback() { return 0; },
     async adminResetField() { return false; },
@@ -2193,6 +2331,15 @@ function createMemoryBackend() {
   };
 }
 
+// Batch 97: history, Nemesis, First Footprint, Contagious and money tree
+// methods live in records-store.js and are mixed in here.
+const recordsStore = require('./records-store');
+function withRecords(backend, extra) {
+  const baseClose = backend.close;
+  Object.assign(backend, extra);
+  backend.close = async function () { await extra.recordsClose(); return baseClose.call(this); };
+  return backend;
+}
 module.exports = process.env.DATABASE_URL
-  ? createPgBackend(process.env.DATABASE_URL)
-  : createMemoryBackend();
+  ? withRecords(createPgBackend(process.env.DATABASE_URL), recordsStore.pg(process.env.DATABASE_URL))
+  : withRecords(createMemoryBackend(), recordsStore.memory());

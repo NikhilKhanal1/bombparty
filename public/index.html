@@ -762,6 +762,26 @@
     .bp-dm-note.info { color: var(--text); font-weight: 600; }
     .bp-notice { z-index: 10002; }                       /* notices stay above the chat panel */
     body.dm-open .bp-invite { bottom: 452px; }           /* an invite card sits above the panel, not on its Send row */
+    /* Batch 97: the full-page Messages view. */
+    .bp-msgs { position: fixed; inset: 0; z-index: 9980; display: flex; flex-direction: column; background: var(--bg, var(--surface)); }
+    .bp-msgs-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); color: var(--text); font-size: 16px; }
+    .bp-msgs-btns { display: flex; gap: 8px; }
+    .bp-msgs-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(240px, 320px) 1fr; }
+    .bp-msgs-side { min-height: 0; overflow-y: auto; border-right: 1px solid var(--border); padding: 10px; }
+    .bp-msgs-list { max-height: none; }
+    .bp-msgs-row { width: 100%; text-align: left; background: none; border: 0; box-shadow: none; height: auto; font: inherit; color: inherit; cursor: pointer; border-radius: 8px; }
+    .bp-msgs-row.sel, .bp-msgs-row:hover { background: var(--surface); }
+    .bp-msgs-thread { min-width: 0; min-height: 0; display: flex; }
+    .bp-msgs-pick { margin: auto; }
+    .bp-dm.bp-dm-full { position: static; flex: 1; width: auto; height: auto; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+    .bp-dm.bp-dm-full .bp-dm-msg { max-width: min(85%, 640px); }
+    @media (max-width: 700px) {
+      .bp-msgs-body { grid-template-columns: 1fr; }
+      .bp-msgs-side { border-right: 0; }
+      .bp-msgs:not(.has-thread) .bp-msgs-thread { display: none; }
+      .bp-msgs.has-thread .bp-msgs-side { display: none; }
+    }
+    @media (min-width: 701px) { .bp-dm.bp-dm-full .bp-dm-back { display: none; } }
     @media (max-width: 480px) {
       .bp-dm { height: 45vh; max-height: 340px; }
       body.dm-open .bp-invite { bottom: auto; top: 76px; }
@@ -882,6 +902,21 @@
     .cr-pill { height: 32px; padding: 0 16px; border-radius: 16px; font-size: 13px; display: inline-flex; align-items: center; cursor: pointer; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); }
     .cr-pill.active { background: var(--primary); color: var(--on-primary); font-weight: 500; border-color: transparent; }
     .cr-pill.disabled { opacity: 0.45; cursor: default; }
+    /* Batch 97: History tab, Nemesis card, First Footprint hover. */
+    .cr-hist-tabs { margin-bottom: 14px; }
+    .cr-hist-note { margin-bottom: 10px; }
+    .cr-hist-row { grid-template-columns: 1fr; gap: 8px; }
+    .cr-hist-head { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: baseline; }
+    .cr-hist-words { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+    .cr-hist-word { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; letter-spacing: 0.5px; }
+    .cr-hist-word .daily-tier-badge { transform: scale(0.85); transform-origin: left center; }
+    .cr-hist-more { display: block; margin: 14px auto 0; }
+    .cr-nemesis-who { display: flex; align-items: center; gap: 10px; margin: 6px 0 8px; }
+    .cr-nemesis-name { background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+    .cr-nemesis-name:hover { text-decoration: underline; }
+    .fp-tip { position: fixed; z-index: 400; pointer-events: none; max-width: 240px; padding: 6px 10px; border-radius: 7px;
+      background-color: var(--surface-hi); border: 1px solid var(--border); box-shadow: 0 6px 18px var(--shadow);
+      font-size: 0.78rem; line-height: 1.4; color: var(--text); }
     .cr-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 26px; }
     .cr-tile { background: var(--surface); border-radius: 10px; padding: 16px 18px; }
     .cr-tile-label { font-size: 12px; color: var(--text-muted); }
@@ -3167,6 +3202,35 @@
     /* One column: its own row above the first card, with room around it. */
     @media (max-width: 980px) { #nuke-home-line { position: static; order: -1; margin: 4px 0 -12px; line-height: 1.4; } }
 
+    /* ── Batch 99: small game-feel touches. Every rule is inert unless its
+       feature class or element is present (each behind its own switch). ── */
+    /* Squeaky Button: every button sinks 2px while pressed. translate composes
+       with any transform a button already has. */
+    body.b99-squeak button:not(:disabled):active { translate: 0 2px; transition: translate 60ms steps(2, end); }
+    /* Rarity Rubber Stamp: a 1 to 2 pixel mark on the word log badge. */
+    .wl-meta .daily-tier-badge.b99-st-common { box-shadow: 0 1px 0 color-mix(in srgb, var(--text-muted) 45%, transparent); }
+    .wl-meta .daily-tier-badge.b99-st-uncommon { translate: 0 1px; }
+    .wl-meta .daily-tier-badge.b99-st-rare { translate: 1px 1px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 0 0 1px color-mix(in srgb, var(--bomb-body) 18%, transparent); }
+    .wl-meta .daily-tier-badge.b99-st-epic { translate: 1px 2px; box-shadow: 0 0 8px color-mix(in srgb, var(--purple) 60%, transparent), -1px -1px 0 color-mix(in srgb, var(--bomb-body) 30%, transparent); }
+    .wl-meta .daily-tier-badge.b99-st-legendary { translate: 0 1px; outline: 1px solid currentColor; outline-offset: 1px; }
+    /* Racecar Replay: slides in, holds, then comes in again from the other side. */
+    .wl-word.b99-racecar { display: inline-block; animation: b99-racecar 1.8s 1; }
+    @keyframes b99-racecar {
+      0%   { translate: -14px 0; opacity: 0; animation-timing-function: steps(4, end); }
+      22%  { translate: 0 0; opacity: 1; }
+      55%  { translate: 0 0; opacity: 1; animation-timing-function: steps(1, end); }
+      58%  { translate: 14px 0; opacity: 0; animation-timing-function: steps(4, end); }
+      80%  { translate: 0 0; opacity: 1; }
+      100% { translate: 0 0; opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) { .wl-word.b99-racecar { animation: none; } }
+    /* Bomb lines: a tiny bubble beside the bomb for about two seconds. */
+    .b99-bubble { position: absolute; left: 64%; top: 2px; z-index: 7; max-width: 220px; padding: 3px 8px; font-family: var(--font-body); font-size: 12px; line-height: 1.35; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; pointer-events: none; white-space: normal; }
+    #scramble-stage > .b99-bubble { left: calc(50% + 40px); top: calc(50% - 96px); }
+    /* The Pilot Light: one muted line under the multiplayer buttons. */
+    #pilot-light-line { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+    #pilot-light-line .icon { width: 16px; height: 16px; flex: none; }
+
     /* ── Join Room: minimal centered column in the daily/practice pregame
        language. Manual code entry only; /CODE deep links never come here. ── */
     #join-screen {
@@ -3755,6 +3819,19 @@
     .dins-curve-wrap { position: relative; padding-bottom: 18px; }
     .dins-you { position: absolute; bottom: 0; transform: translateX(-50%); font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: var(--text); white-space: nowrap; }
     .dins-sub { color: var(--text-muted); font-size: 13px; margin: -6px 0 12px; }
+    /* Batch 96: Daily score chart v2 (preview switch daily_chart_v2). Bars on a
+       fixed axis for the day, your bar in the primary color with YOU above it. */
+    .dc2-chart { position: relative; padding-top: 18px; }
+    .dc2-bars { display: flex; align-items: flex-end; gap: 2px; height: 84px; border-bottom: 1px solid var(--border); }
+    .dc2-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+    .dc2-bar { position: relative; width: 100%; min-height: 1px; background: var(--text-muted); opacity: 0.45; border-radius: 2px 2px 0 0; }
+    .dc2-bar.empty { opacity: 0; }
+    .dc2-bar.me { background: var(--primary); opacity: 1; min-height: 3px; }
+    .dc2-you { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 2px; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: var(--text); white-space: nowrap; }
+    .dc2-you.first { left: 0; transform: none; }
+    .dc2-you.last { left: auto; right: 0; transform: none; }
+    .dc2-axis { display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .dc2-axis .dc2-name { font-size: 11px; letter-spacing: 0.5px; text-transform: lowercase; }
     #daily-rounds { max-width: 560px; margin: 0 auto 30px; text-align: left; }
     .drd-row { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--surface); }
     .drd-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; background: none; border: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
@@ -5047,6 +5124,8 @@
         yourTurn:   () => raw([.15, .01, 660, .01, .05, .12, 0, 1, 0, 0, 220, .08]),
         // sharp rising two-tone alert - overtime is starting
         overtime:   () => { note(740, .26, .12); setTimeout(() => note(1245, .3, .22), 120); },
+        // Batch 99: the synth sounds take a slot under the same cap as everything else.
+        slot:       () => { if (!soundOn || active >= MAX_ACTIVE) return false; active++; setTimeout(() => active--, 250); return true; },
       };
     })();
 
@@ -6052,7 +6131,9 @@
     }
     // Micro tick on every button press (quietest tier alongside keystrokes)
     document.addEventListener('click', (e) => {
-      if (e.target.closest('button')) Sound.ui();
+      if (!e.target.closest('button')) return;
+      if (BP.squeakClick && BP.squeakClick(e)) return; // batch 99: Squeaky Button played its thunk instead
+      Sound.ui();
     });
 
     // ── Inline SVG icons for dynamic content (2px stroke, currentColor) ──
@@ -6709,6 +6790,7 @@
       });
       schemePopover.appendChild(tog);
       if (BP.rtMenuRow) BP.rtMenuRow(schemePopover); // batch 94: Show a word I could have played
+      if (BP.clackMenuRow) BP.clackMenuRow(schemePopover); // batch 99: Rising key clacks
       if (BP.tutMenuRow) BP.tutMenuRow(schemePopover); // batch 83: How to play
     }
 
@@ -7274,6 +7356,7 @@
       }
 
       async function load() {
+        hist = null; // batch 97: History pages are fetched again for each open
         // On a direct load of /player/:id, wait for sign-in to resolve so the
         // profile header knows whether to show Add friend and Block.
         if (BP.authReady) await BP.authReady.catch(() => {});
@@ -7431,7 +7514,136 @@
         if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic, avail ? data.duel : null);
         else if (activeTab === 'trophies') renderTrophyCase(isPublic);
         else if (ACH_UI && activeTab === 'achievements') renderAchievements(isPublic); // batch 80
+        else if (activeTab === 'history' && historyShown()) renderHistory(); // batch 97
         else renderVault(vault, ov, ranks, displayName, isPublic);
+      }
+
+      // ── Batch 97: History tab (behind 'play_history'). Accounts only: recent
+      // games with placement, Daily runs, and legendaries found in room games.
+      // Pages of 20 from /career/history/:id, kept while the profile is open. ──
+      function historyShown() { return BP.feature('play_history') && !!(data && data.available && data.displayName) && careerAccountId(currentPublicId != null) != null; }
+      let hist = null; // { id, section, sections: { games|daily|legendaries: { items, next, loading, error, loaded } } }
+      const HIST_LABEL = { games: 'Recent games', daily: 'Daily runs', legendaries: 'Legendaries found' };
+      function histState() {
+        const id = careerAccountId(currentPublicId != null);
+        if (!hist || hist.id !== id) hist = { id, section: 'games', sections: {} };
+        return hist;
+      }
+      async function histLoad(section, more) {
+        const h = histState();
+        const sec = h.sections[section] || (h.sections[section] = { items: [], next: null, loading: false, error: null, loaded: false });
+        if (sec.loading || (more && !sec.next) || (!more && sec.loaded)) return;
+        sec.loading = true; sec.error = null;
+        const id = h.id;
+        try {
+          const q = '?section=' + section + (more && sec.next ? '&cursor=' + encodeURIComponent(sec.next) : '');
+          const r = await fetch('/career/history/' + encodeURIComponent(id) + q);
+          const b = await r.json().catch(() => null);
+          if (!r.ok || !b) sec.error = r.status === 429 || r.status === 503 ? 'Busy right now. Try again in a moment.' : 'Could not load this.';
+          else if (!b.available) { sec.error = 'History is not available for this player.'; sec.loaded = true; }
+          else {
+            const list = section === 'games' ? b.games : section === 'daily' ? b.runs : b.legendaries;
+            sec.items = sec.items.concat(list || []);
+            sec.next = b.next || null; sec.loaded = true;
+          }
+        } catch (e) { sec.error = 'Could not load this.'; }
+        sec.loading = false;
+        if (hist === h && activeTab === 'history' && screen.style.display !== 'none') render();
+      }
+      const ordinal = (n) => { const v = n % 100; return n + ((v >= 11 && v <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')); };
+      function histWhen(iso) {
+        const d = new Date(iso);
+        if (isNaN(d)) return '';
+        return MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      }
+      function histWords(words) {
+        const wrap = el('div', 'cr-hist-words');
+        if (!words || !words.length) { wrap.appendChild(el('span', 'cr-mid', 'No words')); return wrap; }
+        for (const w of words) {
+          const chip = el('span', 'cr-hist-word');
+          chip.appendChild(el('span', null, upper(w.word)));
+          if (typeof makeTierBadge === 'function') chip.appendChild(makeTierBadge(w.tier));
+          wrap.appendChild(chip);
+        }
+        return wrap;
+      }
+      function renderHistory() {
+        const h = histState();
+        const pills = el('div', 'cr-tabs cr-hist-tabs');
+        for (const k of ['games', 'daily', 'legendaries']) {
+          const p = el('span', 'cr-pill' + (h.section === k ? ' active' : ''), HIST_LABEL[k]);
+          p.addEventListener('click', () => { if (h.section !== k) { h.section = k; render(); } });
+          pills.appendChild(p);
+        }
+        inner.appendChild(pills);
+        const sec = h.sections[h.section];
+        if (!sec || (!sec.loaded && !sec.error)) {
+          inner.appendChild(el('div', 'cr-empty', 'Loading...'));
+          histLoad(h.section, false);
+          return;
+        }
+        if (h.section === 'legendaries') {
+          const n = sec.items.length;
+          inner.appendChild(el('div', 'cr-mid cr-hist-note', n ? (n.toLocaleString() + (n === 1 ? ' legendary' : ' legendaries') + ' found in room games. Daily words are not counted.') : ''));
+        }
+        if (!sec.items.length && sec.loaded && !sec.error) {
+          inner.appendChild(el('div', 'cr-empty', h.section === 'games' ? 'No room games yet.' : h.section === 'daily' ? 'No Daily runs yet.' : 'No legendaries found in room games yet.'));
+        }
+        const list = el('div', 'cr-list');
+        for (const it of sec.items) {
+          if (h.section === 'games') {
+            const row = el('div', 'cr-grid-row cr-hist-row');
+            const head = el('div', 'cr-hist-head');
+            const mode = it.quickplay ? 'Quick Play' + (it.mode === 'scramble' ? ' Scramble' : '') : (MODE_LABEL[it.mode === 'classic' ? 'multiplayer' : it.mode] || it.mode);
+            head.appendChild(el('span', 'cr-word', mode));
+            head.appendChild(el('span', 'cr-mid', histWhen(it.at)));
+            head.appendChild(el('span', 'cr-num', it.place ? (ordinal(it.place) + ' of ' + it.players) : (it.players ? it.players + ' players' : '-')));
+            row.appendChild(head);
+            row.appendChild(histWords(it.words));
+            list.appendChild(row);
+          } else if (h.section === 'daily') {
+            const row = el('div', 'cr-grid-row cr-hist-row');
+            const head = el('div', 'cr-hist-head');
+            head.appendChild(el('span', 'cr-word', fmtMonDayYear(it.date)));
+            head.appendChild(el('span', 'cr-mid', 'Round ' + it.round + '/30'));
+            head.appendChild(el('span', 'cr-num', Number(it.score || 0).toLocaleString()));
+            row.appendChild(head);
+            row.appendChild(histWords(it.words));
+            list.appendChild(row);
+          } else {
+            const row = el('div', 'cr-grid-row cr-best-row');
+            const w = el('div', 'cr-word', upper(it.word)); w.style.color = TT.LEGENDARY || 'var(--gold-1)';
+            row.appendChild(w);
+            row.appendChild(el('div', 'cr-mid', 'First ' + fmtMonDayYear(it.first)));
+            row.appendChild(el('div', 'cr-num', it.n + (it.n === 1 ? ' time' : ' times')));
+            list.appendChild(row);
+          }
+        }
+        if (sec.items.length) inner.appendChild(list);
+        if (sec.error) inner.appendChild(el('div', 'cr-empty', sec.error));
+        if (sec.next || (sec.error && !sec.loaded)) {
+          const b = el('button', 'bp-btn-secondary cr-hist-more', sec.loading ? 'Loading...' : (sec.error ? 'Try again' : 'Load more'));
+          b.type = 'button'; b.disabled = sec.loading;
+          b.addEventListener('click', () => { if (sec.error && !sec.loaded) { delete h.sections[h.section]; render(); } else histLoad(h.section, true); });
+          inner.appendChild(b);
+        }
+      }
+
+      // ── Batch 97: Nemesis card (behind 'nemesis'): who has knocked this player out most. ──
+      function nemesisCard(n, isPublic) {
+        const card = el('div', 'cr-card cr-nemesis');
+        card.appendChild(el('div', 'cr-card-label', 'Nemesis'));
+        const who = el('div', 'cr-nemesis-who');
+        const av = el('div', 'inv-av');
+        if (BP.renderAvatar) BP.renderAvatar(av, n.avatarUrl, n.avatarAnimal || ('u:' + n.id), 28);
+        const name = el('button', 'cr-nemesis-name', n.name); name.type = 'button'; name.title = 'View profile';
+        name.addEventListener('click', () => { const u = '/player/' + encodeURIComponent(n.id); if (typeof currentRoomCode !== 'undefined' && currentRoomCode) window.open(u, '_blank', 'noopener'); else window.location.href = u; });
+        who.append(av, name);
+        card.appendChild(who);
+        const owner = isPublic ? (data.displayName || 'This player') : 'you';
+        card.appendChild(cardRow('Knocked ' + owner + ' out', String(n.them)));
+        card.appendChild(cardRow((isPublic ? owner : 'You') + ' knocked them out', String(n.you)));
+        return card;
       }
 
       // Identity/edit helpers (own account = not public, with a display name).
@@ -7644,6 +7856,7 @@
         tabs.appendChild(mk('overview', 'Overview'));
         tabs.appendChild(mk('vault', 'Vault'));
         tabs.appendChild(mk('trophies', 'Trophy Case'));
+        if (historyShown()) tabs.appendChild(mk('history', 'History')); // batch 97
         // Batch 88: the Achievements tab is hidden until it has a proper design (icons). Tracking continues on the server.
         if (ACH_UI) tabs.appendChild(mk('achievements', 'Achievements')); // batch 80
         return tabs;
@@ -7765,7 +7978,9 @@
           left.appendChild(sec);
         }
         body.appendChild(left);
-        body.appendChild(buildRail(ov));
+        const rail = buildRail(ov);
+        if (BP.feature('nemesis') && data && data.nemesis) rail.appendChild(nemesisCard(data.nemesis, currentPublicId != null)); // batch 97
+        body.appendChild(rail);
         inner.appendChild(body);
       }
 
@@ -7789,10 +8004,12 @@
       }
       // A plain vault row (no percentile chip) with an empty chip column so the
       // grid stays aligned with the competitive rows.
-      function vaultRow(key, value) {
+      function vaultRow(key, value, word) {
         const r = el('div', 'cr-grid-row cr-vault-row');
         r.appendChild(el('div', 'cr-vault-key', key));
-        r.appendChild(el('div', 'cr-vault-val', value));
+        const v = el('div', 'cr-vault-val', value);
+        if (word) v.dataset.fpWord = String(word).toLowerCase(); // batch 97: First Footprint hover
+        r.appendChild(v);
         r.appendChild(el('div', 'cr-vault-chip'));
         return r;
       }
@@ -7862,14 +8079,15 @@
 
         // Curiosities.
         const curRows = [
-          vaultRow('First word ever', cur.firstWord ? (upper(cur.firstWord.word) + ' · ' + fmtMonDayYear(cur.firstWord.date)) : '-'),
-          vaultRow('Favorite word', cur.favoriteWord ? (upper(cur.favoriteWord.word) + ' · ' + cur.favoriteWord.n + (cur.favoriteWord.n === 1 ? ' play' : ' plays')) : '-'),
+          vaultRow('First word ever', cur.firstWord ? (upper(cur.firstWord.word) + ' · ' + fmtMonDayYear(cur.firstWord.date)) : '-', cur.firstWord && cur.firstWord.word),
+          vaultRow('Favorite word', cur.favoriteWord ? (upper(cur.favoriteWord.word) + ' · ' + cur.favoriteWord.n + (cur.favoriteWord.n === 1 ? ' play' : ' plays')) : '-', cur.favoriteWord && cur.favoriteWord.word),
           vaultRow('Words nobody else has ever played', empty ? '-' : (cur.uniqueWords || 0).toLocaleString()),
-          vaultRow('Longest word', cur.longestWord ? (upper(cur.longestWord.word) + ' · ' + cur.longestWord.len + ' letters') : '-'),
+          ...((BP.feature('first_footprint') && data && typeof data.wordsFirstPlayed === 'number') ? [vaultRow('Words first played', data.wordsFirstPlayed.toLocaleString())] : []), // batch 97
+          vaultRow('Longest word', cur.longestWord ? (upper(cur.longestWord.word) + ' · ' + cur.longestWord.len + ' letters') : '-', cur.longestWord && cur.longestWord.word),
           vaultRow('Most common starting letter', cur.modalFirstLetter ? upper(cur.modalFirstLetter) : '-'),
           vaultRow('Letters never used to start a word', empty ? '-' : neverStarted(cur.usedFirstLetters)),
           vaultRow('Answers under one second', empty ? '-' : (cur.subSecond || 0).toLocaleString()),
-          vaultRow('Slowest accepted word', cur.slowestSave ? (upper(cur.slowestSave.word) + ' · ' + secs(cur.slowestSave.ms)) : '-'),
+          vaultRow('Slowest accepted word', cur.slowestSave ? (upper(cur.slowestSave.word) + ' · ' + secs(cur.slowestSave.ms)) : '-', cur.slowestSave && cur.slowestSave.word),
           vaultRow('Longest daily-play streak', empty ? '-' : (cur.longestDayStreak + ' days')),
           vaultRow('Perfect daily runs (30/30)', empty ? '-' : (cur.perfectDailies || 0).toLocaleString()),
           vaultRow('Top 10% daily finishes', empty ? '-' : (cur.top10Dailies || 0).toLocaleString()),
@@ -9372,8 +9590,13 @@
     const baseTitle = document.title;
     let bgCount = 0;
     const tabAway = () => document.hidden || !document.hasFocus();
-    function bgBump() { if (!tabAway()) return; bgCount++; document.title = `(${bgCount}) ${baseTitle}`; }
-    function bgClear() { if (!bgCount) return; bgCount = 0; document.title = baseTitle; }
+    // Batch 99: Tab Title Whisper. While it is my turn in a hidden tab the
+    // title says "your turn", with any unread count in front: "(2) your turn".
+    let titleWhisper = false;
+    const paintTitle = () => { document.title = (bgCount ? `(${bgCount}) ` : '') + (titleWhisper ? 'your turn' : baseTitle); };
+    BP.setTitleWhisper = (on) => { on = !!on; if (on === titleWhisper) return; titleWhisper = on; paintTitle(); };
+    function bgBump() { if (!tabAway()) return; bgCount++; paintTitle(); }
+    function bgClear() { if (!bgCount) return; bgCount = 0; paintTitle(); }
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { bgClear(); if (dmPanel && dmPanel.flushRead) dmPanel.flushRead(); } });
     window.addEventListener('focus', () => { bgClear(); if (dmPanel && dmPanel.flushRead) dmPanel.flushRead(); });
     BP.bgBump = bgBump;
@@ -9396,27 +9619,32 @@
     let dmPanel = null;            // { id, list, add, close } while open
     let dmOwner = null;            // account the panel and counts belong to
     let inboxModal = null;         // batch 84: { render, close } while the inbox is open
-    function dmReset() { if (dmPanel) dmPanel.close(); if (inboxModal) inboxModal.close(); dmUnread.clear(); friendNames.clear(); dmOwner = null; paintFriendBadge(); }
+    let msgPage = null;            // batch 97: { open, render, close } while the full Messages page is up
+    function dmReset() { if (dmPanel) dmPanel.close(); if (inboxModal) inboxModal.close(); if (msgPage) msgPage.close(); dmUnread.clear(); friendNames.clear(); dmOwner = null; paintFriendBadge(); }
     BP.dmReset = dmReset;
     // True while the chat box has focus: the game then leaves focus alone and
     // the panel says it is your turn instead.
     BP.dmTyping = () => !!(dmPanel && document.activeElement === dmPanel.input);
     BP.dmTurnHint = () => { if (dmPanel) dmPanel.hint('Your turn! Click the word box to play.'); };
     socket.on('dm_read', ({ userId }) => { // another of my tabs read this thread
-      if (dmUnread.delete(Number(userId))) { paintFriendBadge(); if (friendsModal) friendsModal.render(); if (inboxModal) inboxModal.render(); }
+      if (dmUnread.delete(Number(userId))) { paintFriendBadge(); if (friendsModal) friendsModal.render(); if (inboxModal) inboxModal.render(); if (msgPage) msgPage.render(); }
     });
     const DM_REASONS = { rate: 'You are sending messages too fast. Wait a few seconds and send again.', not_friends: 'You can only message friends.', sign_in: 'Sign in to send messages.', not_allowed: 'Messaging is turned off for your account.', invalid: 'That message is empty, so it was not sent.', error: 'Could not send. Try again.' };
     function dmTime(ts) { const d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
-    async function openDm(friend) {
+    // Batch 97: `page` (optional) is the full-page Messages view: the thread is
+    // built inside page.pane instead of the small docked panel, and Back goes
+    // to page.onBack. Everything else (live delivery, seen, typing, paging) is shared.
+    async function openDm(friend, page) {
+      if (!page && BP.feature('messages_page') && !currentRoomCode) { openMessagesPage(friend); return; } // batch 97: outside a room, the full page
       if (dmPanel) dmPanel.close();
       const myId = (BP.getUser && BP.getUser() || {}).id;
       if (dmOwner != null && dmOwner !== myId) dmReset(); // a different account signed in
       dmOwner = myId;
-      const box = mk('section', 'bp-dm'); box.setAttribute('aria-label', 'Chat with ' + friend.name);
+      const box = mk('section', page ? 'bp-dm bp-dm-full' : 'bp-dm'); box.setAttribute('aria-label', 'Chat with ' + friend.name);
       const head = mk('div', 'bp-dm-head');
       const back = mk('button', 'bp-dm-back', '\u2039'); back.type = 'button'; back.title = 'All messages'; back.setAttribute('aria-label', 'All messages');
       back.addEventListener('mousedown', (e) => e.preventDefault()); // a click never takes focus from the word box
-      back.addEventListener('click', () => openInbox());
+      back.addEventListener('click', () => { if (page) page.onBack(); else openInbox(); });
       head.appendChild(back);
       head.appendChild(mk('strong', null, friend.name));
       const x = mk('button', 'bp-dm-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close chat');
@@ -9429,7 +9657,7 @@
       const send = mk('button', 'bp-btn-primary bp-dm-send', 'Send'); send.type = 'submit';
       form.append(input, send);
       box.append(head, list, typing, note, form);
-      document.body.appendChild(box);
+      if (page) { x.style.display = 'none'; page.pane.textContent = ''; page.pane.appendChild(box); } else document.body.appendChild(box);
       let lastDay = '', lastId = 0, loading = true; const held = [];
       const shown = []; // every message on screen, oldest first (batch 71)
       let older = null; // the "Load earlier messages" button, while there may be more
@@ -9513,9 +9741,13 @@
         list.scrollTop = list.scrollHeight - fromBottom;
         if (hadFocus) (older || input).focus({ preventScroll: true });
       }
-      const close = () => { clearTimeout(typingT); box.remove(); document.body.classList.remove('dm-open'); if (dmPanel && dmPanel.box === box) dmPanel = null; };
+      const close = () => {
+        clearTimeout(typingT); box.remove();
+        if (!page) document.body.classList.remove('dm-open');
+        if (dmPanel && dmPanel.box === box) { dmPanel = null; if (page && page.onClosed) page.onClosed(); }
+      };
       x.addEventListener('click', close);
-      document.body.classList.add('dm-open');
+      if (!page) document.body.classList.add('dm-open');
       let hintT = null;
       const hint = (t) => { note.textContent = t; note.classList.add('info'); clearTimeout(hintT); hintT = setTimeout(() => { if (note.textContent === t) { note.textContent = ''; note.classList.remove('info'); } }, 5000); };
       dmPanel = { id: friend.id, box, add, close, input, hint, seen, showTyping, markRead, flushRead };
@@ -9570,15 +9802,17 @@
         dmPanel.add({ ...m, live: true });
         if (m.fromId !== myId) dmPanel.markRead();
         if (inboxModal) inboxModal.render();
+        if (msgPage) msgPage.render(); // batch 97
         return;
       }
-      if (m.fromId === myId) { if (inboxModal) inboxModal.render(); return; } // sent from another of my tabs
+      if (m.fromId === myId) { if (inboxModal) inboxModal.render(); if (msgPage) msgPage.render(); return; } // sent from another of my tabs
       dmUnread.set(other, (dmUnread.get(other) || 0) + 1);
       paintFriendBadge();
       bgBump();
       dmNotice(other);
       if (friendsModal) friendsModal.render();
       if (inboxModal) inboxModal.render();
+      if (msgPage) msgPage.render(); // batch 97
     });
     // Batch 84: the notice never shows the message itself (screen shares,
     // streams). Clicking it opens the conversation.
@@ -9612,6 +9846,7 @@
     async function openInbox() {
       if (inboxModal) return;
       if (!(BP.getUser && BP.getUser())) return;
+      if (BP.feature('messages_page') && !currentRoomCode) { openMessagesPage(null); return; } // batch 97: outside a room, the full page
       const backdrop = mk('div', 'bp-modal-backdrop');
       const card = mk('div', 'bp-modal-card inv-card');
       card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Messages');
@@ -9677,6 +9912,109 @@
       load();
     }
     BP.openInbox = openInbox;
+
+    // ── Batch 97: the full-page Messages view (behind 'messages_page'). The
+    // conversation list on the left, the open thread filling the rest; on
+    // phones the two are separate screens. Only opened outside a room, so it
+    // never covers a game; inside a room the small panel and inbox stay. ──
+    function openMessagesPage(friend) {
+      if (!(BP.getUser && BP.getUser())) return;
+      if (msgPage) { if (friend) msgPage.open(friend); return; }
+      if (dmPanel) dmPanel.close();
+      const wrap = mk('div', 'bp-msgs'); wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-label', 'Messages');
+      const top = mk('div', 'bp-msgs-top');
+      top.appendChild(mk('strong', null, 'Messages'));
+      const fr = mk('button', 'bp-btn-secondary', 'Friends'); fr.type = 'button';
+      const done = mk('button', 'bp-btn-secondary', 'Close'); done.type = 'button';
+      const btns = mk('div', 'bp-msgs-btns'); btns.append(fr, done);
+      top.appendChild(btns);
+      const side = mk('div', 'bp-msgs-side');
+      const list = mk('div', 'inv-list bp-msgs-list');
+      list.appendChild(mk('div', 'inv-empty', 'Loading...'));
+      side.appendChild(list);
+      const pane = mk('div', 'bp-msgs-thread');
+      const empty = () => { pane.textContent = ''; pane.appendChild(mk('div', 'inv-empty bp-msgs-pick', 'Pick a conversation.')); };
+      empty();
+      const body = mk('div', 'bp-msgs-body'); body.append(side, pane);
+      wrap.append(top, body);
+      document.body.appendChild(wrap);
+      document.body.classList.add('msgs-open');
+      let openId = null, seq = 0, lastFetch = 0, waiting = null, drawn = false;
+      const page = {
+        pane,
+        onBack: () => { if (dmPanel) dmPanel.close(); else { openId = null; wrap.classList.remove('has-thread'); empty(); draw(); } },
+        onClosed: () => { openId = null; wrap.classList.remove('has-thread'); empty(); draw(); },
+      };
+      let convs = null;
+      function draw() {
+        if (!convs) return;
+        list.textContent = '';
+        if (!convs.length) { list.appendChild(mk('div', 'inv-empty', 'No friends yet. Add a friend to start a conversation.')); return; }
+        let headed = false;
+        for (const c of convs) {
+          if (!c.last && !headed) { headed = true; list.appendChild(mk('div', 'fr-head', 'Start a conversation')); }
+          const r = mk('button', 'inv-row inbox-row bp-msgs-row' + (c.online ? '' : ' off') + (c.id === openId ? ' sel' : '')); r.type = 'button';
+          r.setAttribute('aria-label', (c.last ? 'Open conversation with ' : 'Chat with ') + c.name);
+          const av = mk('div', 'inv-av');
+          if (BP.renderAvatar) BP.renderAvatar(av, c.avatarUrl, c.avatarAnimal || ('u:' + c.id), 30);
+          if (c.online) av.appendChild(mk('span', 'inv-dot'));
+          const name = mk('div', 'inv-name', c.name);
+          name.appendChild(mk('span', 'inv-meta', c.last ? (ago(c.last.at) + ' \u00b7 ' + (c.last.mine ? 'You: ' : '') + c.last.text) : (c.online ? 'Online' : 'Offline')));
+          r.append(av, name);
+          const un = c.id === openId ? 0 : (dmUnread.get(c.id) || 0);
+          if (un) { const b = mk('span', 'dm-badge', String(un > 99 ? '99+' : un)); b.dataset.fixed = '1'; b.setAttribute('aria-label', un + ' unread'); r.appendChild(b); }
+          r.addEventListener('click', () => open({ id: c.id, name: c.name }));
+          list.appendChild(r);
+        }
+      }
+      // Refreshes are spaced at least 2 s apart (the last one always runs), like the inbox.
+      function render() {
+        const wait = 2000 - (Date.now() - lastFetch);
+        if (wait <= 0) return load();
+        if (!waiting) waiting = setTimeout(() => { waiting = null; if (wrap.isConnected) load(); }, wait);
+      }
+      async function load() {
+        const my = ++seq;
+        lastFetch = Date.now();
+        let got = null, status = 0;
+        try { const r = await fetch('/me/dm/conversations'); status = r.status; if (r.ok) got = (await r.json()).conversations || []; } catch (e) { /* shown below */ }
+        if (my !== seq || !wrap.isConnected) return;
+        if (!got) {
+          if (drawn) return; // keep the list already on screen
+          list.textContent = '';
+          list.appendChild(mk('div', 'inv-empty', status === 429 ? 'Too many refreshes. Wait a moment and try again.' : 'Could not load your messages.'));
+          return;
+        }
+        drawn = true; convs = got;
+        dmUnread.clear();
+        for (const c of convs) { friendNames.set(c.id, c.name); if (c.unread && !(dmPanel && dmPanel.id === c.id)) dmUnread.set(c.id, c.unread); }
+        paintFriendBadge();
+        draw();
+      }
+      function open(f) {
+        if (dmPanel) { const p = dmPanel; dmPanel = null; p.close(); } // switching threads: no list flash
+        openId = f.id;
+        wrap.classList.add('has-thread');
+        draw();
+        openDm(f, page);
+      }
+      function close() {
+        clearTimeout(waiting);
+        if (dmPanel && dmPanel.box && pane.contains(dmPanel.box)) { const p = dmPanel; dmPanel = null; p.close(); }
+        wrap.remove(); document.body.classList.remove('msgs-open'); document.removeEventListener('keydown', onKey);
+        if (msgPage === api) msgPage = null;
+      }
+      const onKey = (e) => { if (e.key === 'Escape' && !(document.activeElement && document.activeElement.classList.contains('bp-dm-input'))) { e.preventDefault(); close(); } };
+      document.addEventListener('keydown', onKey);
+      done.addEventListener('click', close);
+      fr.addEventListener('click', () => { close(); openFriendsModal(); });
+      const api = { open, render, close };
+      msgPage = api;
+      load();
+      if (friend) open(friend);
+    }
+    BP.openMessagesPage = openMessagesPage;
+    socket.on('room_joined', () => { if (msgPage) msgPage.close(); }); // a room never sits under the page
     (function () { // the header Messages button
       const b = document.getElementById('hc-messages-btn');
       if (!b) return;
@@ -10646,7 +10984,8 @@
         if (seq !== dailyInsightsSeq) return;
         if (state.date && data.date && data.date !== state.date) return; // day rolled over
         if (!data.curve) return;
-        renderDailyCurve(data.curve);
+        if (BP.feature('daily_chart_v2') && data.curve2) renderDailyChartV2(data.curve2); // batch 96
+        else renderDailyCurve(data.curve);
         renderDailyRounds(data.rounds || [], data.mine || []);
         const pct = dailyPercentile(data.curve);
         if (pct != null && pct >= 50 && dailyCopyBtn._shareText) { // brag line only when it is one
@@ -10707,6 +11046,48 @@
         you.style.left = `clamp(14px, ${(x / W * 100).toFixed(1)}%, calc(100% - 14px))`;
         wrap.appendChild(you);
         dailyCurveEl.appendChild(wrap);
+      }
+      dailyCurveEl.hidden = false;
+    }
+    // Batch 96: chart v2. One factual line, then bars on the day's fixed axis
+    // (hidden until enough players have finished).
+    function renderDailyChartV2(c) {
+      dailyCurveEl.innerHTML = '';
+      const fmt = (n) => Number(n).toLocaleString();
+      const line = document.createElement('div'); line.className = 'dins-line';
+      let text = `You scored ${fmt(c.score)}.`;
+      if (c.players <= 1) text += ' You are the first to finish today.';
+      else if (c.under != null) text += ` Most players scored under ${fmt(c.under)}.`;
+      else if (c.over != null) text += ` Half or more of the players scored ${fmt(c.over)} or more.`;
+      line.textContent = text;
+      dailyCurveEl.appendChild(line);
+      if (Array.isArray(c.bins) && c.bins.length) {
+        const top = Math.max(...c.bins, 1);
+        const chart = document.createElement('div'); chart.className = 'dc2-chart';
+        chart.setAttribute('role', 'img');
+        chart.setAttribute('aria-label', `Scores of ${c.players} players today, from 0 up, the last bar ${Math.round(c.max - c.width)} and over, with your score of ${c.score} marked`);
+        const bars = document.createElement('div'); bars.className = 'dc2-bars';
+        c.bins.forEach((v, i) => {
+          const col = document.createElement('div'); col.className = 'dc2-col';
+          const bar = document.createElement('div');
+          bar.className = 'dc2-bar' + (i === c.you ? ' me' : '') + (!v && i !== c.you ? ' empty' : '');
+          bar.style.height = (v / top * 100).toFixed(1) + '%';
+          if (i === c.you) {
+            const you = document.createElement('span'); you.textContent = 'YOU';
+            you.className = 'dc2-you' + (i === 0 ? ' first' : i === c.bins.length - 1 ? ' last' : ''); // keep the label inside the chart at the edges
+            bar.appendChild(you);
+          }
+          col.appendChild(bar); bars.appendChild(col);
+        });
+        chart.appendChild(bars);
+        const axis = document.createElement('div'); axis.className = 'dc2-axis';
+        const a0 = document.createElement('span'); a0.textContent = '0';
+        const an = document.createElement('span'); an.className = 'dc2-name'; an.textContent = 'score';
+        // The last bar holds every score from its left edge up, so it is labelled "N+".
+        const a1 = document.createElement('span'); a1.textContent = fmt(Math.round(c.max - c.width)) + '+';
+        axis.append(a0, an, a1);
+        chart.appendChild(axis);
+        dailyCurveEl.appendChild(chart);
       }
       dailyCurveEl.hidden = false;
     }
@@ -12597,11 +12978,18 @@
     // satisfying but contained; opts.grail = true (a LEGENDARY that is also
     // 11+ letters, or the highest-scoring word of the game so far) unlocks the
     // full spectacle.
+    // Batch 99: a silent stand-in for the tier sounds (Rarity Rubber Stamp).
+    const SOUND_ALL = Sound;
+    const STAMP_QUIET = { alphabet() {}, longBonus() {}, valid() {}, winner() {} };
     function rarityEffects(tier, originEl, opts = {}) {
       const pos = centerOf(originEl);
+      // Batch 99: Rarity Rubber Stamp. For my own word the stamp sound takes the
+      // place of the tier sound; the particles are unchanged.
+      const Sound = opts.stamp ? STAMP_QUIET : SOUND_ALL;
+      if (opts.stamp && BP.stampSound) BP.stampSound(tier);
       if (tier === 'LEGENDARY') {
         if (opts.grail) {
-          legendarySpectacle(pos);
+          legendarySpectacle(pos, Sound);
           return;
         }
         Sound.alphabet();
@@ -12625,8 +13013,8 @@
     // The holy grail moment: reserved for a LEGENDARY word that is also long or
     // a new game-high score, so it stays a spectacle. Reuses only the existing
     // particle, flash, and sound primitives, just more of them.
-    function legendarySpectacle(pos) {
-      Sound.winner();
+    function legendarySpectacle(pos, snd) {
+      (snd || Sound).winner();
       goldenFlash(true);
       Particles.goldBurst(pos.x, pos.y);
       Particles.confetti(pos.x, pos.y, 160);
@@ -12673,11 +13061,11 @@
     // sound only, no relay emit.
     wordInput.addEventListener('input', () => {
       if (currentGameMode === 'scramble') {
-        if (scrambleCanSubmit) Sound.keystroke();
+        if (scrambleCanSubmit && !(BP.clack && BP.clack(wordInput.value.length))) Sound.keystroke(); // batch 99: a rising clack instead, when switched on
         return;
       }
       if (!isMyTurn) return;
-      Sound.keystroke();
+      if (!(BP.clack && BP.clack(wordInput.value.length))) Sound.keystroke();
       socket.emit('typing', { text: wordInput.value });
     });
 
@@ -12735,16 +13123,17 @@
         if (playerId === mySocketId) snuffStation(mySocketId); // snuff my own station immediately
         const grail = isGrailWord(tier, word, score, gameMaxWordScore);
         if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
-        rarityEffects(tier, wordInput, { grail });
+        rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp') });
         return;
       }
 
       showAcceptedWord(playerName, word, tier, firstTimeThisGame);
       addWordRow(word, tier, score, playerId === mySocketId, prompt); // live word list + WotG vote
       addLiveTag(wordsLog, live);
+      if (BP.wordRowAdded) BP.wordRowAdded(word, tier, playerId === mySocketId); // batch 99: stamp mark, racecar replay
       const grail = isGrailWord(tier, word, score, gameMaxWordScore);
       if (score != null) gameMaxWordScore = Math.max(gameMaxWordScore, score);
-      rarityEffects(tier, wordInput, { grail }); // tier sound + particles (whole room sees these)
+      rarityEffects(tier, wordInput, { grail, stamp: playerId === mySocketId && BP.feature('rarity_stamp') }); // tier sound + particles (whole room sees these)
     });
 
     // Reveal the in-game view. The first reveal (game start, or a spectator
@@ -13592,6 +13981,7 @@
       const loserId = (allSubmit && data.losers && data.losers[0]) ? data.losers[0].id : null;
 
       scRevealSidebar(data.round, subs, loserId, data.prompt);
+      if (BP.wordRowAdded) subs.forEach(x => BP.wordRowAdded(x.word, x.tier, x.id === mySocketId)); // batch 99
 
       // Horn explosions: non-submitters' bombs were still burning (rule 5). One
       // sound even for several; all-submit rounds skip this (loser is stage 2).
@@ -14818,6 +15208,389 @@
           clearScorch(); unmarkRows(); showLine(0);
         }
       });
+    })();
+
+    // ════════ Batch 99: small game-feel touches ════════
+    // Honk Words, Rarity Rubber Stamp, Squeaky Button, Racecar Replay, bomb
+    // lines, Rising Key Clacks, Tab Title Whisper, The Pilot Light. Each is
+    // behind its own preview switch. Sounds are tiny WebAudio synths on the
+    // shared context and follow the sound toggle and the SFX volume. Nothing
+    // here shows or sounds while my own fuse burns, except the key clacks,
+    // which the player switches on for themselves.
+    (() => {
+      const fuseBurning = () =>
+        (gameInProgress && (currentGameMode === 'scramble' ? scrambleCanSubmit : isMyTurn)) ||
+        dailyTimerRAF != null || prTimerRAF != null;
+
+      // Hold fn until my fuse is out. delay lets a turn_start sent right after
+      // an event arrive first; after maxMs the item is dropped.
+      let held = [], heldTimer = null;
+      function afterMyFuse(fn, maxMs, delay) {
+        const t = Date.now();
+        held.push({ fn, until: t + maxMs, notBefore: t + (delay || 0) });
+        if (!heldTimer) heldTimer = setInterval(pump, 120);
+      }
+      function pump() {
+        const t = Date.now(), keep = [];
+        for (const h of held) {
+          if (t > h.until) continue;
+          if (t < h.notBefore || fuseBurning()) { keep.push(h); continue; }
+          try { h.fn(); } catch (e) {}
+        }
+        held = keep;
+        if (!held.length) { clearInterval(heldTimer); heldTimer = null; }
+      }
+
+      // ── Synth: a recipe is a list of voices. Voice fields: w wave ('sine',
+      // 'square', 'triangle', 'sawtooth' or 'noise'), f / f2 start and end Hz,
+      // st steps for a stepped glide, d seconds, at start offset, v level,
+      // a attack, sus (hold then release), lp / hp filters, vib [rate, Hz]. ──
+      let noiseBuf = null;
+      function noise(ctx) {
+        if (!noiseBuf) {
+          noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+          const d = noiseBuf.getChannelData(0);
+          for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        }
+        return noiseBuf;
+      }
+      function play(recipe, level, guard) {
+        if (!soundOn || !(zzfxV > 0) || !recipe) return false;
+        const ctx = zzfxX;
+        if (!ctx || ctx.state !== 'running') return false;
+        if (SOUND_ALL.slot && !SOUND_ALL.slot()) return false; // the shared MAX_ACTIVE cap
+        try {
+          const t0 = ctx.currentTime + 0.01;
+          const master = ctx.createGain();
+          master.gain.value = zzfxV * level;
+          master.connect(ctx.destination);
+          let end = 0;
+          for (const o of recipe) {
+            const s = t0 + (o.at || 0), d = o.d || 0.1, e = s + d, v = o.v != null ? o.v : 0.5;
+            end = Math.max(end, (o.at || 0) + d);
+            let src;
+            if (o.w === 'noise') {
+              src = ctx.createBufferSource(); src.buffer = noise(ctx); src.loop = true;
+            } else {
+              src = ctx.createOscillator(); src.type = o.w || 'square';
+              const f = o.f || 440, f2 = o.f2 || f;
+              src.frequency.setValueAtTime(f, s);
+              if (f2 !== f) {
+                if (o.st) { for (let i = 1; i <= o.st; i++) src.frequency.setValueAtTime(f * Math.pow(f2 / f, i / o.st), s + d * 0.8 * i / o.st); }
+                else src.frequency.exponentialRampToValueAtTime(f2, s + d * 0.9);
+              }
+              if (o.vib) {
+                const lfo = ctx.createOscillator(), lg = ctx.createGain();
+                lfo.frequency.value = o.vib[0]; lg.gain.value = o.vib[1];
+                lfo.connect(lg); lg.connect(src.frequency); lfo.start(s); lfo.stop(e + 0.02);
+              }
+            }
+            let node = src;
+            if (o.lp) { const fl = ctx.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = o.lp; node.connect(fl); node = fl; }
+            if (o.hp) { const fl = ctx.createBiquadFilter(); fl.type = 'highpass'; fl.frequency.value = o.hp; node.connect(fl); node = fl; }
+            const g = ctx.createGain(), a = o.a || 0.004;
+            g.gain.setValueAtTime(0.0001, s);
+            g.gain.linearRampToValueAtTime(v, s + a);
+            if (o.sus) { g.gain.setValueAtTime(v, Math.max(s + a, e - d * 0.3)); g.gain.linearRampToValueAtTime(0.0001, e); }
+            else g.gain.exponentialRampToValueAtTime(0.0001, e);
+            node.connect(g); g.connect(master);
+            src.start(s); src.stop(e + 0.02);
+          }
+          if (guard) { // never over my own fuse: fade out within about 80 ms if it lights
+            const watch = setInterval(() => {
+              if (!fuseBurning()) return;
+              clearInterval(watch);
+              try { const t = ctx.currentTime; master.gain.cancelScheduledValues(t); master.gain.setValueAtTime(master.gain.value, t); master.gain.linearRampToValueAtTime(0, t + 0.04); } catch (e) {}
+            }, 30);
+            setTimeout(() => clearInterval(watch), end * 1000 + 120);
+          }
+          return true;
+        } catch (e) { return false; }
+      }
+      const twice = (v, gap) => [v, { ...v, at: (v.at || 0) + gap }];
+
+      // ── 1. Honk Words: one recipe per sound family (the server names it). ──
+      const HONK = {
+        moo:    [{ w: 'sawtooth', f: 120, f2: 150, d: 0.16, lp: 700, v: 0.5, sus: true }, { w: 'sawtooth', f: 150, f2: 104, d: 0.42, at: 0.15, lp: 650, v: 0.5, sus: true, vib: [5, 3] }],
+        oink:   [...twice({ w: 'square', f: 320, f2: 220, d: 0.09, lp: 1400, v: 0.45 }, 0.13), { w: 'noise', d: 0.06, lp: 900, v: 0.2 }],
+        quack:  twice({ w: 'sawtooth', f: 560, f2: 380, d: 0.13, lp: 1500, v: 0.45 }, 0.18),
+        meow:   [{ w: 'triangle', f: 520, f2: 820, d: 0.16, v: 0.5 }, { w: 'triangle', f: 820, f2: 430, d: 0.26, at: 0.15, v: 0.5 }],
+        woof:   [...twice({ w: 'square', f: 230, f2: 120, d: 0.12, lp: 900, v: 0.5 }, 0.2), { w: 'noise', d: 0.05, lp: 700, v: 0.25 }],
+        baa:    [{ w: 'sawtooth', f: 390, f2: 340, d: 0.5, lp: 1600, v: 0.4, sus: true, vib: [14, 22] }],
+        neigh:  [{ w: 'square', f: 900, f2: 560, d: 0.45, lp: 2400, v: 0.3, vib: [18, 50] }],
+        croak:  [0, 0.1, 0.2].map(at => ({ w: 'square', f: 115, f2: 90, d: 0.08, at, lp: 800, v: 0.5 })),
+        hoot:   [{ w: 'sine', f: 420, f2: 390, d: 0.18, v: 0.6, sus: true }, { w: 'sine', f: 420, f2: 360, d: 0.34, at: 0.24, v: 0.6, sus: true }],
+        cluck:  [0, 0.08, 0.22].map(at => ({ w: 'square', f: 720, f2: 480, d: 0.05, at, lp: 2000, v: 0.4 })),
+        honk:   [...twice({ w: 'square', f: 300, d: 0.18, lp: 1200, v: 0.45, sus: true }, 0.24), ...twice({ w: 'sawtooth', f: 303, d: 0.18, lp: 1000, v: 0.2, sus: true }, 0.24)],
+        buzz:   [{ w: 'sawtooth', f: 185, d: 0.5, lp: 1200, v: 0.35, sus: true, vib: [28, 12] }],
+        hiss:   [{ w: 'noise', d: 0.45, hp: 4000, v: 0.35, a: 0.03, sus: true }],
+        chirp:  twice({ w: 'sine', f: 2200, f2: 3400, st: 3, d: 0.06, v: 0.35 }, 0.1),
+        roar:   [{ w: 'sawtooth', f: 92, f2: 70, d: 0.6, lp: 600, v: 0.55, a: 0.05, vib: [8, 5] }, { w: 'noise', d: 0.5, lp: 420, v: 0.3, a: 0.05 }],
+        boing:  [{ w: 'triangle', f: 160, f2: 280, d: 0.38, v: 0.55, vib: [16, 40] }],
+        splash: [{ w: 'noise', d: 0.5, lp: 3500, v: 0.35, a: 0.01 }, { w: 'sine', f: 900, f2: 300, d: 0.15, v: 0.3 }],
+        pop:    [{ w: 'sine', f: 620, f2: 240, d: 0.06, v: 0.6 }],
+        crash:  [{ w: 'noise', d: 0.7, hp: 2500, v: 0.4 }],
+        zap:    [{ w: 'square', f: 1600, f2: 120, st: 8, d: 0.18, lp: 3000, v: 0.3 }],
+        whoosh: [{ w: 'noise', d: 0.45, lp: 1200, v: 0.4, a: 0.2, sus: true }],
+        bang:   [{ w: 'noise', d: 0.25, lp: 1800, v: 0.45 }, { w: 'square', f: 90, f2: 50, d: 0.2, lp: 600, v: 0.4 }],
+        boom:   [{ w: 'sine', f: 90, f2: 40, d: 0.6, v: 0.8 }, { w: 'noise', d: 0.4, lp: 300, v: 0.35 }],
+        ding:   [{ w: 'triangle', f: 1568, d: 0.5, v: 0.4 }, { w: 'sine', f: 3136, d: 0.3, v: 0.12 }],
+        gong:   [{ w: 'sine', f: 196, d: 0.9, v: 0.5, vib: [3, 2] }, { w: 'sine', f: 293, d: 0.8, v: 0.22 }, { w: 'sine', f: 415, d: 0.6, v: 0.14 }],
+        click:  [{ w: 'square', f: 2000, d: 0.015, v: 0.3 }, { w: 'square', f: 1500, d: 0.015, at: 0.07, v: 0.3 }],
+        clang:  [{ w: 'square', f: 620, d: 0.35, lp: 3000, v: 0.3 }, { w: 'square', f: 931, d: 0.3, lp: 3000, v: 0.15 }],
+        thud:   [{ w: 'sine', f: 120, f2: 60, d: 0.12, v: 0.8 }, { w: 'noise', d: 0.06, lp: 300, v: 0.3 }],
+        beep:   [{ w: 'square', f: 880, d: 0.12, v: 0.3, sus: true }],
+        drip:   [{ w: 'sine', f: 900, f2: 1700, st: 3, d: 0.07, v: 0.5 }, { w: 'sine', f: 1200, f2: 2000, st: 3, d: 0.06, at: 0.25, v: 0.25 }],
+        crunch: [0, 0.07, 0.14].map(at => ({ w: 'noise', d: 0.05, at, lp: 2500, v: 0.4 })),
+        drum:   [...twice({ w: 'sine', f: 160, f2: 70, d: 0.18, v: 0.8 }, 0.2), { w: 'noise', d: 0.08, lp: 1200, v: 0.2 }],
+        bell:   [{ w: 'triangle', f: 1046, d: 0.7, v: 0.4 }, { w: 'sine', f: 2093, d: 0.5, v: 0.12 }, { w: 'sine', f: 2637, d: 0.4, v: 0.08 }],
+        horn:   [{ w: 'square', f: 349, d: 0.28, lp: 1500, v: 0.35, sus: true }, { w: 'square', f: 466, d: 0.34, at: 0.3, lp: 1500, v: 0.35, sus: true }],
+        pluck:  [{ w: 'triangle', f: 392, d: 0.25, v: 0.5 }, { w: 'triangle', f: 587, d: 0.3, at: 0.12, v: 0.45 }],
+        flute:  [{ w: 'sine', f: 784, d: 0.45, v: 0.45, a: 0.05, sus: true, vib: [6, 8] }],
+        kazoo:  [{ w: 'sawtooth', f: 330, f2: 392, st: 2, d: 0.4, lp: 2200, v: 0.3, sus: true, vib: [6, 10] }],
+        piano:  [523, 659, 784].map((f, i) => ({ w: 'triangle', f, d: 0.4, at: i * 0.09, v: 0.35 })),
+      };
+      socket.on('honk', (p) => {
+        if (!BP.feature('honk_words') || !p || !HONK[p.family]) return;
+        if (fuseBurning()) return; // dropped, never queued
+        play(HONK[p.family], 0.3, true);
+      });
+      BP.honkSound = (fam) => play(HONK[fam], 0.3, false); // for the owner to audition from the console
+      BP.honkFamilies = () => Object.keys(HONK);
+
+      // ── 2. Rarity Rubber Stamp ──
+      const STAMP = {
+        COMMON:    [{ w: 'noise', d: 0.025, hp: 3000, v: 0.35 }],                                       // pencil tap
+        UNCOMMON:  [{ w: 'square', f: 1800, d: 0.012, v: 0.35 }, { w: 'noise', d: 0.01, hp: 2000, v: 0.2 }], // click
+        RARE:      [{ w: 'noise', d: 0.04, lp: 2500, v: 0.5 }, { w: 'square', f: 900, f2: 500, d: 0.03, v: 0.25 }, { w: 'noise', d: 0.02, at: 0.05, hp: 1500, v: 0.3 }], // hole punch
+        EPIC:      [{ w: 'square', f: 180, f2: 110, d: 0.08, lp: 900, v: 0.6 }, { w: 'noise', d: 0.05, lp: 800, v: 0.35 }], // clunk
+        LEGENDARY: [{ w: 'sine', f: 110, f2: 55, d: 0.18, v: 0.9 }, { w: 'noise', d: 0.1, lp: 600, v: 0.45 }, { w: 'square', f: 220, f2: 140, d: 0.06, lp: 700, v: 0.3 }], // rubber stamp thunk
+      };
+      BP.stampSound = (tier) => { if (BP.feature('rarity_stamp')) play(STAMP[tier] || STAMP.COMMON, 0.35, false); };
+      function badgeOf(word) {
+        const btn = wordVoteRows[String(word).toLowerCase()];
+        const row = btn && btn.closest('.wl-row');
+        return row ? { row, badge: row.querySelector('.wl-meta .daily-tier-badge'), label: row.querySelector('.wl-word') } : null;
+      }
+      function stampMark(word, tier) {
+        const r = badgeOf(word);
+        if (r && r.badge && BP.feature('rarity_stamp')) r.badge.classList.add('b99-st-' + String(tier || 'COMMON').toLowerCase());
+      }
+      function unstampAll() { document.querySelectorAll('.daily-tier-badge[class*="b99-st-"]').forEach(b => { [...b.classList].forEach(c => { if (c.startsWith('b99-st-')) b.classList.remove(c); }); }); }
+
+      // ── 4. Racecar Replay ──
+      const isPalindrome = (w) => w.length >= 5 && /^[a-z]+$/.test(w) && w === [...w].reverse().join('');
+      function racecar(word) {
+        if (!BP.feature('racecar_replay') || reducedMotion.matches) return;
+        const r = badgeOf(word);
+        if (!r || !r.label) return;
+        r.label.classList.remove('b99-racecar');
+        void r.label.offsetWidth;
+        r.label.classList.add('b99-racecar');
+        r.label.addEventListener('animationend', () => r.label.classList.remove('b99-racecar'), { once: true });
+      }
+      BP.wordRowAdded = (word, tier, own) => {
+        const w = String(word || '').toLowerCase();
+        if (BP.feature('rarity_stamp')) {
+          if (own) stampMark(w, tier); // my fuse is over: my own row is marked at once
+          else afterMyFuse(() => stampMark(w, tier), 15000, 250);
+        }
+        if (BP.feature('racecar_replay') && isPalindrome(w)) afterMyFuse(() => racecar(w), 8000, 250);
+      };
+
+      // ── 3. Squeaky Button ──
+      const THUNK = [{ w: 'sine', f: 160, f2: 90, d: 0.05, v: 0.5 }, { w: 'noise', d: 0.02, lp: 600, v: 0.25 }];
+      let squeakTimer = null;
+      function squeakSync() { document.body.classList.toggle('b99-squeak', BP.feature('squeaky_button') && !fuseBurning()); }
+      BP.squeakClick = (e) => {
+        if (!BP.feature('squeaky_button')) return false;
+        if (!e || e.detail === 0) return false;   // keyboard-made clicks keep the old tick
+        if (fuseBurning()) return false;          // my own fuse: unchanged, no new sound
+        play(THUNK, 0.3, false);
+        return true;
+      };
+
+      // ── 5. Bomb lines: a tiny bubble by the bomb for two seconds. ──
+      let bubble = null, bubbleTimer = null;
+      function showLine(text) {
+        if (!BP.feature('bomb_lines') || !gameInProgress || gameScreen.style.display !== 'flex') return;
+        const host = currentGameMode === 'scramble' ? document.getElementById('scramble-stage') : document.getElementById('arena-center');
+        if (!host) return;
+        if (bubble) bubble.remove();
+        clearTimeout(bubbleTimer);
+        bubble = mk('div', 'b99-bubble', text);
+        bubble.setAttribute('aria-live', 'polite');
+        host.appendChild(bubble);
+        bubbleTimer = setTimeout(() => { if (bubble) { bubble.remove(); bubble = null; } }, 2000);
+      }
+      socket.on('bomb_line', (p) => {
+        if (!BP.feature('bomb_lines') || !p || typeof p.text !== 'string' || !p.text) return;
+        const text = p.text.slice(0, 120);
+        afterMyFuse(() => showLine(text), 8000, 150); // held while my fuse burns, dropped after 8 s
+      });
+      socket.on('game_over', () => { if (bubble) { bubble.remove(); bubble = null; } });
+      // My fuse is lighting: nothing that started just before may stay on screen,
+      // and buttons stop sinking at once (not only at the next poll).
+      function myFuseLit() {
+        if (bubble) { bubble.remove(); bubble = null; clearTimeout(bubbleTimer); }
+        document.querySelectorAll('.b99-racecar').forEach(e => e.classList.remove('b99-racecar'));
+        squeakSync();
+      }
+      socket.on('turn_start', (d) => { if (d && d.currentId === mySocketId) myFuseLit(); else squeakSync(); });
+      socket.on('round_start', () => { if (scrambleCanSubmit) myFuseLit(); else squeakSync(); });
+
+      // ── 6. Rising Key Clacks (a personal setting, shown only with the feature) ──
+      const CLACK_KEY = 'bp-key-clacks';
+      const clacksWanted = () => { try { return localStorage.getItem(CLACK_KEY) === '1'; } catch (e) { return false; } };
+      const PENTA = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36];
+      BP.clack = (n) => {
+        if (!BP.feature('key_clacks') || !clacksWanted()) return false;
+        const step = PENTA[Math.max(0, Math.min(PENTA.length - 1, (n || 1) - 1))];
+        const f = 392 * Math.pow(2, step / 12);
+        play([{ w: 'triangle', f, d: 0.035, v: 0.45 }, { w: 'noise', d: 0.012, hp: 3000, v: 0.15 }], 0.1, false); // about the keystroke tick's level
+        return true;
+      };
+      BP.clackMenuRow = (pop) => {
+        if (!BP.feature('key_clacks')) return;
+        const tog = mk('button', 'scheme-row scheme-toggle' + (clacksWanted() ? ' active' : ''));
+        const nm = mk('span', 'scheme-name', 'Rising key clacks');
+        const ck = mk('span', 'scheme-check');
+        if (clacksWanted()) ck.innerHTML = ICONS.check;
+        tog.append(nm, ck);
+        tog.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const next = !clacksWanted();
+          try { localStorage.setItem(CLACK_KEY, next ? '1' : '0'); } catch (err) {}
+          tog.classList.toggle('active', next);
+          ck.innerHTML = next ? ICONS.check : '';
+        });
+        pop.appendChild(tog);
+      };
+
+      // ── 7. Tab Title Whisper ──
+      const whisperSync = () => {
+        if (!BP.setTitleWhisper) return;
+        const mine = BP.feature('tab_whisper') && gameInProgress && currentGameMode !== 'scramble' && isMyTurn;
+        BP.setTitleWhisper(mine && document.hidden);
+      };
+      socket.on('turn_start', () => setTimeout(whisperSync, 0)); // after isMyTurn is set
+      socket.on('word_accepted', () => setTimeout(whisperSync, 0));
+      socket.on('life_lost', () => setTimeout(whisperSync, 0));
+      socket.on('game_over', () => { if (BP.setTitleWhisper) BP.setTitleWhisper(false); });
+      document.addEventListener('visibilitychange', whisperSync);
+
+      // ── 8. The Pilot Light ──
+      // 16x16 rect sprite, same technique as the trophy shelf.
+      const CANDLE_RECTS = [[7, 1, 1, 1, 'var(--primary)'], [7, 2, 2, 3, 'var(--primary)'], [7, 4, 1, 1, 'var(--gold-hi)'], [7, 5, 2, 1, 'var(--border)'],
+        [6, 6, 4, 8, 'var(--text-muted)'], [6, 6, 1, 7, 'var(--text)'], [4, 14, 8, 1, 'var(--border)'], [5, 15, 6, 1, 'var(--border)']];
+      const CANDLE = '<svg class="icon" viewBox="0 0 16 16" shape-rendering="crispEdges" style="image-rendering:pixelated" aria-hidden="true">' +
+        CANDLE_RECTS.map(([x, y, w, h, c]) => '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" fill="' + c + '"/>').join('') + '</svg>';
+      let pilotEl = null, pilotTimer = null;
+      function pilotText(j) {
+        if (!j || !j.lit || !(j.hours >= 1)) return null;
+        if (j.hours < 24) return `games played somewhere every hour for ${j.hours} hour${j.hours === 1 ? '' : 's'}`;
+        const days = Math.floor(j.hours / 24);
+        return `games played somewhere every hour for ${days} day${days === 1 ? '' : 's'}`;
+      }
+      function pilotPaint(text) {
+        if (!text) { if (pilotEl) { pilotEl.remove(); pilotEl = null; } return; }
+        if (!pilotEl) {
+          const card = document.getElementById('card-mp');
+          if (!card) return;
+          pilotEl = mk('p'); pilotEl.id = 'pilot-light-line';
+          card.appendChild(pilotEl);
+        }
+        pilotEl.innerHTML = CANDLE;
+        pilotEl.appendChild(mk('span', null, text));
+      }
+      function pilotFetch() {
+        if (!BP.feature('pilot_light')) { pilotPaint(null); return; }
+        fetch('/pilot-light', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null))
+          .then(j => pilotPaint(BP.feature('pilot_light') ? pilotText(j) : null)).catch(() => {});
+      }
+      BP.pilotText = pilotText; // for tests and the console
+
+      // The switches can flip while connected.
+      let wasPilot = false, wasSqueak = false;
+      window.addEventListener('bp:features', () => {
+        const p = BP.feature('pilot_light');
+        if (p !== wasPilot) {
+          wasPilot = p;
+          if (p) { pilotFetch(); if (!pilotTimer) pilotTimer = setInterval(pilotFetch, 10 * 60 * 1000); }
+          else { if (pilotTimer) { clearInterval(pilotTimer); pilotTimer = null; } pilotPaint(null); }
+        }
+        const sq = BP.feature('squeaky_button');
+        if (sq !== wasSqueak) {
+          wasSqueak = sq;
+          if (sq) { if (!squeakTimer) squeakTimer = setInterval(squeakSync, 200); }
+          else if (squeakTimer) { clearInterval(squeakTimer); squeakTimer = null; }
+          squeakSync();
+        }
+        if (!BP.feature('rarity_stamp')) unstampAll();
+        if (!BP.feature('bomb_lines') && bubble) { bubble.remove(); bubble = null; }
+        if (!BP.feature('tab_whisper') && BP.setTitleWhisper) BP.setTitleWhisper(false);
+      });
+    })();
+
+    // ── Batch 97: First Footprint hovers (behind 'first_footprint'). Hovering a
+    // word in a word log or a Vault word row shows who first played it on the
+    // site. Looked up on hover only (nothing in any game payload), and never
+    // while the player's own fuse is burning. ──
+    (() => {
+      const cache = new Map(); // word -> text ('' when nobody owns it yet)
+      let tip = null, hoverEl = null, seq = 0;
+      const fuseBurning = () =>
+        (gameInProgress && (currentGameMode === 'scramble' ? scrambleCanSubmit : isMyTurn)) ||
+        dailyTimerRAF != null || prTimerRAF != null;
+      const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const fmt = (iso) => { const [y, m, d] = String(iso || '').split('-').map(Number); return y ? MON[m - 1] + ' ' + d + ', ' + y : ''; };
+      function wordOf(el) {
+        const w = el.dataset.fpWord || el.textContent || '';
+        const x = w.toLowerCase().replace(/[^a-z]/g, '');
+        return /^[a-z]{2,45}$/.test(x) ? x : null;
+      }
+      function hide() { if (tip) { tip.remove(); tip = null; } hoverEl = null; }
+      function show(el, text) {
+        if (!text || hoverEl !== el || !el.isConnected || fuseBurning()) return;
+        if (!tip) { tip = document.createElement('div'); tip.className = 'fp-tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip); }
+        tip.textContent = text;
+        const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+        const left = Math.max(8, Math.min(window.innerWidth - t.width - 8, r.left + r.width / 2 - t.width / 2));
+        const top = r.top - t.height - 8 >= 8 ? r.top - t.height - 8 : r.bottom + 8;
+        tip.style.left = left + 'px'; tip.style.top = top + 'px';
+      }
+      async function lookup(word) {
+        if (cache.has(word)) return cache.get(word);
+        let text = null;
+        try {
+          const r = await fetch('/words/first?w=' + encodeURIComponent(word));
+          if (r.ok) {
+            const b = await r.json();
+            text = b && b.first ? ('first played ' + (b.first.name ? 'by ' + b.first.name + ', ' : '') + fmt(b.first.date)) : '';
+            if (cache.size > 500) cache.clear();
+            cache.set(word, text);
+          }
+        } catch (e) { /* no tooltip */ }
+        return text;
+      }
+      document.addEventListener('mouseover', (e) => {
+        if (!BP.feature('first_footprint')) return;
+        const el = e.target instanceof Element ? e.target.closest('.wl-word, [data-fp-word]') : null;
+        if (el === hoverEl) return;
+        hide();
+        if (!el || fuseBurning()) return;
+        const word = wordOf(el);
+        if (!word) return;
+        hoverEl = el;
+        const my = ++seq;
+        setTimeout(async () => {
+          if (my !== seq || hoverEl !== el) return;
+          const text = await lookup(word);
+          if (my === seq) show(el, text);
+        }, 350);
+      });
+      document.addEventListener('scroll', hide, true);
+      window.addEventListener('bp:features', () => { if (!BP.feature('first_footprint')) hide(); });
     })();
   </script>
 

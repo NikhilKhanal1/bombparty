@@ -11,7 +11,6 @@ const dict = require('../dictionary.js');
 const { fuseFor, GOAL, POOL, MIN_FUSE } = require('../defuse-together.js');
 
 const ROOT = path.join(__dirname, '..');
-const BASE = 4000; // this batch's port range is 4000-4009
 const skipDb = process.env.TEST_DATABASE_URL ? false : 'needs TEST_DATABASE_URL';
 const b64 = b => Buffer.from(b).toString('base64url');
 function cookie(uid) { const p = JSON.stringify({ uid, iat: Math.floor(Date.now() / 1000) }); return 'bp_session=' + b64(p) + '.' + crypto.createHmac('sha256', 'testsecret').update(p).digest('base64url'); }
@@ -21,8 +20,8 @@ const answers = p => allWords.filter(w => w.length >= 3 && w.includes(p));
 
 const servers = [];
 const clients = [];
-function boot(port, extra) {
-  const env = { ...process.env, PORT: String(port), SESSION_SECRET: 'testsecret', DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y',
+function boot(extra) {
+  const env = { ...process.env, PORT: '0', SESSION_SECRET: 'testsecret', DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y',
     BP_GRACE_MS: '4000', ...extra };
   if (!extra.DATABASE_URL) delete env.DATABASE_URL;
   for (const k of ['BP_WELL_FORCE_PROMPTS', 'BP_TEST_FUSE_SCALE', 'BP_HAUNT_CHOICE_MS']) if (!(k in extra)) delete env[k];
@@ -31,7 +30,8 @@ function boot(port, extra) {
   s.log = '';
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + s.log)), 30000);
-    const on = d => { s.log += d; if (s.log.includes('Server running')) { clearTimeout(t); resolve('http://localhost:' + port); } };
+    // Booted on PORT=0; the server logs the port it really got.
+    const on = d => { s.log += d; const m = s.log.match(/Server running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve('http://localhost:' + m[1]); } };
     s.stdout.on('data', on); s.stderr.on('data', on);
     s.on('exit', c => { if (c) reject(new Error('server exited ' + c + '\n' + s.log.slice(-1500))); });
   });
@@ -40,13 +40,13 @@ const ALL = 'defuse_together=on,haunting=on,the_well=on';
 let ON, OFF, FAST, SHORT, DB, pg;
 before(async () => {
   [ON, OFF, FAST, SHORT] = await Promise.all([
-    boot(BASE, { BP_FEATURES: ALL }),
-    boot(BASE + 1, { BP_FEATURES: 'defuse_together=preview,haunting=preview,the_well=on' }), // memory backend: nobody is an admin
-    boot(BASE + 2, { BP_FEATURES: ALL, BP_TEST_FUSE_SCALE: '0.05' }),
-    boot(BASE + 3, { BP_FEATURES: ALL, BP_HAUNT_CHOICE_MS: '700' }),
+    boot({ BP_FEATURES: ALL }),
+    boot({ BP_FEATURES: 'defuse_together=preview,haunting=preview,the_well=on' }), // memory backend: nobody is an admin
+    boot({ BP_FEATURES: ALL, BP_TEST_FUSE_SCALE: '0.05' }),
+    boot({ BP_FEATURES: ALL, BP_HAUNT_CHOICE_MS: '700' }),
   ]);
   if (!skipDb) {
-    DB = await boot(BASE + 4, { DATABASE_URL: process.env.TEST_DATABASE_URL, BP_FEATURES: ALL, BP_TEST_FUSE_SCALE: '0.2' });
+    DB = await boot({ DATABASE_URL: process.env.TEST_DATABASE_URL, BP_FEATURES: ALL, BP_TEST_FUSE_SCALE: '0.2' });
     pg = new (require('pg').Pool)({ connectionString: process.env.TEST_DATABASE_URL, max: 2 });
   }
 });

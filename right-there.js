@@ -13,7 +13,7 @@
 // milliseconds. Until it is ready pick() returns null and no line is shown.
 const fs = require('fs');
 const path = require('path');
-const { validWords, baseWordTier, baseRarityScore } = require('./dictionary');
+const { validWords, baseWordTier, baseRarityScore, noExampleWords } = require('./dictionary');
 
 const KEEP_PLAIN = 40, KEEP_PLURAL = 6, KEEP_ODD = 6, KEEP_ANY = 5;
 const SLICE_MS = 3;
@@ -60,6 +60,7 @@ function* build() {
     if (w.length < 3) continue;
     const tier = baseWordTier(w);
     if (tier === 'LEGENDARY') continue;
+    if (noExampleWords.has(w)) continue; // batch 96: crude words are never shown as examples
     const z = zipf.get(w) || 0;
     // Ordinary means measured: a word that is COMMON only by inheritance (no corpus count) is not offered as one.
     if (tier === 'COMMON' && z > 0 && w.length >= 4 && w.length <= 7) { plain.push([w, z]); continue; }
