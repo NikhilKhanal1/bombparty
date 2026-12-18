@@ -4599,7 +4599,7 @@
             </div>
             <div class="setting-row" id="well-row" style="display:none">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="8 12 12 16 16 12"/><line x1="12" y1="8" x2="12" y2="16"/></svg>
-              <label for="well-checkbox">The Well: the prompt stays until someone misses</label>
+              <label for="well-checkbox">The Well: prompt stays until a miss</label>
               <input type="checkbox" id="well-checkbox" />
             </div>
             <div class="setting-row">
@@ -13572,7 +13572,11 @@
       let rowShown = false;
       function setDepth(well) {
         if (!well || typeof well.depth !== 'number') { depthEl.hidden = true; depthEl.textContent = ''; return; }
-        depthEl.textContent = 'Well: ' + well.depth + ' deep';
+        // A well that ran out of answers says so here, in the counter, until the
+        // first word lands on the new prompt.
+        depthEl.textContent = (well.depth === 0 && typeof well.dry === 'number')
+          ? 'Well ran dry at ' + well.dry
+          : 'Well: ' + well.depth + ' deep';
         depthEl.hidden = false;
       }
       // One line in "Words this game" when a well ends.
@@ -13588,11 +13592,7 @@
       socket.on('rejoin_state', (d) => setDepth(d && d.well));
       socket.on('game_start', () => setDepth(null));
       socket.on('game_over', () => setDepth(null));
-      socket.on('well:dry', (w) => {
-        BP.wellLine(w);
-        // Nobody missed, so nothing else explains why the prompt changed.
-        if (w && !w.name) flash('The well ran dry at ' + w.depth + '.', 'var(--text-muted)');
-      });
+      socket.on('well:dry', (w) => BP.wellLine(w));
       // Results: the room's deepest well this session.
       socket.on('stats:end', (d) => {
         let el = document.getElementById('po-well');
@@ -13644,6 +13644,7 @@
       socket.on('right_there', (p) => {
         if (!BP.feature('right_there') || !wanted()) return;
         if (!p || typeof p.word !== 'string' || currentGameMode === 'scramble') return;
+        if (isMyTurn || !gameInProgress) return; // never while your own fuse is burning
         timeoutExample.textContent = '';
         node = mk('span', 'te-word', p.word.toUpperCase());
         timeoutExample.append(node, document.createTextNode(p.obvious ? ' obviously.' : ' it was right there.'));

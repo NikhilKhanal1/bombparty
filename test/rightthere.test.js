@@ -10,10 +10,12 @@ const dict = require('../dictionary.js');
 const rt = require('../right-there.js');
 
 const ROOT = path.join(__dirname, '..');
-const BASE = 9450 + Math.floor(Math.random() * 40);
+const BASE = 9425 + Math.floor(Math.random() * 20); // 9425 to 9446
 const servers = [], clients = [];
+const TINY = [...dict.substringCounts[3]].filter(([s, n]) => n === 3 && dict.unplayedCountScan(s) === 3)[0][0];
 function boot(port, features) {
-  const env = { ...process.env, PORT: String(port), BP_GRACE_MS: '4000', BP_QP_COUNTDOWN_MS: '500', BP_QP_EXTEND_MS: '300', BP_QP_REMATCH_MS: '60000', BP_FEATURES: features };
+  const env = { ...process.env, PORT: String(port), BP_GRACE_MS: '4000', BP_QP_COUNTDOWN_MS: '500', BP_QP_EXTEND_MS: '300', BP_QP_REMATCH_MS: '60000', BP_FEATURES: features,
+    BP_WELL_FORCE_PROMPTS: 'ing,' + TINY };
   delete env.DATABASE_URL;
   const s = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   servers.push(s);
@@ -26,7 +28,7 @@ function boot(port, features) {
   });
 }
 let ON, OFF;
-before(async () => { [ON, OFF] = await Promise.all([boot(BASE, 'right_there=on'), boot(BASE + 1, '')]); });
+before(async () => { [ON, OFF] = await Promise.all([boot(BASE, 'right_there=on,the_well=on'), boot(BASE + 1, '')]); });
 after(() => { for (const c of clients) c.close(); for (const s of servers) s.kill(); });
 
 function client(url) {
@@ -47,12 +49,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A prompt whose only answers are LEGENDARY has nothing the game will show.
 const showable = prompt => rt.candidatesFor(prompt).any.length > 0;
 const hasPlain = prompt => rt.candidatesFor(prompt).plain.length > 0;
-// Events reach one socket in order, and the server sends the line before the next
-// turn_start, so once a socket has seen the event after the miss its log is complete.
+// The line is sent just after the next turn starts. Events reach one socket in
+// order, so once a socket has seen that turn_start and then had a later request
+// answered, its log holds everything the miss produced.
 async function seen(c, event, pred = () => true, ms = 6000) {
   const end = Date.now() + ms;
   while (!c.log.some(e => e[0] === event && pred(e[1]))) { if (Date.now() > end) throw new Error('timeout: ' + event + ' never reached a socket'); await sleep(20); }
+  await new Promise(r => c.emit('chat_message', { text: '' }, r));
 }
+const OBVIOUS_TURNS = [1, 16, 21, 30, 41, 50, 56]; // FNV-1a of '5b0c1d9e-game:<turn>' mod 6 === 0
 const got = c => c.log.filter(e => e[0] === 'right_there').map(e => e[1]);
 const SETTINGS = { mode: 'classic', timerDuration: 5, startingLives: 3, stringLength: 3, longWordBonus: true, overtime: false, overtimeStart: 20, stringPersistence: true };
 async function room(url, n, settings) {
@@ -78,14 +83,31 @@ async function room(url, n, settings) {
   return { code, cs };
 }
 
+test('right there: nothing is picked until the index is built, and building it never needs a dictionary scan per prompt', () => {
+  if (!rt.isReady()) assert.equal(rt.pick('ing', new Set(), 'g', 1), null);
+  rt.buildNow();
+  assert.equal(rt.isReady(), true);
+  // First picks for the heaviest prompts: no cache to warm, so each is a map lookup.
+  for (const p of ['er', 'es', 'ing', 'in', 'ti']) {
+    const t0 = process.hrtime.bigint();
+    const r = rt.pick(p, new Set(), 'cold-' + p, 1);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(r && r.word.includes(p));
+    assert.ok(ms < 15, `first pick for ${p} took ${ms.toFixed(2)} ms`);
+  }
+});
+
 test('right there: the pick is ordinary, unplayed and deterministic; one turn in six gets the long rare one', () => {
+  rt.buildNow();
   const a = rt.pick('ing', new Set(), 'game-1', 3);
   assert.deepEqual(a, rt.pick('ing', new Set(), 'game-1', 3));
   // Fixed vectors: the choice depends only on the game id and the turn number.
-  const turns = []; for (let t = 1; t <= 600; t++) if (rt.isObviousTurn('5b0c1d9e-game', t)) turns.push(t);
-  assert.deepEqual(turns, [...turns]); // stable
-  assert.ok(turns.length > 70 && turns.length < 130, 'about one in six: ' + turns.length);
-  assert.equal(rt.isObviousTurn('5b0c1d9e-game', turns[0]), true);
+  const turns = []; for (let t = 1; t <= 60; t++) if (rt.isObviousTurn('5b0c1d9e-game', t)) turns.push(t);
+  assert.deepEqual(turns, OBVIOUS_TURNS);
+  let n = 0; for (let t = 1; t <= 600; t++) if (rt.isObviousTurn('5b0c1d9e-game', t)) n++;
+  assert.ok(n > 70 && n < 130, 'about one in six: ' + n);
+  const other = []; for (let t = 1; t <= 60; t++) if (rt.isObviousTurn('another-game', t)) other.push(t);
+  assert.notDeepEqual(other, OBVIOUS_TURNS, 'the game id matters too');
   let plainSeen = 0, oddSeen = 0;
   for (const prompt of ['ing', 'ab', 'tion', 'ght', 'qu', 'ou', 'str']) {
     for (let t = 1; t <= 40; t++) {
@@ -93,61 +115,85 @@ test('right there: the pick is ordinary, unplayed and deterministic; one turn in
       assert.ok(dict.validWords.has(p.word) && p.word.includes(prompt));
       assert.notEqual(dict.baseWordTier(p.word), 'LEGENDARY');
       assert.equal(p.obvious, rt.isObviousTurn('g', t));
-      if (p.obvious) { oddSeen++; assert.ok(p.word.length >= 9 && p.word.length <= 14); assert.notEqual(dict.baseWordTier(p.word), 'COMMON'); }
+      if (p.obvious) { oddSeen++; assert.ok(p.word.length >= 9 && p.word.length <= 14); assert.equal(dict.baseWordTier(p.word), 'EPIC'); }
       else { plainSeen++; assert.ok(hasPlain(prompt)); assert.equal(dict.baseWordTier(p.word), 'COMMON'); assert.ok(p.word.length >= 4 && p.word.length <= 7); }
     }
   }
   assert.ok(plainSeen > oddSeen && oddSeen > 0);
-  // Played words are skipped.
+  // The ordinary pick is the most used word, not an odd inflection.
   let turn = 1; while (rt.isObviousTurn('g', turn)) turn++;
-  const first = rt.pick('ing', new Set(), 'g', turn).word;
-  const second = rt.pick('ing', new Set([first]), 'g', turn).word;
-  assert.notEqual(first, second);
+  const plainPick = (p, used) => rt.pick(p, new Set(used), 'g', turn).word;
+  assert.equal(plainPick('er'), 'were');
+  assert.equal(plainPick('es'), 'these');
+  assert.equal(plainPick('ing'), 'being');
+  assert.equal(plainPick('ght'), 'right');
+  assert.equal(plainPick('ough'), 'through');
+  // Plurals of a shorter word wait behind every base form.
+  const c = rt.candidatesFor('er');
+  for (const w of c.plain) assert.ok(!(w.endsWith('s') && !w.endsWith('ss') && dict.validWords.has(w.slice(0, -1)) && w.length > 4), w);
+  for (const w of c.plural) assert.ok(w.endsWith('s'));
+  // Played words are skipped; a word answering the avoided prompt is skipped.
+  assert.equal(plainPick('er', ['were']), 'there');
+  assert.equal(rt.pick('er', new Set(), 'g', turn, 'wer').word, 'there');
+  assert.equal(rt.pick('er', new Set(), 'g', turn, 'ere').word, 'other');
   // Nothing left: nothing shown.
   const tiny = [...dict.substringCounts[3]].find(([s, n]) => n === 3)[0];
   const all = new Set([...dict.validWords].filter(w => w.includes(tiny)));
   assert.equal(rt.pick(tiny, all, 'g', turn), null);
   assert.equal(rt.pick('', new Set(), 'g', 1), null);
-  // The cache stays small.
-  for (const [s] of [...dict.substringCounts[3]].slice(0, rt.CACHE_MAX + 50)) rt.candidatesFor(s);
-  assert.ok(rt._cache.size <= rt.CACHE_MAX);
 });
 
-test('right there: only the player who missed gets it; opting out stops it; never in rejoin_state', async () => {
-  const { code, cs } = await room(ON, 3);
+test('right there: with string persistence on, only the player who missed gets it, after the next turn has started; opting out, back in, and the rate limit', async () => {
+  rt.buildNow();
+  const { code, cs } = await room(ON, 3); // SETTINGS has stringPersistence on
   const watcher = client(ON);
   watcher.emit('join_room', { code, name: 'Watcher', deviceId: 'r-watch' });
   await once(watcher, 'room_joined');
-  const optedOut = cs[2];
-  optedOut.emit('right_there_pref', { on: false });
   let turn = once(cs[0], 'turn_start');
   cs[0].emit('start_game');
   turn = await turn;
-  const misses = new Map(); // socket -> payloads expected
-  // Let every seat miss once (three fuses).
-  for (let i = 0; i < 3; i++) {
+  // The first player to miss has switched it off. They switch it back on before their second miss.
+  const optedOut = cs.find(c => c.id === turn.currentId);
+  optedOut.emit('right_there_pref', { on: false });
+  // Another player changes it five times, then tries to switch it off: the sixth is ignored.
+  const spammer = cs.find(c => c !== optedOut);
+  for (let i = 0; i < 5; i++) spammer.emit('right_there_pref', { on: true });
+  spammer.emit('right_there_pref', { on: false });
+  const expected = new Map(cs.map(c => [c, 0]));
+  // Four fuses: each seat misses once, then the first seat again.
+  for (let i = 0; i < 4; i++) {
     const cur = cs.find(c => c.id === turn.currentId);
     const next = once(cs[0], 'turn_start', t => t.round === turn.round + 1, 8000);
     const lost = await once(cs[0], 'life_lost', () => true, 8000);
     assert.equal(lost.playerId, cur.id);
-    const prompt = turn.prompt;
-    const missedRound = turn.round;
+    const prompt = turn.prompt, missedRound = turn.round;
     turn = await next;
+    if (i === 0) assert.equal(turn.prompt, prompt, 'the failed string passed on');
     for (const c of [...cs, watcher]) await seen(c, 'turn_start', t => t.round > missedRound);
+    const before = expected.get(cur);
     const mine = got(cur);
-    if (cur === optedOut) { assert.equal(mine.length, 0, 'opted out'); continue; }
-    if (!showable(prompt)) { assert.equal(mine.length, 0); misses.set(cur, 0); continue; }
-    assert.equal(mine.length, 1);
-    const { word, obvious } = mine[0];
-    assert.deepEqual(Object.keys(mine[0]).sort(), ['obvious', 'word']);
-    assert.ok(dict.validWords.has(word) && word.includes(prompt), word + ' fits ' + prompt);
-    if (!obvious && hasPlain(prompt)) { assert.equal(dict.baseWordTier(word), 'COMMON'); assert.ok(word.length >= 4 && word.length <= 7); }
-    misses.set(cur, 1);
+    if (cur === optedOut && i === 0) {
+      assert.equal(mine.length, 0, 'opted out');
+      optedOut.emit('right_there_pref', { on: true });
+    } else if (!showable(prompt)) {
+      assert.equal(mine.length, before);
+    } else {
+      assert.equal(mine.length, before + 1, i === 3 ? 'switched back on' : 'sent to the player who missed');
+      expected.set(cur, before + 1);
+      const { word, obvious } = mine[mine.length - 1];
+      assert.deepEqual(Object.keys(mine[mine.length - 1]).sort(), ['obvious', 'word']);
+      assert.ok(dict.validWords.has(word) && word.includes(prompt), word + ' fits ' + prompt);
+      if (!obvious && hasPlain(prompt)) { assert.equal(dict.baseWordTier(word), 'COMMON'); assert.ok(word.length >= 4 && word.length <= 7); }
+      // The next turn was started before the line was sent.
+      const at = ev => cur.log.findIndex(e => e[0] === ev[0] && ev[1](e[1]));
+      const nextTurnAt = at(['turn_start', t => t.round === missedRound + 1]);
+      const lineAt = cur.log.map(e => e[0]).lastIndexOf('right_there');
+      assert.ok(nextTurnAt >= 0 && nextTurnAt < lineAt, 'turn_start comes before right_there');
+    }
+    for (const c of cs) assert.equal(got(c).length, expected.get(c), 'nobody gets another player\'s line');
   }
-  assert.equal(misses.size, 2);
-  for (const c of cs) assert.equal(got(c).length, misses.get(c) || 0, 'nobody gets another player\'s line');
+  assert.equal(cs.indexOf(cs.find(c => c.id === turn.currentId)) >= 0, true);
   assert.equal(got(watcher).length, 0, 'spectators never get it');
-  // Turning it back on works for the same connection.
   // Rejoin: nothing about it in the state.
   const idle = cs.find(c => c.id !== turn.currentId && c !== cs[0]);
   idle.close();
@@ -158,6 +204,24 @@ test('right there: only the player who missed gets it; opting out stops it; neve
   const state = await rs;
   assert.ok(!JSON.stringify(state).includes('right'), 'rejoin_state carries nothing of it');
   assert.equal(got(back).length, 0);
+});
+
+test('right there: in a Well game the word is for the prompt that just ended, never for the one now held', async () => {
+  const { cs } = await room(ON, 2, { well: true });
+  let turn = once(cs[0], 'turn_start');
+  cs[0].emit('start_game');
+  turn = await turn;
+  assert.equal(turn.prompt, 'ing');
+  assert.ok(turn.well);
+  const misser = cs.find(c => c.id === turn.currentId), other = cs.find(c => c !== misser);
+  const next = once(other, 'turn_start', t => t.round === turn.round + 1, 8000);
+  const t2 = await next;
+  assert.equal(t2.prompt, TINY, 'the missed well is over');
+  for (const c of cs) await seen(c, 'turn_start', t => t.round > turn.round);
+  assert.equal(got(misser).length, 1);
+  assert.ok(got(misser)[0].word.includes('ing'));
+  assert.ok(!got(misser)[0].word.includes(TINY));
+  assert.equal(got(other).length, 0);
 });
 
 test('right there: nothing is sent when the feature is off', async () => {

@@ -390,9 +390,37 @@ function generateWellPrompt(minWords, length) {
   const pool = deep.length ? deep : _wellDeepest[len].slice(0, 10);
   return pool[Math.floor(Math.random() * pool.length)][0];
 }
-// Exact number of playable, not yet used answers for a prompt. One pass over the
-// dictionary; called when a Well prompt is drawn, never per keystroke or per turn.
+// Number of playable answers for a prompt that have not been used yet, without
+// walking the dictionary: the boot-time count, less a two-letter word that is the
+// prompt itself (too short to play), adjusted for admin word decisions made since
+// boot (_answerDelta, kept by applyWordOverride), less the used words that contain
+// it. Cheap enough to call on every accepted word.
+const _answerDelta = new Map(); // prompt -> playable answers gained or lost since boot
+const _twoLetterWords = new Set();
+for (const w of validWords) if (w.length === 2) _twoLetterWords.add(w);
+function _noteAnswerChange(w, by) {
+  if (w.length < 3) return;
+  const seen = new Set();
+  for (let len = 2; len <= 4; len++) {
+    for (let i = 0; i + len <= w.length; i++) {
+      const sub = w.slice(i, i + len);
+      if (seen.has(sub)) continue;
+      seen.add(sub);
+      const v = (_answerDelta.get(sub) || 0) + by;
+      if (v) _answerDelta.set(sub, v); else _answerDelta.delete(sub);
+    }
+  }
+}
 function unplayedCount(prompt, usedWords) {
+  const p = String(prompt).toLowerCase();
+  const m = substringCounts[p.length];
+  if (!m) return 0;
+  let n = (m.get(p) || 0) - (_twoLetterWords.has(p) ? 1 : 0) + (_answerDelta.get(p) || 0);
+  if (usedWords) for (const w of usedWords) if (w.length >= 3 && w.includes(p) && validWords.has(w)) n--;
+  return Math.max(0, n);
+}
+// The same number by a full pass over the dictionary. Tests only (about 25 ms).
+function unplayedCountScan(prompt, usedWords) {
   let n = 0;
   for (const w of wordsByMinLen[2]) {
     if (w.length >= 3 && w.includes(prompt) && validWords.has(w) && !(usedWords && usedWords.has(w))) n++;
@@ -537,12 +565,14 @@ function applyWordOverride(word, action) {
   const want = action === 'add' ? true : action === 'remove' ? false : base; // anything else = back to the base files
   if (want && !validWords.has(w)) {
     validWords.add(w);
+    _noteAnswerChange(w, 1); // batch 94
     if (!base) {
       if (!tierV2.has(w)) { tierV2.set(w, ADDED_TIER); rarityV2.set(w, ADDED_RARITY); }
       for (const len of [2, 3, 4]) if (w.length >= len && !wordsByMinLen[len].includes(w)) wordsByMinLen[len].push(w);
     }
   } else if (!want && validWords.has(w)) {
     validWords.delete(w); // base words stay in the arrays; every reader checks validWords
+    _noteAnswerChange(w, -1); // batch 94
     if (!base) { // an admin-added word going away again leaves no trace
       for (const len of [2, 3, 4]) { const i = wordsByMinLen[len].indexOf(w); if (i >= 0) wordsByMinLen[len].splice(i, 1); }
       if (tierV2.get(w) === ADDED_TIER && rarityV2.get(w) === ADDED_RARITY) { tierV2.delete(w); rarityV2.delete(w); }
@@ -561,6 +591,7 @@ module.exports = {
   generatePrompt,
   generateWellPrompt,
   unplayedCount,
+  unplayedCountScan,
   generateSabotagePrompt,
   sabotageLegalStats,
   generatePracticePrompt,

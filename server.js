@@ -2744,7 +2744,7 @@ function buildRejoinState(game, seat) {
   // refresh. Only words already public: classic words as accepted, scramble
   // rounds as revealed (the round in progress is never included).
   const curId = (w, fallback) => (game.wordSubmitters && game.wordSubmitters.get(w)) || fallback || null;
-  if (game.well) state.well = { depth: game.well.depth }; // batch 94
+  if (game.well) state.well = wellState(game); // batch 94
   state.words = (game.wordLog || []).map(e => e.well ? { well: e.well } : e.subs // batch 94: well lines replay in place
     ? { round: e.round, prompt: e.prompt, loserId: e.loserWord ? curId(e.loserWord) : null,
         subs: e.subs.map(x => ({ id: curId(x.word, x.id), name: x.name, word: x.word, points: x.points, tier: x.tier })) }
@@ -2915,7 +2915,7 @@ function startTurn(code) {
   } else {
     game.prompt = generatePrompt(game.settings.stringLength);
   }
-  if (game.well) game.prompt = wellPrompt(game); // batch 94: held until someone misses
+  if (game.well) game.prompt = wellPrompt(code, game); // batch 94: held until someone misses
   game.turnStartedAt = Date.now();
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
@@ -2931,7 +2931,7 @@ function startTurn(code) {
     overtime: { active: inOvertime, timer: effTimer },
     mode: game.mode, // turn_start did not carry mode before; the client reads it for sabotage
     disabledLetters: isSabotage ? [...(game.currentRestriction || [])].sort() : [],
-    ...(game.well ? { well: { depth: game.well.depth } } : null), // batch 94: only in a Well game
+    ...(game.well ? { well: wellState(game) } : null), // batch 94: only in a Well game
   });
 
   game.turnTimer = setTimeout(() => onTurnTimeout(code), effTimer * 1000);
@@ -2946,9 +2946,14 @@ function startTurn(code) {
 const WELL_MIN_WORDS = 60, WELL_WORDS_PER_SEAT = 15;
 // Test hook: BP_WELL_FORCE_PROMPTS="abc,def" makes every Well game draw these in order.
 const WELL_FORCED = String(process.env.BP_WELL_FORCE_PROMPTS || '').split(',').map(x => x.trim().toLowerCase()).filter(x => /^[a-z]{2,4}$/.test(x));
-function wellPrompt(game) {
+function wellPrompt(code, game) {
   const w = game.well;
-  if (w.prompt) return w.prompt;
+  if (w.prompt) {
+    // Checked again at every turn (cheap): if an admin removed its last answers
+    // mid-well, it runs dry here instead of handing someone an impossible prompt.
+    if (unplayedCount(w.prompt, game.usedWords) > 0) return w.prompt;
+    wellDry(code, game, null);
+  }
   const min = Math.max(WELL_MIN_WORDS, WELL_WORDS_PER_SEAT * game.players.length);
   let best = null, bestLeft = -1;
   if (WELL_FORCED.length) {
@@ -2957,18 +2962,30 @@ function wellPrompt(game) {
   } else {
     // The dictionary count ignores words already played this game, so check
     // what is really left and take another draw if this one is too shallow.
-    for (let i = 0; i < 6; i++) {
+    // Never a prompt the example word just shown to the room would answer.
+    const shown = w.shownWord || '';
+    for (let i = 0; i < 8; i++) {
       const p = generateWellPrompt(min, game.settings.stringLength);
-      if (w.seen.has(p)) continue;
+      if (w.seen.has(p) || (shown && shown.includes(p))) continue;
       const left = unplayedCount(p, game.usedWords);
       if (left > bestLeft) { best = p; bestLeft = left; }
       if (left >= min) break;
     }
-    if (best == null) { best = generateWellPrompt(min, game.settings.stringLength); bestLeft = unplayedCount(best, game.usedWords); }
+    for (let i = 0; i < 40 && best == null; i++) { // every draw was refused: any deep prompt the shown word does not answer
+      const p = generateWellPrompt(min, game.settings.stringLength);
+      if (i < 39 && shown && shown.includes(p)) continue;
+      best = p; bestLeft = unplayedCount(p, game.usedWords);
+    }
   }
-  w.prompt = best; w.depth = 0; w.remaining = bestLeft;
+  w.prompt = best; w.depth = 0; w.remaining = bestLeft; w.shownWord = null;
   w.seen.add(best);
   return best;
+}
+// What clients are told about the well each turn. dry: the depth of a well that
+// just ran out of answers, sent until the first word lands on the new prompt.
+function wellState(game) {
+  const w = game.well;
+  return w.lastDry ? { depth: w.depth, dry: w.lastDry } : { depth: w.depth };
 }
 // The current well is over. fellName is the player who failed it, or null when
 // it simply ran out of answers. Nothing is announced for a well nobody got into.
@@ -2982,6 +2999,7 @@ function wellDry(code, game, fellName) {
     (game.wordLog || (game.wordLog = [])).push({ well: entry }); // replayed to a rejoining player
     io.to(code).emit('well:dry', entry);
   }
+  w.lastDry = fellName ? null : depth;
   w.prompt = null; w.depth = 0; w.remaining = 0;
 }
 
@@ -3053,7 +3071,9 @@ function onTurnTimeout(code) {
   };
   if (!persistence) {
     // Everyone may see the answer: the string dies with this turn.
-    io.to(code).emit('life_lost', { ...basePayload, exampleWord: exampleWordFor(game.prompt, game.usedWords) });
+    const shownWord = exampleWordFor(game.prompt, game.usedWords);
+    if (game.well) game.well.shownWord = shownWord; // batch 94: the next Well prompt must not be one this word answers
+    io.to(code).emit('life_lost', { ...basePayload, exampleWord: shownWord });
   } else if (retired) {
     // The retire reveal below shows everyone the answer; no private copy needed.
     io.to(code).emit('life_lost', basePayload);
@@ -3076,12 +3096,23 @@ function onTurnTimeout(code) {
 
   // It Was Right There (batch 94): one word that would have worked, shown only
   // to the player who missed, only in Classic (Quick Play included), only when
-  // the feature is on for them and they have not switched it off.
+  // the feature is on for them and they have not switched it off. Picked and sent
+  // after this function has started the next turn, so it never holds a turn up.
   if (game.mode === 'classic') {
     const s = io.sockets.sockets.get(current.id);
     if (s && !s.data.noRightThere && featureOn('right_there', s.data.uid)) {
-      const rt = rightThere.pick(game.prompt, game.usedWords, game.gameId, game.round);
-      if (rt) s.emit('right_there', rt);
+      const missed = { prompt: game.prompt, used: game.usedWords, gameId: game.gameId, round: game.round, sid: current.id, well: !!game.well };
+      setImmediate(() => {
+        try {
+          const sock = io.sockets.sockets.get(missed.sid);
+          if (!sock || sock.data.noRightThere) return;
+          // In a Well game the next prompt is held, so never show a word that answers it.
+          const live = rooms[code] && rooms[code].game;
+          const avoid = missed.well && live && live.gameId === missed.gameId ? live.prompt : null;
+          const rt = rightThere.pick(missed.prompt, missed.used, missed.gameId, missed.round, avoid);
+          if (rt) sock.emit('right_there', rt);
+        } catch (err) { console.error('right_there failed:', err.message); }
+      });
     }
   }
   if (game.well) wellDry(code, game, current.name); // batch 94: the miss ends this well
@@ -4343,7 +4374,10 @@ io.on('connection', (socket) => {
     // The Well (batch 94): the prompt stays. If that was its last answer it runs dry.
     if (game.well && game.well.prompt) {
       game.well.depth += 1;
-      game.well.remaining -= 1;
+      game.well.lastDry = null;
+      // Counted again on every word (cheap), so a word an admin removed mid-well
+      // can never leave the next player on a prompt with no answers.
+      game.well.remaining = unplayedCount(game.well.prompt, game.usedWords);
       if (game.well.remaining <= 0) wellDry(code, game, null);
     }
 
@@ -4353,7 +4387,13 @@ io.on('connection', (socket) => {
 
   // It Was Right There (batch 94): the client says once per connection when the
   // player has switched the line off, so the server never sends it.
-  socket.on('right_there_pref', (p) => { socket.data.noRightThere = !(p && p.on === true); });
+  socket.on('right_there_pref', (p) => {
+    const now = Date.now(); // at most 5 changes per 10 seconds per connection
+    const recent = (socket.data.rtPrefTimes || []).filter(t => now - t < 10000);
+    if (recent.length >= 5) return;
+    recent.push(now); socket.data.rtPrefTimes = recent;
+    socket.data.noRightThere = !(p && p.on === true);
+  });
 
   socket.on('typing', ({ text }) => {
     if (typeof text !== 'string') return;
