@@ -118,6 +118,8 @@ async function play(cs, turn, used, hear = cs[0]) {
   return next;
 }
 const evs = (c, name) => c.log.filter(e => e[0] === name).map(e => e[1]);
+// The turn_start of a given round as one client heard it.
+const heard = (c, round) => evs(c, 'turn_start').find(t => t.round === round);
 
 // ── Unit ─────────────────────────────────────────────────────────────────────
 test('b100: the co-op fuse curve runs from the timer to half of it by prompt 40, never below 3 s', () => {
@@ -133,6 +135,37 @@ test('b100: the co-op fuse curve runs from the timer to half of it by prompt 40,
   }
   assert.equal(fuseFor(15, 19), 11.3);
   assert.equal(fuseFor(5, 39), 3);
+});
+
+test('b100: haunting rules without a server: no open while every living player is taken, string cards ignored, taken adds no time', () => {
+  const { createHaunting } = require('../haunting.js');
+  const sent = [];
+  const fakeIo = { to: id => ({ emit: (ev, p) => sent.push([id, ev, p]) }) };
+  let t = 1000000;
+  let n = 0;
+  const h = createHaunting({ io: fakeIo, generatePrompt: () => ['ing', 'ter', 'ati', 'ent'][n++ % 4], unplayedCount: () => 5, now: () => t });
+  const seat = (id, lives) => ({ id, name: id, lives });
+  const game = { players: [seat('G1', 0), seat('G2', 0), seat('G3', 0), seat('L1', 1), seat('L2', 1)], currentIndex: 3, settings: { stringLength: 3 }, usedWords: new Set() };
+  h.start(game);
+  const last = id => sent.filter(x => x[0] === id && x[1] === 'haunt:state').at(-1)[2];
+  const place = (g, victim) => { h.open(game, g); h.flip(game, g, 0); return h.assign(game, g, victim); };
+  const [G1, G2, G3] = game.players;
+  h.open(game, G1);
+  h.flip(game, G1, '0');
+  assert.equal(last('G1').offer.flipped, null, 'a string card is ignored');
+  h.flip(game, G1, 0);
+  const left0 = last('G1').offer.msLeft;
+  t += 4000;
+  assert.equal(place(G2, 'L1'), 'ok');
+  assert.equal(h.assign(game, G1, 'L1'), 'taken');
+  assert.ok(last('G1').offer.msLeft <= left0 - 4000, 'taken never re-arms the clock');
+  assert.equal(h.assign(game, G1, 'L2'), 'ok');
+  assert.equal(last('G1').canPick, false);
+  // Every living player is taken: G3 cannot even open.
+  h.open(game, G3);
+  assert.equal(last('G3').offer, null);
+  assert.equal(last('G3').canPick, true, 'nothing was spent');
+  h.end(game);
 });
 
 // ── Settings ─────────────────────────────────────────────────────────────────
@@ -324,7 +357,7 @@ test('b100: haunting end to end: ghost picks blind, the pick lands on the victim
   await setSettings(A, { haunting: true, startingLives: 1, stringPersistence: false, timerDuration: 8 });
   const used = new Set();
   let turn = await start(A);
-  assert.equal(turn.hauntedBy, null);
+  assert.equal('hauntedBy' in turn, false);
   // The first player misses on their only life: a ghost.
   const ghost = byId(cs, turn.currentId);
   const ghostState = once(ghost, 'haunt:state', () => true, 12000);
@@ -374,8 +407,11 @@ test('b100: haunting end to end: ghost picks blind, the pick lands on the victim
   const vt = firstLap.at(-1);
   assert.equal(vt.currentId, victim.id);
   assert.equal(vt.prompt, picked);
-  assert.equal(vt.hauntedBy, ghost.name);
-  for (const t of firstLap.slice(0, -1)) assert.equal(t.hauntedBy, null);
+  await sleep(100); // every client has the turn by now
+  assert.equal(heard(victim, vt.round).hauntedBy, ghost.name, 'the victim sees who picked it');
+  assert.equal(heard(ghost, vt.round).hauntedBy, ghost.name, 'so do ghosts');
+  for (const c of cs.filter(x => x !== victim && x !== ghost)) assert.equal('hauntedBy' in heard(c, vt.round), false, 'nobody else does');
+  for (const t of firstLap.slice(0, -1)) for (const c of cs) assert.equal('hauntedBy' in heard(c, t.round), false);
   // Living players never hear anything about the ghost's choice.
   for (const c of living) for (const e of ['haunt:state', 'haunt:result']) assert.equal(evs(c, e).length, 0, c.name + ' ' + e);
 
@@ -391,7 +427,10 @@ test('b100: haunting end to end: ghost picks blind, the pick lands on the victim
   cs[cs.indexOf(victim)] = vBack;
   turn = { ...vt, currentId: vs.currentId };
   turn = await play(cs, turn, used, hear);
-  assert.equal(turn.hauntedBy, null);
+  assert.equal('hauntedBy' in turn, false);
+  await sleep(100);
+  const landed = evs(ghost, 'haunt:state').at(-1);
+  assert.equal(landed.last.landed, true, 'the ghost panel learns the pick got there');
 
   // A lap of the living players later the ghost may pick again.
   for (let i = 0; i < 3 && !evs(ghost, 'haunt:state').some(s => s.canPick && s.lap > 0); i++) turn = await play(cs, turn, used, hear);
@@ -423,9 +462,11 @@ test('b100: haunting end to end: ghost picks blind, the pick lands on the victim
   for (let i = 0; i < 4 && turn.currentId !== target.id; i++) turn = await play(cs, turn, used, hear);
   assert.equal(turn.currentId, target.id);
   assert.equal(turn.prompt, p2);
-  assert.equal(turn.hauntedBy, ghost.name);
+  await sleep(100);
+  assert.equal(heard(target, turn.round).hauntedBy, ghost.name);
   turn = await play(cs, turn, used, hear);
-  assert.equal(turn.hauntedBy, null);
+  await sleep(100);
+  assert.equal('hauntedBy' in heard(target, turn.round), false);
 });
 
 test('b100: haunting: two ghosts, same victim: first come first served, the other keeps the prompt', async () => {
@@ -445,6 +486,7 @@ test('b100: haunting: two ghosts, same victim: first come first served, the othe
     return (await s).offer.prompt;
   };
   const [p1, p2] = await Promise.all([ready(g1, 0), ready(g2, 2)]);
+  const msAtFlip = evs(g2, 'haunt:state').at(-1).offer.msLeft;
   const victim = cs.find(c => c !== g1 && c !== g2 && c.id !== turn.currentId);
   const r1 = once(g1, 'haunt:result');
   g1.emit('haunt:assign', { victimId: victim.id });
@@ -456,7 +498,9 @@ test('b100: haunting: two ghosts, same victim: first come first served, the othe
   const gs = await back;
   assert.equal(gs.offer.prompt, p2, 'the choice comes back');
   assert.ok(gs.taken.includes(victim.id));
-  assert.ok(gs.offer.msLeft > 8000, 'with a fresh clock');
+  assert.ok(gs.offer.msLeft <= msAtFlip, 'on the same clock: taken never adds time');
+  // A card given as a string is ignored.
+  g2.emit('haunt:flip', { card: '1' });
   const other = cs.find(c => c !== g1 && c !== g2 && c !== victim);
   const r3 = once(g2, 'haunt:result');
   g2.emit('haunt:assign', { victimId: other.id });
@@ -466,7 +510,9 @@ test('b100: haunting: two ghosts, same victim: first come first served, the othe
   const seen = new Map();
   for (let i = 0; i < 5 && seen.size < 2; i++) {
     turn = await play(cs, turn, used);
-    if (turn.hauntedBy) seen.set(turn.currentId, [turn.prompt, turn.hauntedBy]);
+    await sleep(50);
+    const own = heard(byId(cs, turn.currentId), turn.round);
+    if (own.hauntedBy) seen.set(turn.currentId, [turn.prompt, own.hauntedBy]);
   }
   assert.deepEqual(seen.get(victim.id), [p1, g1.name]);
   assert.deepEqual(seen.get(other.id), [p2, g2.name]);
@@ -525,7 +571,7 @@ test('b100: haunting: choices time out after the clock; a victim knocked out han
   const nBefore = evs(victim, 'haunt:state').length;
   await sleep(1200);
   assert.equal(evs(victim, 'haunt:state').length, nBefore, 'no timer after the game');
-  assert.equal(evs(A, 'turn_start').every(t => 'hauntedBy' in t), true);
+  assert.equal(evs(A, 'turn_start').every(t => !('hauntedBy' in t) || t.currentId === A.id || evs(A, 'haunt:state').length > 0), true);
 });
 
 test('b100: haunting: the host leaving as a ghost and a ghost disconnecting do not stop the game', async () => {

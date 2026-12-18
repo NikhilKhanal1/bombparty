@@ -2852,7 +2852,7 @@ function buildRejoinState(game, seat) {
   const curId = (w, fallback) => (game.wordSubmitters && game.wordSubmitters.get(w)) || fallback || null;
   if (game.well) state.well = wellState(game); // batch 94
   if (game.coop) state.coop = coop.state(game); // batch 100
-  if (game.haunt) state.hauntedBy = game.haunt.by; // batch 100: the label belongs to the turn in progress
+  if (game.haunt && haunting.labelFor(game, seat)) state.hauntedBy = haunting.labelFor(game, seat); // batch 100: victim and ghosts only
   state.words = (game.wordLog || []).map(e => e.well ? { well: e.well } : e.subs // batch 94: well lines replay in place
     ? { round: e.round, prompt: e.prompt, loserId: e.loserWord ? curId(e.loserWord) : null,
         subs: e.subs.map(x => ({ id: curId(x.word, x.id), name: x.name, word: x.word, points: x.points, tier: x.tier })) }
@@ -3034,7 +3034,7 @@ function startTurn(code) {
   const current = game.players[game.currentIndex];
   secrets.turnStart(game); // batch 92
 
-  io.to(code).emit('turn_start', {
+  const turnPayload = {
     currentId: current.id,
     currentName: current.name,
     prompt: game.prompt,
@@ -3046,8 +3046,15 @@ function startTurn(code) {
     disabledLetters: isSabotage ? [...(game.currentRestriction || [])].sort() : [],
     ...(game.well ? { well: wellState(game) } : null), // batch 94: only in a Well game
     ...(game.coop ? { coop: coop.state(game) } : null), // batch 100: only in a co-op game
-    ...(game.haunt ? { hauntedBy: game.haunt.by } : null), // batch 100: only in a Haunting game
-  });
+  };
+  // Batch 100: "prompt picked by NAME" goes to the victim and the ghosts only.
+  if (game.haunt && game.haunt.by) {
+    const sees = haunting.labelSeesIds(game);
+    io.to(code).except(sees).emit('turn_start', turnPayload);
+    io.to(sees).emit('turn_start', { ...turnPayload, hauntedBy: game.haunt.by });
+  } else {
+    io.to(code).emit('turn_start', turnPayload);
+  }
 
   game.turnTimer = setTimeout(() => onTurnTimeout(code), effTimer * 1000 * TEST_FUSE_SCALE);
 }

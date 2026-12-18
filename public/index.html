@@ -13830,6 +13830,9 @@
         hauntRow.style.display = hauntShown ? '' : 'none';
         coopBox.checked = coopOn; hauntBox.checked = hauntOn;
         coopBox.disabled = !isHost; hauntBox.disabled = !isHost;
+        // The pool is always 3 in co-op, so the lives slider would only mislead.
+        const livesRow = document.getElementById('lives-slider').closest('.setting-row');
+        if (livesRow) livesRow.style.display = coopOn ? 'none' : '';
       }
       socket.on('room_updated', (r) => { lastRoom = r; syncRows(); });
       window.addEventListener('bp:features', syncRows);
@@ -13874,7 +13877,6 @@
       socket.on('game_over', (d) => {
         setCount(null); setLabel(null); hidePanel();
         if (winnerHead) winnerHead.textContent = (d && d.coop) ? 'Defuse Together' : winnerHeadText;
-        if (d && d.coop) winnerNameEl.textContent = d.coop.won ? 'Defused' : 'Out of lives';
       });
       // Results header: prompts cleared, words by each player, the room's best run.
       BP.coopHeader = (d, line) => {
@@ -13941,6 +13943,8 @@
         } else if (hstate.canPick) {
           statusEl.textContent = 'You are out. Once per lap you can pick the prompt for a living player\'s next turn.';
           actionsEl.appendChild(btn('Pick a prompt', () => socket.emit('haunt:open'), 'btn-primary'));
+        } else if (hstate.last && hstate.last.landed) {
+          statusEl.textContent = hstate.last.victimName + ' got it. You can pick again next lap.';
         } else if (hstate.last) {
           statusEl.append(mk('span', 'hp-prompt', String(hstate.last.prompt).toUpperCase()),
             document.createTextNode(' goes to ' + hstate.last.victimName + ' on their next turn. You can pick again next lap.'));
@@ -14039,7 +14043,7 @@
       });
     }
 
-    socket.on('game_over', ({ winner, winningWord }) => {
+    socket.on('game_over', ({ winner, winningWord, coop }) => {
       gameInProgress = false;
       overtimeActive = false;
       document.body.classList.remove('in-game', 'overtime', 'scramble-game', 'sabotage-game');
@@ -14063,7 +14067,7 @@
       preGame.style.display = 'none'; // lobby stays hidden until the stats screen is dismissed
       lastWordEl.textContent = '';
 
-      winnerNameEl.textContent = winner ? winner.name : 'No one';
+      winnerNameEl.textContent = winner ? winner.name : (coop ? (coop.won ? 'Defused' : 'Out of lives') : 'No one'); // batch 100: co-op
       // restart the elastic zoom each game over
       winnerNameEl.style.animation = 'none';
       void winnerNameEl.offsetWidth;

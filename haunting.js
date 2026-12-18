@@ -13,10 +13,10 @@
 //      victim's next turn. If another ghost already holds that player's next
 //      turn, first come first served: this ghost keeps the flipped prompt and
 //      chooses someone else.
-//   A choice times out after CHOICE_MS from opening (the clock restarts when a
-//   ghost is told a player is taken). A choice that times out before the flip
-//   costs nothing; after the flip the lap's pick is spent, unless every living
-//   player was already taken.
+//   A choice times out CHOICE_MS after opening if no card is turned (that
+//   costs nothing), and CHOICE_MS after the flip if the prompt is not placed
+//   (the lap's pick is then spent). Being told a player is taken never adds
+//   time. A ghost cannot open a choice while every living player is taken.
 //
 // Fairness: the candidates come from the normal prompt generator at the
 // room's own string length (generatePrompt, the same call every ordinary turn
@@ -26,8 +26,8 @@
 //
 // Living players see nothing new while their own fuse burns: the only thing
 // they ever see is the ghost's name on the turn the prompt was picked for,
-// sent with that turn's start like the prompt itself. Everything else is sent
-// to ghosts only.
+// sent with that turn's start like the prompt itself, to the victim and the
+// ghosts only (never the rest of the room). Everything else goes to ghosts only.
 //
 // State: game.haunt = { lap: { n, turns, length }, picks: Map(victimSeat ->
 // { ghost, name, prompt }), by: name of the ghost behind the current turn's
@@ -92,6 +92,8 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
       // A prompt whose answers ran out since it was flipped is dropped; the turn
       // keeps its ordinary prompt.
       if (unplayedCount(pick.prompt, game.usedWords) > 0) { game.prompt = pick.prompt; h.by = pick.name; }
+      const pg = gst(pick.ghost);
+      if (pg.last && pg.last.prompt === pick.prompt) pg.last = { ...pg.last, landed: true }; // the panel says it got there
       lapChanged = true; // the taken list changed
     }
     if (lapChanged) tellGhosts(game);
@@ -109,12 +111,7 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
     const offer = g.offer;
     offer.timer = setTimeout(() => {
       if (g.offer !== offer) return;
-      g.offer = null;
-      // Spent once flipped, unless there was nobody left to give it to.
-      if (offer.flipped != null) {
-        const free = living(game).some(v => !game.haunt.picks.has(v));
-        if (!free) g.usedLap = offer.lapBefore;
-      }
+      g.offer = null; // spent once flipped (open() refuses when nobody is free, so this is never a forced loss)
       tell(game, seat);
     }, CHOICE_MS);
   }
@@ -122,7 +119,8 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
   function open(game, seat) {
     if (!isGhost(game, seat)) return;
     const h = game.haunt, g = gst(seat);
-    if (g.offer || g.usedLap === h.lap.n || living(game).length < 2) return tell(game, seat);
+    const alive = living(game);
+    if (g.offer || g.usedLap === h.lap.n || alive.length < 2 || !alive.some(v => !h.picks.has(v))) return tell(game, seat);
     if (now() - g.openedAt < OPEN_GAP_MS) return;
     g.openedAt = now();
     const len = game.settings.stringLength;
@@ -132,7 +130,7 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
       if (!cards.includes(p)) cards.push(p);
     }
     while (cards.length < 3) cards.push(generatePrompt(len));
-    g.offer = { cards, flipped: null, deadline: 0, timer: null, lapBefore: g.usedLap };
+    g.offer = { cards, flipped: null, deadline: 0, timer: null };
     armTimer(game, seat);
     tell(game, seat);
   }
@@ -140,10 +138,11 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
   function flip(game, seat, card) {
     if (!isGhost(game, seat)) return;
     const g = gst(seat);
-    const i = Number(card);
-    if (!g.offer || g.offer.flipped != null || !Number.isInteger(i) || i < 0 || i >= g.offer.cards.length) return;
+    const i = card;
+    if (!g.offer || g.offer.flipped != null || typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= g.offer.cards.length) return;
     g.offer.flipped = i;
     g.usedLap = game.haunt.lap.n; // committed
+    armTimer(game, seat); // from the flip the ghost has CHOICE_MS in all to place it, never more
     tell(game, seat);
   }
 
@@ -155,13 +154,14 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
     const victim = game.players.find(p => p.id === victimId && p.lives > 0);
     if (!victim) { io.to(seat.id).emit('haunt:result', { ok: false, reason: 'gone' }); tell(game, seat); return 'gone'; }
     if (game.haunt.picks.has(victim)) {
-      armTimer(game, seat); // the choice comes back with a fresh clock
+      // The choice comes back, on the same clock (no re-arm: the hold ends CHOICE_MS after the flip).
       io.to(seat.id).emit('haunt:result', { ok: false, reason: 'taken', victimId: victim.id });
       tell(game, seat);
       return 'taken';
     }
     const prompt = g.offer.cards[g.offer.flipped];
     game.haunt.picks.set(victim, { ghost: seat, name: seat.name, prompt });
+    g.usedLap = game.haunt.lap.n;
     clearOffer(seat);
     g.last = { prompt, victimName: victim.name };
     io.to(seat.id).emit('haunt:result', { ok: true, prompt, victimId: victim.id, victimName: victim.name });
@@ -195,7 +195,17 @@ function createHaunting({ io, generatePrompt, unplayedCount, now = Date.now }) {
     game.haunt.picks.clear();
   }
 
-  return { start, stateFor, tell, tellGhosts, turnStart, open, flip, assign, eliminated, left, end, CHOICE_MS };
+  // Who may see "prompt picked by NAME" for the turn in progress: the victim and the ghosts.
+  function labelSeesIds(game) {
+    const cur = game.players[game.currentIndex];
+    return game.players.filter(p => p === cur || p.lives <= 0).map(p => p.id);
+  }
+  function labelFor(game, seat) {
+    if (!game.haunt || !game.haunt.by) return null;
+    return (seat === game.players[game.currentIndex] || seat.lives <= 0) ? game.haunt.by : null;
+  }
+
+  return { start, stateFor, tell, tellGhosts, turnStart, labelSeesIds, labelFor, open, flip, assign, eliminated, left, end, CHOICE_MS };
 }
 
 module.exports = { createHaunting, CHOICE_MS };
