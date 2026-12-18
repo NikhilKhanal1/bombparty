@@ -8,6 +8,7 @@ const { Server } = require('socket.io');
 const storage = require('./storage');
 const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
+const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -2742,7 +2743,8 @@ function buildRejoinState(game, seat) {
   // refresh. Only words already public: classic words as accepted, scramble
   // rounds as revealed (the round in progress is never included).
   const curId = (w, fallback) => (game.wordSubmitters && game.wordSubmitters.get(w)) || fallback || null;
-  state.words = (game.wordLog || []).map(e => e.subs
+  if (game.well) state.well = { depth: game.well.depth }; // batch 94
+  state.words = (game.wordLog || []).map(e => e.well ? { well: e.well } : e.subs // batch 94: well lines replay in place
     ? { round: e.round, prompt: e.prompt, loserId: e.loserWord ? curId(e.loserWord) : null,
         subs: e.subs.map(x => ({ id: curId(x.word, x.id), name: x.name, word: x.word, points: x.points, tier: x.tier })) }
     : { word: e.word, tier: e.tier, score: e.score, prompt: e.prompt, own: curId(e.word) === seat.id });
@@ -2912,6 +2914,7 @@ function startTurn(code) {
   } else {
     game.prompt = generatePrompt(game.settings.stringLength);
   }
+  if (game.well) game.prompt = wellPrompt(game); // batch 94: held until someone misses
   game.turnStartedAt = Date.now();
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
@@ -2927,9 +2930,58 @@ function startTurn(code) {
     overtime: { active: inOvertime, timer: effTimer },
     mode: game.mode, // turn_start did not carry mode before; the client reads it for sabotage
     disabledLetters: isSabotage ? [...(game.currentRestriction || [])].sort() : [],
+    ...(game.well ? { well: { depth: game.well.depth } } : null), // batch 94: only in a Well game
   });
 
   game.turnTimer = setTimeout(() => onTurnTimeout(code), effTimer * 1000);
+}
+
+// ── The Well (batch 94) ──────────────────────────────────────────────────────
+// A Classic room setting. The prompt stays after an accepted word and only
+// changes when a player fails it (a life is lost as usual) or when it has no
+// unplayed answers left (nobody loses anything). game.well exists only in a
+// Well game: { prompt, depth, remaining, seen }. The rule is room-wide, so its
+// events go to the whole room; only turning it on is behind the preview switch.
+const WELL_MIN_WORDS = 60, WELL_WORDS_PER_SEAT = 15;
+// Test hook: BP_WELL_FORCE_PROMPTS="abc,def" makes every Well game draw these in order.
+const WELL_FORCED = String(process.env.BP_WELL_FORCE_PROMPTS || '').split(',').map(x => x.trim().toLowerCase()).filter(x => /^[a-z]{2,4}$/.test(x));
+function wellPrompt(game) {
+  const w = game.well;
+  if (w.prompt) return w.prompt;
+  const min = Math.max(WELL_MIN_WORDS, WELL_WORDS_PER_SEAT * game.players.length);
+  let best = null, bestLeft = -1;
+  if (WELL_FORCED.length) {
+    best = WELL_FORCED[w.seen.size % WELL_FORCED.length];
+    bestLeft = unplayedCount(best, game.usedWords);
+  } else {
+    // The dictionary count ignores words already played this game, so check
+    // what is really left and take another draw if this one is too shallow.
+    for (let i = 0; i < 6; i++) {
+      const p = generateWellPrompt(min, game.settings.stringLength);
+      if (w.seen.has(p)) continue;
+      const left = unplayedCount(p, game.usedWords);
+      if (left > bestLeft) { best = p; bestLeft = left; }
+      if (left >= min) break;
+    }
+    if (best == null) { best = generateWellPrompt(min, game.settings.stringLength); bestLeft = unplayedCount(best, game.usedWords); }
+  }
+  w.prompt = best; w.depth = 0; w.remaining = bestLeft;
+  w.seen.add(best);
+  return best;
+}
+// The current well is over. fellName is the player who failed it, or null when
+// it simply ran out of answers. Nothing is announced for a well nobody got into.
+function wellDry(code, game, fellName) {
+  const w = game.well, room = rooms[code];
+  if (!w || !w.prompt) return;
+  const depth = w.depth, prompt = w.prompt;
+  if (room && depth > 0 && (!room.deepestWell || depth > room.deepestWell.depth)) room.deepestWell = { depth, prompt };
+  if (depth > 0) {
+    const entry = { depth, prompt, name: fellName || null };
+    (game.wordLog || (game.wordLog = [])).push({ well: entry }); // replayed to a rejoining player
+    io.to(code).emit('well:dry', entry);
+  }
+  w.prompt = null; w.depth = 0; w.remaining = 0;
 }
 
 // Track the game's most contested prompt under string persistence: the prompt
@@ -2979,7 +3031,7 @@ function onTurnTimeout(code) {
   // retires when every currently alive player has faced it (checked after
   // the life loss above). Inert in sabotage (life_lost then carries exampleWord
   // to everyone via the non-persistence branch below).
-  const persistence = game.mode !== 'sabotage' && !!game.settings.stringPersistence;
+  const persistence = game.mode !== 'sabotage' && !!game.settings.stringPersistence && !game.well; // batch 94: a failed Well prompt never passes on
   let retired = null;
   if (persistence) {
     if (!game.persist || game.persist.prompt !== game.prompt) {
@@ -3021,6 +3073,8 @@ function onTurnTimeout(code) {
     game.persist = null;
   }
 
+  if (game.well) wellDry(code, game, current.name); // batch 94: the miss ends this well
+
   const alive = game.players.filter(p => p.lives > 0);
   if (alive.length <= 1) {
     endGame(code, alive[0] || null);
@@ -3036,6 +3090,10 @@ function endGame(code, winner) {
   const game = room.game;
   const wasSabotage = game.mode === 'sabotage';
   clearTurnTimer(game);
+  // Batch 94: a well still open when the game ends counts toward the room's deepest.
+  if (game.well && game.well.prompt && game.well.depth > 0 && (!room.deepestWell || game.well.depth > room.deepestWell.depth)) {
+    room.deepestWell = { depth: game.well.depth, prompt: game.well.prompt };
+  }
   // Any held grace timers on this game's seats must not fire after game end.
   for (const p of game.players) { if (p.graceTimer) { clearTimeout(p.graceTimer); p.graceTimer = null; } }
 
@@ -3194,6 +3252,7 @@ function endGame(code, winner) {
     },
     topWord, // highest-scoring word of the game: { word, tier, score, player }
     wordOfGame,
+    ...(game.well ? { well: { deepest: room.deepestWell || null } } : null), // batch 94: only after a Well game
   });
 
   // Tier distribution of the game, for later calibration from live logs.
@@ -3621,6 +3680,10 @@ function beginGame(code) {
     pendingRestriction: null,   // sabotage: letters the NEXT turn will consume (Set | null)
     currentRestriction: null,   // sabotage: letters active for the turn in progress
   };
+  // The Well (batch 94): a Classic room setting, never Quick Play or a duel room.
+  if (mode === 'classic' && room.settings.well && !room.quickplay && !room.hidden) {
+    room.game.well = { prompt: null, depth: 0, remaining: 0, seen: new Set() };
+  }
 
   io.to(code).emit('game_start');
   broadcastLobby(); // flip the in-progress badge in the public list
@@ -4064,6 +4127,7 @@ io.on('connection', (socket) => {
     // omitted or invalid mode preserves the current one.
     const prevMode = rooms[code].settings.mode || 'classic';
     const nextMode = ROOM_MODES.includes(settings.mode) ? settings.mode : prevMode; // sabotage is not a room mode
+    const prevWell = !!rooms[code].settings.well; // batch 94
     rooms[code].settings = {
       timerDuration: clamp(settings.timerDuration, 5, 30),
       startingLives: clamp(settings.startingLives, 1, 5),
@@ -4074,6 +4138,14 @@ io.on('connection', (socket) => {
       stringPersistence: !!settings.stringPersistence,
       mode: nextMode,
     };
+    // The Well (batch 94): only a host who has the feature can turn it on. Anyone
+    // hosting can turn it off. A client that does not send the field leaves it as is.
+    {
+      let well = prevWell;
+      if (settings.well === false) well = false;
+      else if (settings.well === true) well = prevWell || featureOn('the_well', socket.data.uid);
+      if (well) rooms[code].settings.well = true; // absent when off: the payload is unchanged for every other room
+    }
     touch(code);
     broadcastRoom(code);
     broadcastLobby(); // settings summary shown in the public list
@@ -4257,9 +4329,17 @@ io.on('connection', (socket) => {
     // too, which is what balances it.
     if (game.mode === 'sabotage') game.pendingRestriction = new Set(normalized);
 
+    // The Well (batch 94): the prompt stays. If that was its last answer it runs dry.
+    if (game.well && game.well.prompt) {
+      game.well.depth += 1;
+      game.well.remaining -= 1;
+      if (game.well.remaining <= 0) wellDry(code, game, null);
+    }
+
     game.currentIndex = nextAliveIndex(game, game.currentIndex);
     startTurn(code);
   });
+
 
   socket.on('typing', ({ text }) => {
     if (typeof text !== 'string') return;

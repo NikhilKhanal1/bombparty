@@ -2385,6 +2385,35 @@
       border-radius: 6px;
     }
     #timeout-example .te-word { color: var(--text); font-weight: 600; letter-spacing: 2px; }
+    /* Batch 94: The Well. A plain depth counter in the same spot under the
+       prompt (it steps aside while an "e.g." line is showing), one muted line
+       in the word list when a well ends, one muted line on the results. */
+    #well-depth {
+      position: absolute;
+      top: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      margin-top: 6px;
+      white-space: nowrap;
+      font-size: 0.85rem;
+      letter-spacing: 1px;
+      color: var(--text-muted);
+      pointer-events: none;
+      z-index: 5;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      padding: 4px 12px;
+      border-radius: 6px;
+    }
+    #well-depth[hidden] { display: none; }
+    #timeout-example.show ~ #well-depth, #prompt-retired.show ~ #well-depth { visibility: hidden; }
+    .wl-well {
+      flex: none;
+      padding: 7px 2px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    }
+    #po-well { margin-top: 8px; font-size: 0.85rem; letter-spacing: 0.5px; color: var(--text-muted); }
     #timeout-example.show { animation: exampleFlash 4s ease forwards; }
     /* "Nobody solved X" retire reveal: same spot, slightly more prominent -
        the group payoff when a passed string exhausts every alive player. */
@@ -4438,6 +4467,7 @@
               <div id="prompt-display"></div>
               <div id="timeout-example" aria-live="polite"></div>
               <div id="prompt-retired" aria-live="polite"></div>
+              <div id="well-depth" hidden></div>
             </div>
             <!-- player nodes injected here -->
           </div>
@@ -4566,6 +4596,11 @@
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></svg>
               <label for="persistence-checkbox">String passes on failure</label>
               <input type="checkbox" id="persistence-checkbox" checked />
+            </div>
+            <div class="setting-row" id="well-row" style="display:none">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="8 12 12 16 16 12"/><line x1="12" y1="8" x2="12" y2="16"/></svg>
+              <label for="well-checkbox">The Well: the prompt stays until someone misses</label>
+              <input type="checkbox" id="well-checkbox" />
             </div>
             <div class="setting-row">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 8 12 12 14 14"/><path d="M9 2h6"/></svg>
@@ -11409,6 +11444,7 @@
         overtime:      overtimeCheckbox.checked,
         overtimeStart: Number(overtimeStartInput.value),
         stringPersistence: persistenceCheckbox.checked,
+        ...(BP.wellSetting ? BP.wellSetting() : null), // batch 94
       });
     }
     timerSlider.addEventListener('input',  () => { timerVal.textContent  = timerSlider.value; });
@@ -11867,6 +11903,7 @@
         hasVotedThisGame = !!data.voted;
         data.words.forEach(e => {
           if (e && Array.isArray(e.subs)) scRevealSidebar(e.round, e.subs, e.loserId, e.prompt);
+          else if (e && e.well) { if (BP.wellLine) BP.wellLine(e.well); } // batch 94
           else if (e && e.word) addWordRow(e.word, e.tier, e.score, !!e.own, e.prompt);
         });
         Object.keys(data.votes || {}).forEach(w => {
@@ -13522,6 +13559,67 @@
         'var(--danger)'
       );
     });
+
+    // ── The Well (batch 94) ─────────────────────────────────────────────────
+    // A Classic room setting: the prompt stays until someone misses. Drawing a
+    // Well game is not behind the preview switch (the rule is room-wide, so
+    // every player in the room has to see it); only the host's toggle is.
+    (() => {
+      const depthEl = document.getElementById('well-depth');
+      const row = document.getElementById('well-row');
+      const box = document.getElementById('well-checkbox');
+      let rowShown = false;
+      function setDepth(well) {
+        if (!well || typeof well.depth !== 'number') { depthEl.hidden = true; depthEl.textContent = ''; return; }
+        depthEl.textContent = 'Well: ' + well.depth + ' deep';
+        depthEl.hidden = false;
+      }
+      // One line in "Words this game" when a well ends.
+      BP.wellLine = (w) => {
+        if (!w || typeof w.depth !== 'number') return;
+        const line = mk('div', 'wl-well', w.name
+          ? 'The well went ' + w.depth + ' deep. ' + w.name + ' fell in.'
+          : 'The well ran dry at ' + w.depth + '.');
+        wordsLog.prepend(line);
+        wordsLog.scrollTop = 0;
+      };
+      socket.on('turn_start', (d) => setDepth(d && d.well));
+      socket.on('rejoin_state', (d) => setDepth(d && d.well));
+      socket.on('game_start', () => setDepth(null));
+      socket.on('game_over', () => setDepth(null));
+      socket.on('well:dry', (w) => {
+        BP.wellLine(w);
+        // Nobody missed, so nothing else explains why the prompt changed.
+        if (w && !w.name) flash('The well ran dry at ' + w.depth + '.', 'var(--text-muted)');
+      });
+      // Results: the room's deepest well this session.
+      socket.on('stats:end', (d) => {
+        let el = document.getElementById('po-well');
+        const deep = d && d.well && d.well.deepest;
+        if (!deep) { if (el) el.remove(); return; }
+        if (!el) { el = mk('div'); el.id = 'po-well'; document.getElementById('po-header').appendChild(el); }
+        el.textContent = 'Deepest well: ' + deep.depth + ' (' + String(deep.prompt).toUpperCase() + ')';
+      });
+      // Room setting. The host sees the toggle when the feature is on for them;
+      // everyone in the room sees it (read only) while it is on.
+      let lastRoom = null;
+      function syncRow() {
+        const r = lastRoom;
+        const on = !!(r && r.settings && r.settings.well);
+        const isHost = !!(r && mySocketId === r.hostId);
+        const classic = !!r && (r.settings.mode || 'classic') === 'classic' && !r.quickplay;
+        rowShown = classic && (on || (isHost && BP.feature('the_well')));
+        row.style.display = rowShown ? '' : 'none';
+        box.checked = on;
+        box.disabled = !isHost;
+      }
+      socket.on('room_updated', (r) => { lastRoom = r; syncRow(); });
+      window.addEventListener('bp:features', syncRow);
+      // Sent with the other settings only while the toggle is on screen, so a
+      // host who cannot see it never changes it by accident.
+      BP.wellSetting = () => (rowShown ? { well: box.checked } : null);
+      box.addEventListener('change', () => { if (rowShown && !box.disabled) emitSettings(); });
+    })();
 
     // Winning word: letters pop in, solved prompt letters in animated gold.
     function renderWinningWord(el, ww, baseDelay) {

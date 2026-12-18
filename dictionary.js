@@ -370,6 +370,36 @@ function generatePrompt(length) {
   return word.slice(start, start + length);
 }
 
+// ── The Well (batch 94): prompts deep enough to be held ─────────────────────
+// A Well prompt stays on screen until someone fails it, so it needs many
+// answers. Same weighting as generatePrompt (cut from a random word), kept only
+// when at least minWords dictionary words contain it (substringCounts, built
+// once at boot above). Falls back to the deepest prompts of that length.
+const _wellDeepest = {};
+function generateWellPrompt(minWords, length) {
+  const len = [2, 3, 4].includes(length) ? length : 3;
+  const min = Math.max(1, minWords | 0);
+  for (let i = 0; i < 300; i++) {
+    const p = generatePrompt(len);
+    if ((substringCounts[len].get(p) || 0) >= min) return p;
+  }
+  if (!_wellDeepest[len]) {
+    _wellDeepest[len] = [...substringCounts[len]].sort((a, b) => b[1] - a[1]).slice(0, 40);
+  }
+  const deep = _wellDeepest[len].filter(x => x[1] >= min);
+  const pool = deep.length ? deep : _wellDeepest[len].slice(0, 10);
+  return pool[Math.floor(Math.random() * pool.length)][0];
+}
+// Exact number of playable, not yet used answers for a prompt. One pass over the
+// dictionary; called when a Well prompt is drawn, never per keystroke or per turn.
+function unplayedCount(prompt, usedWords) {
+  let n = 0;
+  for (const w of wordsByMinLen[2]) {
+    if (w.length >= 3 && w.includes(prompt) && validWords.has(w) && !(usedWords && usedWords.has(w))) n++;
+  }
+  return n;
+}
+
 // ── Sabotage: restriction-aware prompt generation ────────────────────────────
 // In sabotage, a submitted word disables its distinct letters for the
 // opponent's next turn. Prompts must stay solvable under whatever letters are
@@ -529,6 +559,8 @@ module.exports = {
   substringCounts,
   playablePrompts,
   generatePrompt,
+  generateWellPrompt,
+  unplayedCount,
   generateSabotagePrompt,
   sabotageLegalStats,
   generatePracticePrompt,
