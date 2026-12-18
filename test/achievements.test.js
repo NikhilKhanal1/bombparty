@@ -40,6 +40,7 @@ test('catalogue: ids unique, fields valid, copy clean, every counter is fed', ()
   feed(A.dailyOps({}, { dateInt: 20261217, score: 500, round: 30, completed: true, maxStreak: 30, alphabetClears: 1, total: 30 }));
   feed(A.practiceOps({ words: 6 }));
   feed(A.inviteOps());
+  fed.add(A.LEGENDARY_DISTINCT); // batch 101: written by the tracker from its set of different Legendary words
   for (const d of A.CATALOGUE) {
     assert.ok(/^[a-z0-9_]+$/.test(d.id), d.id);
     assert.ok(!ids.has(d.id), 'duplicate id ' + d.id); ids.add(d.id);

@@ -64,6 +64,7 @@ function createTracker({
         waiters: [],            // callbacks run after the next completed pass: fn(err, passResult)
         daily: null,            // { day, gameId }: the Daily run that counts today
         lastRefresh: 0,
+        legWords: null,         // batch 101: Set of different Legendary words, loaded with st
       };
       accounts.set(uid, acc);
     }
@@ -183,7 +184,13 @@ function createTracker({
       try { row = await op(() => storage.achLoad(uid)); }
       catch (err) { acc.retryAt = now() + saveRetryMs; throw err; }
       if (!row) { dropPending(acc); accounts.delete(uid); return null; } // no such account
+      // Batch 101: the account's different Legendary words come with the load,
+      // so a loaded account always has its set.
+      acc.legWords = new Set((row.legendaryWords || []).map(w => String(w).toLowerCase()));
       acc.st = { counters: { ...(row.counters || {}) }, earned: new Map((row.earned || []).map(e => [e.id, e.earned_at])) };
+      // A set read from word_events can only be at least what was saved, apart
+      // from Daily replays; max keeps whichever is larger.
+      applyTo(acc, [{ stat: A.LEGENDARY_DISTINCT, max: acc.legWords.size }]);
     }
     const result = { awarded: 0, historyOk: null };
 
@@ -198,7 +205,10 @@ function createTracker({
         const cutApp = Math.min(started, oldestPending, firstTime && acc.firstAt != null ? acc.firstAt : Infinity);
         const before = await dbTime(cutApp);
         const h = await op(() => storage.achHistory(uid, before));
-        applyTo(acc, [...A.historyOps(acc.st.counters, h), { stat: A.BF_STAT, set: A.BACKFILL_VERSION }]);
+        // Batch 101: a history merge (first time, a claim, an admin backfill)
+        // also brings the Legendary words, so claimed guest words join the set.
+        for (const w of (h && h.legendaryWords) || []) acc.legWords.add(String(w).toLowerCase());
+        applyTo(acc, [...A.historyOps(acc.st.counters, h), { stat: A.LEGENDARY_DISTINCT, max: acc.legWords.size }, { stat: A.BF_STAT, set: A.BACKFILL_VERSION }]);
         acc.forceHistory = false;
         result.historyOk = true;
         // Whatever is earned at this point came from old history: award it quietly.
@@ -283,12 +293,22 @@ function createTracker({
   // One accepted word. Uses the tier stored on the event (what the player was
   // shown), never a recomputed one. A Daily replay feeds nothing: only the
   // first scoring run of a date counts, for words as well as for the run.
+  // Batch 101: a Legendary word joins the account's set of different words;
+  // the counter is the set's size, so playing one word again adds nothing.
+  // Runs inside a build, where the account (and its set) is always loaded.
+  const legendaryOps = (uid, word) => {
+    const acc = accounts.get(uid);
+    if (!word || !acc || !acc.legWords) return [];
+    acc.legWords.add(word);
+    return [{ stat: A.LEGENDARY_DISTINCT, max: acc.legWords.size }];
+  };
   const onWord = safe((ev) => {
     if (!enabled || !ev || ev.userId == null) return;
     const uid = Number(ev.userId);
     if (!okUid(uid)) return;
     const ops = A.wordOps(ev); // computed now: the event object is not kept
-    if (ev.mode !== 'daily') { track(uid, () => ops); return; }
+    const legWord = ev.tier === 'LEGENDARY' ? String(ev.word || '').toLowerCase() : null;
+    if (ev.mode !== 'daily') { track(uid, () => legWord ? [...ops, ...legendaryOps(uid, legWord)] : ops); return; }
     const day = A.dayNumber(now());
     const gameId = ev.gameId == null ? null : String(ev.gameId);
     track(uid, (counters) => {
@@ -296,7 +316,7 @@ function createTracker({
       if (Number(counters.daily_last_day || 0) >= day) return []; // today's run is already in
       if (acc && acc.daily && acc.daily.day === day && acc.daily.gameId !== gameId) return []; // a second run
       if (acc) acc.daily = { day, gameId };
-      return ops;
+      return legWord ? [...ops, ...legendaryOps(uid, legWord)] : ops;
     });
   });
 
