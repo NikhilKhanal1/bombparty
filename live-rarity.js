@@ -53,7 +53,17 @@ function envParams() {
   } catch (_) { /* bad JSON: defaults */ }
   return out;
 }
-function enabled() { return /^(1|true|on|yes)$/i.test(String(process.env.BP_LIVE_RARITY || '')); }
+// Batch 96: on/off is the admin switch 'living_rarity' (day-switch.js), which
+// changes only at a UTC midnight. BP_LIVE_RARITY, when set, overrides it for
+// every day (tests and local runs): 1/true/on/yes is on, anything else is off.
+const daySwitch = require('./day-switch');
+function envSet() { return String(process.env.BP_LIVE_RARITY || '').trim() !== ''; }
+function envOn() { return /^(1|true|on|yes)$/i.test(String(process.env.BP_LIVE_RARITY || '').trim()); }
+// On for a UTC day (dateInt YYYYMMDD; omitted = today).
+function enabled(dateInt) {
+  if (envSet()) return envOn();
+  return daySwitch.isOn('living_rarity', dateInt == null ? todayInt() : dateInt);
+}
 
 // ── Date helpers (UTC day integers, YYYYMMDD) ────────────────────────────────
 function dateIntOf(d) { return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate(); }
@@ -80,6 +90,15 @@ const defaultDict = {
   tierOf: (w) => (dictionary.validWords.has(w) && w.length >= 3 ? dictionary.baseWordTier(w) : null),
   words: () => dictionary.validWords,
 };
+// Batch 96: the base tier as it will be on the day the table is for (the family
+// tier when that switch is on for that day), so shifts sit on the right base.
+function dictFor(dateInt) {
+  if (dateInt == null) return defaultDict;
+  return {
+    tierOf: (w) => (dictionary.validWords.has(w) && w.length >= 3 ? dictionary.baseWordTier(w, dateInt) : null),
+    words: () => dictionary.validWords,
+  };
+}
 
 // Input (all counts are DISTINCT QUALIFIED PLAYERS, split into accounts and
 // guests, bucketed by how many whole days before the cutoff that player last
@@ -212,10 +231,12 @@ async function computeAdjustmentsAsync(input, params, dict) {
 const tables = new Map(); // dateInt -> Map(word -> delta)
 function provider(word, dateInt) {
   if (!tables.size) return 0;
-  const t = tables.get(dateInt == null ? todayInt() : dateInt);
+  const d = dateInt == null ? todayInt() : dateInt;
+  if (!enabled(d)) return 0; // batch 96: switched off for that day
+  const t = tables.get(d);
   return t ? (t.get(word) || 0) : 0;
 }
-function activate() { dictionary.setLiveRarityProvider(provider); }
+function activate() { dictionary.setLiveRarityProvider(provider, (d) => enabled(d == null ? todayInt() : d)); }
 function deactivate() { dictionary.setLiveRarityProvider(null); tables.clear(); }
 function setTable(dateInt, rows) {
   const m = new Map();
@@ -229,13 +250,13 @@ function setTable(dateInt, rows) {
 function hasTable(dateInt) { return tables.has(dateInt); }
 
 // ── Snapshot build / load / schedule ─────────────────────────────────────────
-async function buildResult(storage, cutoff, params) {
+async function buildResult(storage, cutoff, params, dateInt) {
   const P = { ...DEFAULTS, ...envParams(), ...(params || {}) };
   const agg = await storage.liveRarityAggregate({
     cutoffIso: cutoff.toISOString(), windowDays: P.windowDays, minGuestWords: P.minGuestWords, minGuestDays: P.minGuestDays,
   });
   if (!agg) return null;
-  return computeAdjustmentsAsync(agg, P);
+  return computeAdjustmentsAsync(agg, P, dictFor(dateInt));
 }
 function metaOf(result, cutoff) {
   return {
@@ -265,7 +286,7 @@ async function ensureSnapshot(storage, dateInt, params, opts) {
   if (!snap) {
     if (!allowPast && dateInt <= todayInt()) return null;
     const cutoff = cutoffFor(dateInt);
-    const result = await buildResult(storage, cutoff, params);
+    const result = await buildResult(storage, cutoff, params, dateInt);
     if (!result) return null;
     if (!allowPast && dateInt <= todayInt()) return null; // the build ran past midnight: discard
     await storage.saveLiveRaritySnapshot(dateInt, metaOf(result, cutoff), result.movers);
@@ -288,7 +309,7 @@ async function tick(storage, log) {
   running = true;
   try {
     const today = todayInt(), tomorrow = addDays(today, 1);
-    if (!tables.has(tomorrow)) {
+    if (!tables.has(tomorrow) && enabled(tomorrow)) { // batch 96: only build for a day the switch is on
       const stored = await storage.loadLiveRaritySnapshot(tomorrow);
       if (stored || dayStartMs(tomorrow) - clock() > LATE_MS) {
         const t0 = Date.now();
@@ -310,10 +331,19 @@ async function tick(storage, log) {
 // With the flag on, nothing should be scored until today's stored table has
 // been loaded (or found absent). The server waits on ready() before scoring.
 // With the flag off this is resolved from the first moment.
-let readyFlag = !enabled(), readyResolve = null;
+// Batch 96: the switch now lives in the database, so with a database the server
+// calls expectStart() before boot and nothing is scored until start() has read
+// the switches and today's table. The gate also covers family tiers, whose
+// switch is read in the same boot step.
+let readyFlag = !envOn(), readyResolve = null;
 let readyPromise = readyFlag ? Promise.resolve() : new Promise(res => { readyResolve = res; });
 function markReady() { readyFlag = true; if (readyResolve) { readyResolve(); readyResolve = null; } }
-function isReady() { return readyFlag || !enabled(); }
+function expectStart() {
+  if (!readyFlag) return;
+  readyFlag = false;
+  readyPromise = new Promise(res => { readyResolve = res; });
+}
+function isReady() { return readyFlag; }
 function ready() { return isReady() ? Promise.resolve() : readyPromise; }
 // Resolves true once ready, false if capMs passes first.
 function waitReady(capMs) {
@@ -323,7 +353,7 @@ function waitReady(capMs) {
     readyPromise.then(() => { clearTimeout(t); res(true); });
   });
 }
-function resetReadyForTests() { readyFlag = !enabled(); readyResolve = null; readyPromise = readyFlag ? Promise.resolve() : new Promise(res => { readyResolve = res; }); }
+function resetReadyForTests() { readyFlag = !envOn(); readyResolve = null; readyPromise = readyFlag ? Promise.resolve() : new Promise(res => { readyResolve = res; }); }
 
 // Called once after storage.init (pass null when there is no usable database).
 // Today's table is only ever loaded from what was stored before today began;
@@ -332,11 +362,36 @@ function resetReadyForTests() { readyFlag = !enabled(); readyResolve = null; rea
 // meanwhile); after that today is fixed on base grades rather than switching
 // tables in the middle of the day.
 const BOOT_RETRIES = 20, BOOT_RETRY_MS = 3000;
+let started = null; // { storage, log } once start() has run with a database
+function scheduleTicks(storage, log, opts) {
+  if (opts && opts.noTimers) return;
+  const envMs = Number(process.env.BP_LIVE_RARITY_BOOT_MS); // test override for the first build delay
+  const bootMs = process.env.BP_LIVE_RARITY_BOOT_MS && envMs >= 0 ? envMs : 45 * 1000;
+  const t1 = setTimeout(() => tick(storage, log), bootMs);
+  const t2 = setInterval(() => tick(storage, log), 30 * 60 * 1000);
+  if (t1.unref) t1.unref();
+  if (t2.unref) t2.unref();
+}
+// Batch 96: the admin turned the switch on for tomorrow; build its table soon
+// rather than waiting for the next half-hour check.
+function onSwitchChange() {
+  if (!started) return;
+  const t = setTimeout(() => tick(started.storage, started.log), 1000);
+  if (t.unref) t.unref();
+}
 async function start(storage, opts) {
   const log = (opts && opts.log) || console.log;
-  if (!enabled()) { markReady(); return false; }
-  if (!storage || storage.name !== 'postgres') { log('living rarity: off (no database)'); markReady(); return false; }
+  if (envSet() && !envOn()) { markReady(); return false; }
+  if (!storage || storage.name !== 'postgres') { if (envOn()) log('living rarity: off (no database)'); markReady(); return false; }
   activate();
+  started = { storage, log };
+  if (!enabled(todayInt()) && !enabled(addDays(todayInt(), 1))) {
+    // Off today and tomorrow: nothing to load. The checks keep running so that
+    // switching it on in admin builds the table for the day it starts.
+    markReady();
+    scheduleTicks(storage, log, opts);
+    return false;
+  }
   const retryMs = opts && opts.retryMs != null ? opts.retryMs : BOOT_RETRY_MS;
   let loaded = false;
   for (let attempt = 0; attempt < BOOT_RETRIES && !loaded; attempt++) {
@@ -360,12 +415,7 @@ async function start(storage, opts) {
   }
   if (!loaded) console.error('living rarity: could not read the stored table; today stays on base grades');
   markReady();
-  const envMs = Number(process.env.BP_LIVE_RARITY_BOOT_MS); // test override for the first build delay
-  const bootMs = process.env.BP_LIVE_RARITY_BOOT_MS && envMs >= 0 ? envMs : 45 * 1000;
-  if (!(opts && opts.noTimers)) {
-    setTimeout(() => tick(storage, log), bootMs);
-    setInterval(() => tick(storage, log), 30 * 60 * 1000);
-  }
+  scheduleTicks(storage, log, opts);
   return true;
 }
 
@@ -383,7 +433,7 @@ function trimMovers(movers) {
 async function adminView(storage) {
   const today = todayInt();
   let applied = null;
-  if (enabled()) {
+  if (enabled(today)) {
     const snap = await storage.loadLiveRaritySnapshot(today);
     if (snap && usableFor(snap, today)) applied = { dateInt: today, meta: snap.meta, ...trimMovers(snap.rows) };
   }
@@ -393,12 +443,12 @@ async function adminView(storage) {
     entry.promise.catch(() => { if (previewCache === entry) previewCache = null; });
     previewCache = entry;
   }
-  return { enabled: enabled(), today, applied, preview: await previewCache.promise, defaults: DEFAULTS };
+  return { enabled: enabled(today), tomorrow: enabled(addDays(today, 1)), today, applied, preview: await previewCache.promise, defaults: DEFAULTS };
 }
 
 module.exports = {
   DEFAULTS, enabled, start, tick, ensureSnapshot, adminView,
-  ready, isReady, waitReady, markReady, setClock, resetReadyForTests, usableFor,
+  ready, isReady, waitReady, markReady, expectStart, onSwitchChange, setClock, resetReadyForTests, usableFor,
   computeAdjustments, computeAdjustmentsAsync, decayWeight, lengthBucket,
   activate, deactivate, setTable, hasTable,
   todayInt, addDays, cutoffFor, dateIntOf,

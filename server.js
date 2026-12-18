@@ -6,9 +6,13 @@ const { Server } = require('socket.io');
 // Persistence spine: postgres when DATABASE_URL is set, else in-memory.
 // Gameplay NEVER blocks on it; word-event writes are fire-and-forget.
 const storage = require('./storage');
+const { suggestTier, adminAddedWords, isBaseWord, TIER_NAMES } = require('./dictionary'); // batch 96
 const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
 const duelRating = require('./duelRating'); // batch 93: duel rating rules and maths
-const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
+const liveRarity = require('./live-rarity'); // batch 81: living rarity (batch 96: admin switch, BP_LIVE_RARITY overrides)
+const daySwitch = require('./day-switch'); // batch 96: scoring switches that change only at a UTC midnight
+const dictionary = require('./dictionary'); // batch 96
+dictionary.setFamilyTiersProvider((dateInt) => daySwitch.isOn('family_tiers', dateInt)); // batch 96
 const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
 const rightThere = require('./right-there'); // batch 94: It Was Right There
 
@@ -41,7 +45,19 @@ const secrets = secretTrophies.createSecrets({
   storage,
   isValid: (word, prompt, used) => isValidWord(word, prompt, used).valid,
   onNew: (uid) => { if (secretNews.size < 5000) secretNews.add(uid); },
+  // Batch 97: the first account listed in ADMIN_USER_IDS starts the Contagious
+  // chain. Unset (or empty) means no patient zero: the trophy then does nothing.
+  patientZero: Number(String(process.env.ADMIN_USER_IDS || '').split(',')[0].trim()) || null,
 });
+// ── Batch 97: records (play history, Nemesis, First Footprint, money tree) ──
+// Tracked for every signed-in account whatever the preview switches say; see
+// records.js. They ride on the secret-trophy hooks, which every room game mode
+// and the Daily already call at the right moments, so no game path changes.
+const records = require('./records').createRecords({ storage, afkRetire: 3 }); // afkRetire: the same as AFK_RETIRE_TIMEOUTS below
+for (const k of ['gameStart', 'turnStart', 'accepted', 'lifeLost', 'gameEnd', 'dailyEnd']) {
+  const first = secrets[k];
+  secrets[k] = (...args) => { first(...args); records[k](...args); };
+}
 // After a game or a Daily ends: one quiet line on the results screen for anyone
 // who found a secret. Sent a moment later so the write has landed, to that
 // account's own sockets only, and only when the feature is on for them.
@@ -668,6 +684,8 @@ app.get('/daily/leaderboard', async (req, res) => {
 // today's runs, cached for 60s; `mine` (with ?id=<sessionId>) adds, for each of
 // that run's words, how many runs played the same word on the same prompt.
 const INSIGHTS_TTL_MS = 60 * 1000;
+const dailyChart = require('./daily-chart'); // batch 96: Daily score chart v2
+const dailyChartAxis = dailyChart.createAxis(storage);
 const INSIGHTS_BINS = 24;
 let insightsCache = null;    // { dateInt, at, scores (asc), counts[i]: Map word->{count,tier}, answered[], ids:Set }
 let insightsBuilding = null; // one shared rebuild at a time
@@ -766,8 +784,15 @@ app.get('/daily/insights', async (req, res) => {
       const e = j < daily.prompts.length ? data.counts[j].get(String(w.word).toLowerCase()) : null;
       return { i: j, word: w.word, tier: w.tier, count: e ? e.count : null };
     });
-    res.json({ date: daily.iso, players: scores.length, rounds, mine,
-      curve: { bins, max, score: run.score, below, others: scores.length - 1 } });
+    const out = { date: daily.iso, players: scores.length, rounds, mine,
+      curve: { bins, max, score: run.score, below, others: scores.length - 1 } };
+    // Batch 96: chart v2 (preview switch). Players without it get the payload above, unchanged.
+    const sess = authEnabled() ? readSession(req) : null;
+    if (featureOn('daily_chart_v2', sess ? sess.uid : null)) {
+      try { out.curve2 = dailyChart.buildChart(scores, run.score, await dailyChartAxis(daily.int)); }
+      catch (err) { out.curve2 = null; } // no axis yet: the old chart shows
+    }
+    res.json(out);
   } catch (err) {
     console.error('daily insights failed:', err.message);
     res.status(503).json({ error: 'insights_unavailable' });
@@ -1455,11 +1480,7 @@ const JOIN_FAIL_MAX = 10, JOIN_FAIL_WINDOW_MS = 60 * 1000;
 // Batch 84: the inbox list is limited per account.
 const DM_LIST_MAX = 30, DM_LIST_WINDOW_MS = 60 * 1000;
 const dmListLog = new Map(); // uid -> [at]
-// Messages older than this are deleted (checked at boot and daily).
-const DM_RETENTION_DAYS = 180;
-function dmPrune() { storage.dmPrune(DM_RETENTION_DAYS).catch(err => console.error('dm prune failed:', err.message)); }
-setTimeout(dmPrune, 60 * 1000).unref();
-setInterval(dmPrune, 24 * 60 * 60 * 1000).unref();
+// Batch 97: messages are kept (the 180-day deletion sweep is gone).
 // Message text: no NULs (Postgres rejects them), capped without splitting an
 // emoji, and not made only of invisible characters.
 function cleanDmText(raw) {
@@ -1733,13 +1754,33 @@ const FEATURE_DEFS = [
   { name: 'link_facts', label: 'Link previews with facts', note: 'Room link previews show seats taken and, in public rooms, a win streak line. Crawlers only see this when the switch is on.' },
   { name: 'burnt_slip', label: 'Half Burnt Slip', note: 'Your Vault shows the last word you were typing when your fuse ran out. Only you see it.' },
   { name: 'word_map', label: 'Map Of Everything Said', note: 'A page with every dictionary word as one pixel, lit once anyone has played it. Linked from the Vault.' },
+  // Batch 96: scoring rules that must be the same for everyone. Off or On only,
+  // and a change applies from the next UTC midnight (day-switch.js).
+  { name: 'family_tiers', day: true, label: 'Family tiers', note: 'A plural or tense of a word takes the tier of its base word (etaerios grades like etaerio). Changes points for everyone. Stored points and trophies stay as earned.' },
+  { name: 'living_rarity', day: true, label: 'Living rarity', note: 'Words many players keep playing drift down a tier or two (see the Rarity tab). Changes points for everyone. Needs its table built before midnight: switched on in the last few minutes of a UTC day, it starts a day later.' },
+  { name: 'daily_chart_v2', label: 'Daily score chart v2', note: 'Daily results: a labelled bar chart on a fixed axis for the day, one plain line above it, hidden until 20 players have finished.' },
+  // Batch 99: small game-feel touches.
+  { name: 'honk_words', label: 'Honk Words', note: 'About 150 noise words (moo, quack, gong, kazoo...) play a short sound for the room after the turn passes.' },
+  { name: 'rarity_stamp', label: 'Rarity Rubber Stamp', note: 'Your accept sound and a small mark on the word log row scale with the word\'s rarity.' },
+  { name: 'squeaky_button', label: 'Squeaky Button', note: 'Buttons sink 2px when pressed, with a soft thunk on click.' },
+  { name: 'racecar_replay', label: 'Racecar Replay', note: 'A palindrome of 5+ letters slides into the word log, then replays mirrored once.' },
+  { name: 'bomb_lines', label: 'Bomb lines', note: 'Short lines from the bomb (keyboard smash, the prompt itself, hi bomb, mutters, rejections). Lines live in lines.js and are empty until approved.' },
+  { name: 'key_clacks', label: 'Rising Key Clacks (setting)', note: 'Adds a personal setting: each letter typed plays a clack one step higher.' },
+  { name: 'tab_whisper', label: 'Tab Title Whisper', note: 'The tab title says "your turn" while the tab is hidden and it is your turn.' },
+  { name: 'pilot_light', label: 'The Pilot Light', note: 'A home page line: games played somewhere every hour for N days.' },
+  // Batch 97
+  { name: 'play_history', label: 'Play history (Career tab)', note: 'A History tab on Career: recent games with placement, Daily runs, and legendaries found in room games.' },
+  { name: 'messages_page', label: 'Messages full page', note: 'A full-page Messages view: conversations on the left, the open thread on the right. The small panel stays for games.' },
+  { name: 'nemesis', label: 'Nemesis card', note: 'A small profile card: the account that has knocked this player out most (3 or more), with counts both ways.' },
+  { name: 'first_footprint', label: 'First Footprint', note: 'The first account to play each word owns it. Shown in Vault and word log hovers, plus a count on the profile.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
-const featureState = new Map(FEATURE_DEFS.map(f => [f.name, 'off']));
+const featureState = new Map(FEATURE_DEFS.filter(f => !f.day).map(f => [f.name, 'off']));
 const featureFromEnv = new Set();
 for (const part of String(process.env.BP_FEATURES || '').split(',')) {
   const [n, st] = part.split('=').map(x => (x || '').trim());
   if (featureState.has(n) && FEATURE_STATES.includes(st)) { featureState.set(n, st); featureFromEnv.add(n); }
+  if (daySwitch.isName(n) && (st === 'on' || st === 'off')) daySwitch.setOverride(n, st); // batch 96
 }
 function featureOn(name, uid) {
   const st = featureState.get(name);
@@ -1747,7 +1788,7 @@ function featureOn(name, uid) {
 }
 function featuresFor(uid) {
   const out = {};
-  for (const f of FEATURE_DEFS) if (featureOn(f.name, uid)) out[f.name] = true;
+  for (const f of FEATURE_DEFS) if (!f.day && featureOn(f.name, uid)) out[f.name] = true;
   return out;
 }
 async function loadFeatureFlags() {
@@ -1767,13 +1808,30 @@ app.get('/features', (req, res) => {
 });
 app.get('/admin/api/features', (req, res) => {
   if (requireAdmin(req, res) == null) return;
-  res.json({ features: FEATURE_DEFS.map(f => ({ name: f.name, label: f.label, note: f.note || '', state: featureState.get(f.name) })) });
+  res.json({ features: FEATURE_DEFS.map(f => {
+    if (!f.day) return { name: f.name, label: f.label, note: f.note || '', state: featureState.get(f.name) };
+    // Batch 96: a day switch shows today's state and any change waiting for midnight.
+    const v = daySwitch.view(f.name);
+    const forced = f.name === 'living_rarity' && String(process.env.BP_LIVE_RARITY || '').trim() !== ''
+      ? (liveRarity.enabled() ? 'on' : 'off') : v.forced;
+    return { name: f.name, label: f.label, note: f.note || '', day: true, state: forced || v.state, pending: forced ? null : v.pending, forced, loadError: v.loadError };
+  }) });
 });
 app.post('/admin/api/feature', async (req, res) => {
   const adminId = requireAdmin(req, res);
   if (adminId == null) return;
   const b = req.body || {};
   const name = String(b.name || ''), state = String(b.state || '');
+  if (daySwitch.isName(name)) { // batch 96: Off or On, from the next UTC midnight
+    if (state !== 'on' && state !== 'off') return res.status(400).json({ error: 'This switch is Off or On only.' });
+    if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
+    try {
+      const v = await daySwitch.set(storage, name, state);
+      await storage.adminLogAction({ adminId, action: 'feature_' + state, targetUserId: null, detail: { name, from: v.pending ? v.pending.from : v.today } }).catch(() => {});
+      if (name === 'living_rarity') liveRarity.onSwitchChange();
+      return res.json({ ok: true, name, state: v.state, pending: v.pending });
+    } catch (err) { console.error('day switch set failed:', err.message); return res.status(500).json({ error: 'server error' }); }
+  }
   if (!featureState.has(name) || !FEATURE_STATES.includes(state)) return res.status(400).json({ error: 'bad feature or state' });
   try {
     if (storage.name === 'postgres') {
@@ -2043,6 +2101,16 @@ app.get('/wordmap/word', async (req, res, next) => {
 // Rules and state live in nuke.js. The list is secret: only the admin routes
 // below ever return it. /nuke/last says only that a rumble happened.
 const nuke = require('./nuke').createNuke({ storage, io, featureOn, validWords });
+// ── Batch 99: Honk Words, bomb lines, The Pilot Light ────────────────────────
+const honk = require('./honk').createHonk({ io, featureOn });
+const bombLines = require('./bomb-lines').createBombLines({ io, featureOn });
+const pilot = require('./pilot-light').createPilotLight({ storage });
+app.get('/pilot-light', (req, res, next) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  if (!featureOn('pilot_light', sess ? sess.uid : null)) return next();
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...pilot.status(), now: Date.now() });
+});
 app.get('/nuke/last', (req, res, next) => {
   const sess = authEnabled() ? readSession(req) : null;
   const uid = sess ? sess.uid : null;
@@ -2127,7 +2195,17 @@ app.get('/admin/api/feedback', adminRead(async () => {
   const [feedback, overrides] = await Promise.all([storage.adminFeedback(), storage.getWordOverrides().catch(() => [])]);
   // Tell the admin what the game does with each suggested word right now.
   for (const f of feedback) if (f.word) f.valid_now = validWords.has(f.word);
-  return { feedback, overrides };
+  // Batch 96: a pre-selected tier for words an approval would add, and every word
+  // the admin has added with the tier it plays at.
+  for (const f of feedback) {
+    if (f.word && f.kind === 'word_add' && !isBaseWord(f.word)) { f.needs_tier = true; f.suggest = suggestTier(f.word); }
+  }
+  const byWord = new Map(overrides.map(o => [o.word, o]));
+  const added = adminAddedWords().map(a => {
+    const o = byWord.get(a.word) || {};
+    return { word: a.word, tier: a.tier, prev_tier: o.prev_tier || null, created_at: o.created_at || null, suggest: suggestTier(a.word) };
+  }).sort((x, y) => String(y.created_at || '').localeCompare(String(x.created_at || '')));
+  return { feedback, overrides, added, tiers: TIER_NAMES };
 }));
 app.get('/admin/api/log', adminRead(async () => ({ log: await storage.adminLog() })));
 app.get('/admin/api/live-rarity', adminRead(async () => liveRarity.adminView(storage))); // batch 81
@@ -2142,13 +2220,16 @@ app.post('/admin/api/word', async (req, res) => {
   if (word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters to be playable.' });
   if (!['add', 'remove', 'clear'].includes(b.change)) return res.status(400).json({ error: 'bad change' });
   if (b.change === 'add' && removedWords.has(word)) return res.status(400).json({ error: 'That word is on the blocked list (data/removals.txt).' });
+  // Batch 96: a word the dictionary files do not have plays at a tier the admin picks.
+  const tier = b.change === 'add' && !isBaseWord(word) ? b.tier : null;
+  if (b.change === 'add' && !isBaseWord(word) && !TIER_NAMES.includes(tier)) return res.status(400).json({ error: 'Pick a tier for this word.' });
   try {
-    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId);
+    const stored = await storage.setWordOverride(word, b.change === 'clear' ? null : b.change, adminId, tier);
     if (b.change === 'clear' && !stored) return res.json({ ok: true, valid: validWords.has(word) }); // nothing to undo
-    applyWordOverride(word, b.change);
+    applyWordOverride(word, b.change, tier);
     if (b.change !== 'clear') await storage.adminHandleWordFeedback(word);
-    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: { word } });
-    res.json({ ok: true, valid: validWords.has(word) });
+    await storage.adminLogAction({ adminId, action: 'word_' + b.change, targetUserId: null, detail: tier ? { word, tier } : { word } });
+    res.json({ ok: true, valid: validWords.has(word), tier: tier || null });
   } catch (err) {
     console.error('admin word change failed:', err.message);
     res.status(500).json({ error: 'failed' });
@@ -2175,14 +2256,18 @@ app.post('/admin/api/action', async (req, res) => {
       if (row.handled_at) return res.status(409).json({ error: 'That suggestion was already answered.' });
       if (b.approve && row.kind === 'word_add' && removedWords.has(row.word)) return res.status(400).json({ error: 'That word is on the blocked list. Reject it instead.' });
       if (b.approve && row.kind === 'word_add' && row.word.length < 3) return res.status(400).json({ error: 'Words need at least 3 letters. Reject it instead.' });
+      // Batch 96: approving a new word needs a tier (COMMON..LEGENDARY).
+      const addTier = b.approve && row.kind === 'word_add' && !isBaseWord(row.word) ? b.tier : null;
+      if (b.approve && row.kind === 'word_add' && !isBaseWord(row.word) && !TIER_NAMES.includes(addTier)) return res.status(400).json({ error: 'Pick a tier for this word.' });
       // Claim the suggestion first so a second click or a stale tab cannot decide it twice.
       if (!(await storage.adminHandleWordFeedback(row.word))) return res.status(409).json({ error: 'That suggestion was already answered.' });
       if (b.approve) {
         const change = row.kind === 'word_add' ? 'add' : 'remove';
-        await storage.setWordOverride(row.word, change, adminId);
-        applyWordOverride(row.word, change);
+        await storage.setWordOverride(row.word, change, adminId, addTier);
+        applyWordOverride(row.word, change, addTier);
       }
       ok = true; detail = { word: row.word, kind: row.kind, approved: !!b.approve };
+      if (addTier) detail.tier = addTier;
     } else if (b.action === 'reset_field') {
       if (!ADMIN_FIELDS.includes(b.field)) return res.status(400).json({ error: 'bad field' });
       ok = await storage.adminResetField(id, b.field);
@@ -2349,9 +2434,19 @@ async function trophiesAndWall(identity, payload) {
 // Clients never see a stored trophy id (s01..s21 would tell them how many
 // exist). Each earned secret gets a stable opaque key instead.
 const secretKey = id => createHmac('sha256', SESSION_SECRET || 'bombparty').update('secret-trophy:' + id).digest('hex').slice(0, 8);
-function secretShelf(viewerUid, earned) {
-  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned, secretKey) } : {};
+// Batch 97: the Contagious card's small print names who it was caught from.
+async function secretShelf(viewerUid, earned, ownerUid) {
+  if (!featureOn('secret_trophies', viewerUid)) return {};
+  const notes = await recordsRoutes.contagiousNotes(recordsDeps, viewerUid, ownerUid, earned);
+  return { secrets: secretTrophies.shelf(earned, secretKey, notes) };
 }
+// ── Batch 97: history, Nemesis, First Footprint, money tree (see records-routes.js) ──
+const recordsRoutes = require('./records-routes');
+const recordsDeps = {
+  storage, featureOn, readSession, authEnabled, requireAdmin, records, secretTrophies,
+  safeName: (n) => (n && isAllowedIdentityText(n) && !removedWords.has(String(n).trim().toLowerCase())) ? String(n) : null,
+};
+recordsRoutes.install(app, recordsDeps);
 
 app.get('/career/stats', async (req, res) => {
   const sess = readSession(req);
@@ -2365,7 +2460,7 @@ app.get('/career/stats', async (req, res) => {
       let unclaimedWords = 0;
       if (deviceId) { try { unclaimedWords = (await storage.claimPreview(deviceId)).words; } catch (e) { unclaimedWords = 0; } }
       const { trophies, legendaries, earned } = await trophiesAndWall({ userId: acct.id }, payload);
-      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...secretShelf(acct.id, earned), ...(await duelCareerField(req, acct.id)) });
+      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...(await secretShelf(acct.id, earned, acct.id)), ...(await duelCareerField(req, acct.id)), ...(await recordsRoutes.careerFields(recordsDeps, acct.id, acct.id)) });
     }
     // Guest device career: only unclaimed rows for that device (no account fields).
     const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
@@ -2445,7 +2540,7 @@ app.get('/career/player/:id', async (req, res) => {
       const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
       earnedAchievements = achievements.publicView(rows);
     } catch (e) { console.error('achievements read failed:', e.message); }
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...secretShelf(viewer ? viewer.uid : null, earned), ...(await duelCareerField(req, id)) });
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...(await secretShelf(viewer ? viewer.uid : null, earned, id)), ...(await duelCareerField(req, id)), ...(await recordsRoutes.careerFields(recordsDeps, viewer ? Number(viewer.uid) : null, id)) });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -2589,6 +2684,17 @@ console.log(
 );
 
 ensureDaily(); // build today's daily sequence up front
+// Batch 96 (review): with a database, scoring waits only for one quick read of
+// the day switches. Both off (and BP_LIVE_RARITY unset): released at once, as
+// before. Living rarity on today: held until today's table is loaded (start()).
+// Family tiers alone needs nothing more than the read. A failed or slow read
+// keeps the hold until the full boot step below (capped per request as before).
+if (storage.name === 'postgres' && liveRarity.isReady()) { // (BP_LIVE_RARITY on already holds until start())
+  liveRarity.expectStart();
+  daySwitch.load({ getDaySwitches: () => within(storage.getDaySwitches(), 1500).catch(err => { if (err && err.code === '42P01') return []; throw err; }) }, { tries: 1 }) // 42P01: first boot, no table yet
+    .then((ok) => { if (ok && !liveRarity.enabled()) liveRarity.markReady(); })
+    .catch(() => {});
+}
 
 // Persistence boot: run migrations (pg) and print exactly one status line;
 // these lines are the deploy-logs verification signal. A failed init is loud
@@ -2601,21 +2707,35 @@ storage.init().then(async () => {
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
     await loadFeatureFlags(); // batch 90
+    if (!(await daySwitch.load(storage))) console.error('DAY SWITCHES NOT LOADED: family tiers and living rarity play as off until a restart reads them'); // batch 96
+    // Batch 97: the one-off records backfill (paced, resumable) and the daily
+    // gold check, both off the request path, a little after boot.
+    {
+      const delay = Number(process.env.BP_RECORDS_DELAY_MS) || 2 * 60 * 1000;
+      const t = setTimeout(() => { records.runBackfill().then(() => records.runGold()).catch(() => {}); }, delay);
+      if (t.unref) t.unref();
+      const g = setInterval(() => { records.runGold().catch(() => {}); }, 60 * 60 * 1000);
+      if (g.unref) g.unref();
+    }
     // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
     try {
       const overrides = await storage.getWordOverrides();
       let n = 0;
-      for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action)) n++;
+      dictionary.setFamilyBatching(true); // batch 96 review: one family rebuild after all stored decisions
+      try { for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action, o.tier)) n++; }
+      finally { dictionary.setFamilyBatching(false); }
       console.log(`word decisions applied: ${n}`);
     } catch (err) {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
     }
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91: not awaited, nothing waits on it
+    pilot.init(); // batch 99: not awaited, never throws
     startRankScheduler();
     liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91
+    pilot.init(); // batch 99
     liveRarity.markReady(); // batch 81: no database, living rarity is off
   }
 }).catch(err => {
@@ -3513,6 +3633,7 @@ function endGame(code, winner) {
   // Batch 85: players who left mid-game keep their place in the results.
   const departed = game.departed || [];
   const everyone = [...game.players, ...departed];
+  if (everyone.length >= 2) pilot.onGameEnd(); // batch 99: The Pilot Light (O(1), a save at most once an hour)
   const allWords = [];
   for (const p of everyone) {
     for (const w of p.stats.words) allWords.push({ ...w, player: p.name });
@@ -3849,6 +3970,7 @@ function onScrambleTimeout(code) {
     eliminated,
   });
   try { nuke.showInRoom(code, game, submissions.map(x => x.word)); } catch (err) { console.error('nuke hook failed:', err && err.message); } // batch 91: only words just made public
+  try { honk.onReveal({ code, room, words: submissions.map(x => x.word) }); } catch (err) { console.error('honk failed:', err && err.message); } // batch 99: one per round, at the reveal
 
   // After the reveal pause: advance, or end. The window is full only when a
   // stage-2 loser sequence will play (all-submit round with a lowest-word loss);
@@ -3886,6 +4008,7 @@ function handleScrambleSubmit(code, socket, word) {
     socket.emit('word_rejected', {
       playerId: player.id, playerName: player.name, word: normalized, reason,
     });
+    try { bombLines.onRejected({ code, room, word: normalized, prompt: game.prompt, reason, target: socket }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: private, like the rejection
     storage.recordWordRejection({
       mode: 'scramble', deviceId: player.deviceId, userId: player.userId, gameId: game.gameId,
       word: normalized, reason,
@@ -3967,6 +4090,7 @@ function handleScrambleSubmit(code, socket, word) {
     firstTimeThisGame,
   });
   io.to(code).emit('player_submitted', { id: player.id });
+  try { bombLines.onAccepted({ code, room, word: normalized, prompt: game.prompt, tier, msLeft: null, target: socket }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: to the submitter only
 
   // Alphabet emissions: the strip and the long-word bonus letter are the
   // submitter's private business in scramble (revealing "someone found a 12+
@@ -4755,6 +4879,7 @@ io.on('connection', (socket) => {
           reason: 'restricted',
           letters: offending,
         });
+        try { bombLines.onRejected({ code, room: rooms[code], word: normalized, prompt: game.prompt, reason: 'restricted' }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99
         storage.recordWordRejection({
           mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
           gameId: game.gameId, word: normalized, reason: 'restricted',
@@ -4776,6 +4901,7 @@ io.on('connection', (socket) => {
         word: normalized,
         reason: result.reason,
       });
+      try { bombLines.onRejected({ code, room: rooms[code], word: normalized, prompt: game.prompt, reason: result.reason }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99
       storage.recordWordRejection({
         mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
         gameId: game.gameId, word: normalized, reason: result.reason,
@@ -4894,10 +5020,17 @@ io.on('connection', (socket) => {
       if (game.well.remaining <= 0) wellDry(code, game, null);
     }
 
+    const playedPrompt = game.prompt, msLeft = Math.round((game.effTimer || 0) * 1000) - timeMs; // batch 99
     game.currentIndex = nextAliveIndex(game, game.currentIndex);
     startTurn(code);
     // Batch 91: after the turn has passed, never over the fuse that just ended.
     try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode: (rooms[code].quickplay ? 'quickplay-' : '') + game.mode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
+    // Batch 99: after the turn has passed. The honk skips the player whose fuse just lit.
+    try {
+      const next = game.players[game.currentIndex];
+      honk.onTurnPassed({ code, room: rooms[code], word: normalized, currentId: next && next.id });
+      bombLines.onAccepted({ code, room: rooms[code], word: normalized, prompt: playedPrompt, tier, msLeft });
+    } catch (err) { console.error('batch 99 hook failed:', err && err.message); }
   });
 
   // Batch 91: a player who reconnects, joins late or just got the feature asks
@@ -4938,6 +5071,7 @@ io.on('connection', (socket) => {
     current.b98Typed = { round: game.round, gameId: game.gameId, text }; // batch 98: Half Burnt Slip
     // Cosmetic channel: mirror raw, unfiltered, to everyone else in the room.
     socket.to(code).emit('typing', { playerId: current.id, text: String(text == null ? '' : text) });
+    secrets.typing(game, socket.id, text); // batch 97: Finish Their Sentence keeps the last text per seat
   });
 
   // Batch 63: invite a recent co-player (signed in, shared a game, online) to
@@ -5097,6 +5231,7 @@ io.on('connection', (socket) => {
       if (s && !chatHidden(s, msg)) s.emit('chat_message', msg);
     }
     done({ ok: true });
+    try { bombLines.onChat({ code, room, text }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: hi bomb
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,
@@ -5268,5 +5403,6 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+  // Batch 97: the real port, so tests can boot with PORT=0 and read it from here.
+  console.log(`Server running at http://localhost:${httpServer.address().port}`);
 });

@@ -51,7 +51,10 @@ When a played word was shifted, the word log row carries a small text tag next t
 - Bounds are enforced where the table is computed and again where a grade is read.
 
 ## Switches
-- `BP_LIVE_RARITY` unset (default): no provider is registered and every grade is exactly as before. The admin Rarity tab still shows a dry run on real data.
+- Batch 96: on/off is the admin Features tab row "Living rarity" (`living_rarity`, Off or On only). A change is stored as pending and takes effect at the next 00:00 UTC (`day_switches` table, `day-switch.js`), so a day never mixes grades. Tomorrow's table is built as soon as tomorrow is switched on (and by the half-hour check); switched on in the last ten minutes of a UTC day, the first day plays on base grades and the table starts the day after.
+- `BP_LIVE_RARITY` set: overrides the admin switch for every day (1/true/on/yes is on, anything else off). For tests and local runs, like `BP_FEATURES`.
+- Off (default): every grade is exactly as before. The admin Rarity tab still shows a dry run on real data.
+- Family tiers (`family_tiers`, batch 96) compose with this: shifts are applied to the base grade of the day, which is the family tier when that switch is on.
 - No database: off.
 - `BP_LIVE_RARITY_PARAMS='{"down1MinPlayers":20}'`: tune any numeric setting without a deploy.
 

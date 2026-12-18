@@ -14,7 +14,7 @@ const BASE = 9425 + Math.floor(Math.random() * 20); // 9425 to 9446
 const servers = [], clients = [];
 const TINY = [...dict.substringCounts[3]].filter(([s, n]) => n === 3 && dict.unplayedCountScan(s) === 3)[0][0];
 function boot(port, features) {
-  const env = { ...process.env, PORT: String(port), BP_GRACE_MS: '4000', BP_QP_COUNTDOWN_MS: '500', BP_QP_EXTEND_MS: '300', BP_QP_REMATCH_MS: '60000', BP_FEATURES: features,
+  const env = { ...process.env, PORT: '0', BP_GRACE_MS: '4000', BP_QP_COUNTDOWN_MS: '500', BP_QP_EXTEND_MS: '300', BP_QP_REMATCH_MS: '60000', BP_FEATURES: features,
     BP_WELL_FORCE_PROMPTS: 'ing,' + TINY };
   delete env.DATABASE_URL;
   const s = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -22,7 +22,8 @@ function boot(port, features) {
   s.log = '';
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + s.log)), 30000);
-    const on = d => { s.log += d; if (s.log.includes('Server running')) { clearTimeout(t); resolve('http://localhost:' + port); } };
+    // Batch 97: booted on PORT=0; the server logs the port it really got.
+    const on = d => { s.log += d; const m = s.log.match(/Server running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve('http://localhost:' + m[1]); } };
     s.stdout.on('data', on); s.stderr.on('data', on);
     s.on('exit', c => reject(new Error('server exited ' + c + '\n' + s.log.slice(-1500))));
   });
