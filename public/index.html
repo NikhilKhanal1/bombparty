@@ -4174,7 +4174,10 @@
     .b98-slip .bs-meta { color: var(--text-muted); font-size: 12px; margin-top: 4px; }
     .b98-maplink { margin-top: 12px; background: none; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
     .b98-maplink:hover { background: var(--surface-2); }
-  </style>
+  .chat-dev{font-weight:700;color:#f2c14e;background:linear-gradient(100deg,#c8961e 0%,#f2c14e 35%,#fff3b0 50%,#f2c14e 65%,#c8961e 100%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:chatDevShine 3.2s steps(16) infinite}
+@keyframes chatDevShine{0%{background-position:100% 0}60%,100%{background-position:-120% 0}}
+@media (prefers-reduced-motion: reduce){.chat-dev{animation:none;background-position:50% 0}}
+</style>
 <script data-goatcounter="https://bombparty.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </head>
 <body>
@@ -8346,6 +8349,7 @@
         d.style.color = TROPHY_PALETTE[icon.f].accent;
         card.appendChild(d);
         if (t.note) card.appendChild(el('div', 'tc-note', String(t.note)));
+        if (t.how) { card.title = String(t.how); card.setAttribute('aria-label', String(t.name || '') + '. ' + String(t.how)); card.tabIndex = 0; } // how it was earned, on hover
         return card;
       }
       function renderSecrets(isPublic) {
@@ -12304,7 +12308,7 @@
       chatLog.scrollTop = chatLog.scrollHeight;
     });
     socket.on('chat_message', (m) => chatLine(m || {}, false));
-    function chatLine({ id, name, text, playerId, uid, at }, replay) {
+    function chatLine({ id, name, text, playerId, uid, at, dev }, replay) {
       if (playerId && mutedChat.has(playerId)) return;
       if (uid != null && (mutedChat.has('u:' + uid) || blockedIds.has(Number(uid)))) return;
       if (id != null && chatLog.querySelector(`p[data-mid="${Number(id)}"]`)) return; // already on screen
@@ -12317,7 +12321,10 @@
       if (at) { const d = new Date(at); if (!isNaN(d)) p.title = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
       const mention = playerId !== socket.id && mentionsMe(text);
       if (mention) { p.classList.add('chat-mention'); if (!replay) bgBump(); }
-      p.appendChild(document.createTextNode(`${name}: ${text}`));
+      if (dev) { // the developer: name in bold shiny gold
+        const nm = document.createElement('span'); nm.className = 'chat-dev'; nm.textContent = name; nm.title = 'Bombparty developer';
+        p.appendChild(nm); p.appendChild(document.createTextNode(`: ${text}`));
+      } else p.appendChild(document.createTextNode(`${name}: ${text}`));
       if (playerId && playerId !== socket.id) {
         p.tabIndex = 0;
         const mute = document.createElement('button');

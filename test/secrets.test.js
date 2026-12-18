@@ -67,8 +67,8 @@ test('secrets: the list is 23 opaque ids with dry, dash-free copy and small hand
   const families = new Set(['leg', 'speed', 'streak', 'volume', 'unique', 'daily', 'stone', 'bomb']);
   ST.DEFS.forEach((d, i) => {
     assert.equal(d.id, 's' + String(i + 1).padStart(2, '0'));
-    assert.ok(d.name && d.note && d.note.length <= 48, d.id + ' copy');
-    assert.ok(!/[\u2013\u2014!]/.test(d.name + d.note), d.id + ' has a dash or hype');
+    assert.ok(d.name && typeof d.note === 'string' && d.note.length <= 60 && d.how, d.id + ' copy');
+    assert.ok(!/[\u2013\u2014]/.test(d.name + d.note + d.how), d.id + ' has a dash');
     assert.ok(!/[\u{1F000}-\u{1FFFF}]/u.test(d.name + d.note), d.id + ' has an emoji');
     assert.ok(families.has(d.icon.f), d.id + ' palette');
     assert.ok(d.icon.r.length >= 3 && d.icon.r.length <= 9, d.id + ' is as simple as the shelf icons');
@@ -80,8 +80,8 @@ test('secrets: the list is 23 opaque ids with dry, dash-free copy and small hand
   });
   assert.equal(new Set(ST.DEFS.map(d => d.name)).size, 23);
   const rock = ST.DEFS.find(d => d.key === 'rock');
-  assert.equal(rock.name, "It's a rock."); assert.equal(rock.note, 'attendance confirmed'); assert.equal(rock.icon.f, 'stone');
-  assert.equal(ST.DEFS.find(d => d.key === 'wrong_box').note, 'so close. wrong box.');
+  assert.equal(rock.name, "It's a rock."); assert.equal(rock.note, 'Out there doing straight cardio'); assert.equal(rock.how, 'Lost a whole game without landing a word.'); assert.equal(rock.icon.f, 'stone');
+  assert.equal(ST.DEFS.find(d => d.key === 'wrong_box').note, 'Nice try, champ');
 });
 
 test('secrets: word quirks (On Brand, Y Not, There and Back, The Long Way Round, Snooze)', () => {
@@ -428,11 +428,11 @@ test('secrets: the shelf is sent earned secrets only, oldest first, under opaque
   const rows = [{ id: 'leg_1', earned_at: new Date(5) }, { id: 's20', earned_at: new Date(3000) }, { id: 's01', earned_at: new Date(1000) }, { id: 's99', earned_at: new Date(1) }];
   const out = ST.shelf(rows, key);
   assert.deepEqual(out.map(x => x.key), [key('s01'), key('s20')]);
-  assert.deepEqual(Object.keys(out[0]).sort(), ['earned_at', 'icon', 'key', 'name', 'note']);
+  assert.deepEqual(Object.keys(out[0]).sort(), ['earned_at', 'how', 'icon', 'key', 'name', 'note']);
   assert.equal(out[1].name, "It's a rock.");
   assert.deepEqual(ST.shelf([], key), []); assert.deepEqual(ST.shelf(null, key), []);
   const text = JSON.stringify(out);
-  for (const d of ST.DEFS) if (!['s01', 's20'].includes(d.id)) assert.ok(!text.includes(d.name) && !text.includes(d.note), d.id + ' leaked');
+  for (const d of ST.DEFS) if (!['s01', 's20'].includes(d.id)) assert.ok(!text.includes(d.name) && (!d.note || !text.includes(d.note)) && !text.includes(d.how), d.id + ' leaked');
   assert.ok(!/"s\d\d"/.test(JSON.stringify(ST.shelf(rows, () => 'abcd1234'))), 'the stored id is never in the payload');
 });
 
@@ -440,7 +440,7 @@ test('secrets: the page carries no names, small print or criteria', () => {
   const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   for (const d of ST.DEFS) {
     if (d.name.length > 5) assert.ok(!page.includes(d.name), d.name + ' is in the page');
-    assert.ok(!page.includes(d.note), d.id + ' small print is in the page');
+    assert.ok(!d.note || !page.includes(d.note), d.id + ' small print is in the page');
     assert.ok(!page.includes(JSON.stringify(d.icon.r)), d.id + ' icon is in the page');
   }
   assert.ok(!/['"]s(0[1-9]|1\d|2[0-3])['"]/.test(page), 'no secret ids in the page');
@@ -596,9 +596,9 @@ test('database: real play lands secrets on the shelf, quietly, and only for the 
   assert.equal(new Set(own.secrets.map(c => c.key)).size, own.secrets.length);
   assert.ok(!/"s\d\d"/.test(JSON.stringify(own)), 'an ordinal id leaked');
   const wb = own.secrets.find(s => s.name === 'Wrong Box');
-  assert.equal(wb.note, 'so close. wrong box.'); assert.ok(Array.isArray(wb.icon.r) && wb.icon.f); assert.ok(wb.earned_at);
+  assert.equal(wb.note, 'Nice try, champ'); assert.ok(Array.isArray(wb.icon.r) && wb.icon.f); assert.ok(wb.earned_at);
   const text = JSON.stringify(own);
-  for (const d of ST.DEFS) if (!got.includes(d.id)) assert.ok(!text.includes(d.name) && !text.includes(d.note), d.id + ' leaked to someone who has not earned it');
+  for (const d of ST.DEFS) if (!got.includes(d.id)) assert.ok(!text.includes(d.name) && (!d.note || !text.includes(d.note)), d.id + ' leaked to someone who has not earned it');
   // Someone else looking at Ben: the same earned ones, nothing more.
   const pub = (await get(URL, ana, '/career/player/' + ben)).body;
   assert.deepEqual(pub.secrets.map(s => s.name).sort(), gotNames);
@@ -612,7 +612,7 @@ test('database: real play lands secrets on the shelf, quietly, and only for the 
   assert.deepEqual(offOwn.trophies, own.trophies, 'the twelve are identical either way');
   const offPub = (await get(URL_OFF, ana, '/career/player/' + ben)).body;
   assert.ok(!('secrets' in offPub));
-  for (const body of [offOwn, offPub]) { const t = JSON.stringify(body); for (const d of ST.DEFS) assert.ok(!t.includes(d.note), d.id + ' in a feature-off payload'); }
+  for (const body of [offOwn, offPub]) { const t = JSON.stringify(body); for (const d of ST.DEFS) assert.ok(!d.note || !t.includes(d.note), d.id + ' in a feature-off payload'); }
   assert.equal((await get(URL_OFF, null, '/features')).body.features.secret_trophies, undefined);
 
   // The same things again: no second row, no new date, no second line.
