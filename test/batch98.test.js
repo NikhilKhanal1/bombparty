@@ -81,18 +81,18 @@ const answerFor = (prompt, used) => dict.exampleWordFor(prompt, used || new Set(
 // ── Unit: previews ──
 test('batch 98: dare and room previews are plain facts, never the word', () => {
   const m = site.dareMeta('abcdEFGH', { prompt: 'ab', length: 9, tier: 'EPIC' });
-  assert.equal(m.title, 'Dare: prompt AB, a 9-letter Epic word');
+  assert.equal(m.title, 'Dare: beat my word on AB');
   assert.equal(m.path, '/dare/abcdEFGH');
-  assert.equal(site.dareMeta('abcdEFGH', { prompt: 'ing', length: 8, tier: 'RARE' }).title, 'Dare: prompt ING, an 8-letter Rare word');
-  assert.equal(site.dareMeta('abcdEFGH', { prompt: 'ing', length: 11, tier: 'LEGENDARY' }).title, 'Dare: prompt ING, an 11-letter Legendary word');
+  assert.equal(site.dareMeta('abcdEFGH', { prompt: 'ing', length: 8, tier: 'RARE' }).title, 'Dare: beat my word on ING');
+  assert.equal(site.dareMeta('abcdEFGH', { prompt: 'ing', length: 11, tier: 'LEGENDARY' }).title, 'Dare: beat my word on ING');
   assert.match(site.dareMeta('bad', null).title, /^A dare on /);
   assert.equal(site.dareMeta('../etc/x', null).path, '/');
   const plain = site.roomMeta('ABCD', { mode: 'classic', players: 3, playing: false });
   assert.match(plain.description, /^Classic room, 3 players\./);
   const f = site.roomMeta('ABCD', { mode: 'classic', players: 3, playing: true }, { seats: 3, max: 16, streak: { name: 'Mango', count: 4 } });
-  assert.equal(f.description, 'Classic room, 3 of 16 seats taken, game in progress. Mango has won 4 in a row.');
+  assert.equal(f.description, 'Classic room, 3/16 players, game in progress. Mango won the last 4.');
   const nostreak = site.roomMeta('ABCD', { mode: 'scramble', players: 2, playing: false }, { seats: 2, max: 16, streak: null });
-  assert.equal(nostreak.description, 'Scramble room, 2 of 16 seats taken.');
+  assert.equal(nostreak.description, 'Scramble room, 2/16 players.');
   const html = site.headHtml(site.roomMeta('ABCD', { mode: 'classic', players: 1 }, { seats: 1, max: 16, streak: { name: '<b>x</b>', count: 3 } }), 'http://h');
   assert.ok(!html.includes('<b>'));
 });
@@ -300,7 +300,7 @@ test('batch 98: with every switch off, nothing new answers and old payloads are 
   await sleep(300);
   for (const c of [a, b]) assert.ok(!c.log.some(e => e[0] === 'dare_offer'));
   const prev = await get(OFF + '/' + code);
-  assert.ok(!/seats taken/.test(prev.body));
+  assert.ok(!/\/16 players/.test(prev.body));
 });
 
 // ── Server: switches on ──
@@ -342,7 +342,7 @@ test('batch 98: red pen covers only the rounds a finished run reached, for the d
 test('batch 98: after a room game the player gets a dare offer, the link plays once per device, and the word stays hidden until it ends', async () => {
   const { a, b, code, turn } = await duel(ON);
   const prev0 = await get(ON + '/' + code);
-  assert.match(prev0.body, /2 of 16 seats taken/);
+  assert.match(prev0.body, /2\/16 players/);
   const cur = turn.currentId === a.id ? a : b;
   const word = answerFor(turn.prompt);
   const offer = once(cur, 'dare_offer', () => true, 15000);
@@ -357,7 +357,7 @@ test('batch 98: after a room game the player gets a dare offer, the link plays o
   assert.equal(made.status, 200);
   const id = made.body.id;
   const page = await get(ON + '/dare/' + id);
-  assert.match(page.body, new RegExp(`Dare: prompt ${turn.prompt.toUpperCase()}, an? ${word.length}-letter`));
+  assert.match(page.body, new RegExp(`Dare: beat my word on ${turn.prompt.toUpperCase()}`));
   assert.ok(!page.body.toLowerCase().includes('"' + word + '"'));
   const info = await get(ON + `/dare/${id}/info?dev=d1`);
   assert.equal(info.body.state, 'new');
