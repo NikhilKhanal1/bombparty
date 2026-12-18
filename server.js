@@ -30,6 +30,31 @@ const ach = require('./achievement-tracker').createTracker({
   const recordWordEvent = storage.recordWordEvent.bind(storage);
   storage.recordWordEvent = (evt) => { ach.onWord(evt); return recordWordEvent(evt); };
 }
+// Batch 92: secret trophies (see secret-trophies.js). Tracked for every signed-in
+// account whatever the preview switch says; only what is SHOWN is gated. Every
+// call into `secrets` is fire-and-forget and never throws.
+const secretTrophies = require('./secret-trophies');
+const secretNews = new Set(); // accounts with a secret found since their last results screen
+const secrets = secretTrophies.createSecrets({
+  storage,
+  isValid: (word, prompt, used) => isValidWord(word, prompt, used).valid,
+  onNew: (uid) => { if (secretNews.size < 5000) secretNews.add(uid); },
+});
+// After a game or a Daily ends: one quiet line on the results screen for anyone
+// who found a secret. Sent a moment later so the write has landed, to that
+// account's own sockets only, and only when the feature is on for them.
+function secretNotice(uids) {
+  const list = [...new Set((uids || []).filter(u => u != null).map(Number))];
+  if (!secrets.enabled || !list.length) return;
+  const t = setTimeout(() => {
+    for (const uid of list) {
+      if (!secretNews.delete(uid) || !featureOn('secret_trophies', uid)) continue;
+      for (const sid of onlineUsers.get(uid) || []) { const sk = io.sockets.sockets.get(sid); if (sk) sk.emit('secret_found'); }
+    }
+  }, SECRET_NOTICE_MS);
+  if (t.unref) t.unref();
+}
+const SECRET_NOTICE_MS = Number(process.env.BP_SECRET_NOTICE_MS) || 1500;
 const PORT = process.env.PORT || 3000;
 
 // ── Batch 82: link previews + installable site ────────────────────────────────
@@ -288,6 +313,7 @@ function dailyIdentity(userId, deviceId) {
 function ensureDaily() {
   const info = utcDateInfo();
   if (!dailyCache || dailyCache.int !== info.int) {
+    if (dailyCache) secrets.dailyRollover(dailySessions, dailyCache.int, DAILY_TIMER_MS + DAILY_GRACE_MS); // batch 92: runs in progress at midnight
     dailyCache = { int: info.int, iso: info.iso, prompts: generateDailyPrompts(info.int) };
     dailySessions.clear();
     dailyByIdentity.clear();
@@ -398,6 +424,7 @@ function endDaily(session, daily, req, reason) {
     maxStreak: session.maxStreak, alphabetClears: session.alphabetClears, total: DAILY_TOTAL,
   });
   insightsOnFinish(session); // batch 60: count the run in the live insights now
+  secrets.dailyEnd(session); secretNotice([session.userId]); // batch 92
   // Tier distribution of the run, for later calibration from live logs.
   const tc = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
   for (const t of session.tiles) tc[t] = (tc[t] || 0) + 1;
@@ -536,6 +563,7 @@ app.post('/daily/submit', (req, res) => {
   if (!result.valid) {
     // Free retry (base-game parity): no penalty, it just breaks the clean streak.
     session.streak = 0;
+    secrets.dailyReject(session); // batch 92
     storage.recordWordRejection({
       mode: 'daily', deviceId: session.deviceId, userId: session.userId, gameId: session.id,
       word, reason: result.reason,
@@ -555,6 +583,7 @@ app.post('/daily/submit', (req, res) => {
   session.maxStreak = Math.max(session.maxStreak, session.streak);
   session.tiles.push(tier);
   session.words.push({ word, tier, points, prompt });
+  secrets.dailyWord(session, word, prompt, elapsed, DAILY_TIMER_MS); // batch 92
   // Persistence spine: one event per accepted word, fire-and-forget (rule:
   // gameplay never blocks on the database).
   storage.recordWordEvent({
@@ -1997,7 +2026,15 @@ function acctFields(acct) {
 async function trophiesAndWall(identity, payload) {
   const earned = await storage.awardTrophies(identity);
   const legendaries = await storage.legendaryWall(identity);
-  return { trophies: buildTrophyList(earned, payload), legendaries };
+  return { trophies: buildTrophyList(earned, payload), legendaries, earned };
+}
+// Batch 92: the Secrets row of the shelf. Present only when the feature is on
+// for the VIEWER, and only ever the secrets that account has earned.
+// Clients never see a stored trophy id (s01..s21 would tell them how many
+// exist). Each earned secret gets a stable opaque key instead.
+const secretKey = id => createHmac('sha256', SESSION_SECRET || 'bombparty').update('secret-trophy:' + id).digest('hex').slice(0, 8);
+function secretShelf(viewerUid, earned) {
+  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned, secretKey) } : {};
 }
 
 app.get('/career/stats', async (req, res) => {
@@ -2011,8 +2048,8 @@ app.get('/career/stats', async (req, res) => {
       const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
       let unclaimedWords = 0;
       if (deviceId) { try { unclaimedWords = (await storage.claimPreview(deviceId)).words; } catch (e) { unclaimedWords = 0; } }
-      const { trophies, legendaries } = await trophiesAndWall({ userId: acct.id }, payload);
-      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...(await duelCareerField(req, acct.id)) });
+      const { trophies, legendaries, earned } = await trophiesAndWall({ userId: acct.id }, payload);
+      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...secretShelf(acct.id, earned), ...(await duelCareerField(req, acct.id)) });
     }
     // Guest device career: only unclaimed rows for that device (no account fields).
     const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
@@ -2083,7 +2120,8 @@ app.get('/career/player/:id', async (req, res) => {
     if (!acct) return res.status(404).json({ error: 'not found' });
     const payload = await storage.careerStats({ userId: id });
     if (!payload) return res.json({ available: false });
-    const { trophies, legendaries } = await trophiesAndWall({ userId: id }, payload);
+    const { trophies, legendaries, earned } = await trophiesAndWall({ userId: id }, payload);
+    const viewer = authEnabled() ? readSession(req) : null; // batch 92
     // Batch 80: earned achievements are public (earned ones only, never progress).
     let earnedAchievements = { total: achievements.CATALOGUE.length, categories: achievements.CATEGORIES, earned: [] };
     try {
@@ -2091,7 +2129,7 @@ app.get('/career/player/:id', async (req, res) => {
       const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
       earnedAchievements = achievements.publicView(rows);
     } catch (e) { console.error('achievements read failed:', e.message); }
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...(await duelCareerField(req, id)) });
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...secretShelf(viewer ? viewer.uid : null, earned), ...(await duelCareerField(req, id)) });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -2917,6 +2955,7 @@ function startTurn(code) {
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
   const current = game.players[game.currentIndex];
+  secrets.turnStart(game); // batch 92
 
   io.to(code).emit('turn_start', {
     currentId: current.id,
@@ -2967,6 +3006,7 @@ function onTurnTimeout(code) {
     storage.recordAfkGame({ gameId: game.gameId, identityKey }).catch(err => console.error('afk_games insert failed:', err.message));
   }
   current.stats.currentStreak = 0; // a timeout breaks the valid-word streak
+  secrets.lifeLost(room, game, current, false); // batch 92
   // Batch 43: the bomb exploded on this player's turn - a miss for the safety meter.
   storage.recordTurnMiss({
     mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer',
@@ -3221,6 +3261,7 @@ function endGame(code, winner) {
   });
 
   if (wasSabotage) duelOnGameEnd(code, game, winner); // batch 93: rate the duel (async, never blocks)
+  secrets.gameEnd(room, game, winner); secretNotice([...(game.seatUserIds || [])]); // batch 92
 
   // Back to lobby state so the host can start a fresh game.
   room.game = null;
@@ -3283,6 +3324,7 @@ function startScrambleRound(code) {
   game.roundStartedAt = Date.now();
   game.effTimer = effTimer;         // mirrored by rejoin_state remainingMs
   game.overtimeActive = inOvertime; // mirrored by rejoin_state overtime
+  secrets.turnStart(game); // batch 92
 
   io.to(code).emit('round_start', {
     prompt: game.prompt,
@@ -3348,6 +3390,7 @@ function onScrambleTimeout(code) {
     p.stats.livesLost += 1;
     p.stats.currentStreak = 0;
     if (p.lives === 0) eliminated.push(p.id);
+    secrets.lifeLost(room, game, p, game.roundSubs.has(p.id)); // batch 92
     io.to(code).emit('life_lost', {
       playerId: p.id, playerName: p.name, lives: p.lives, eliminated: p.lives === 0,
     });
@@ -3412,6 +3455,7 @@ function handleScrambleSubmit(code, socket, word) {
   game.roundInput.add(player.id);
 
   const reject = (reason) => {
+    secrets.rejected(game, player, normalized); // batch 92
     socket.emit('word_rejected', {
       playerId: player.id, playerName: player.name, word: normalized, reason,
     });
@@ -3436,6 +3480,7 @@ function handleScrambleSubmit(code, socket, word) {
   const tier = getWordTier(normalized);
   const points = getWordScore(normalized);
   game.roundSubs.set(player.id, { word: normalized, points, tier, ms });
+  secrets.accepted(game, player, normalized, ms); // batch 92
 
   const firstTimeThisGame = !room.playedWords.has(normalized);
   room.playedWords.add(normalized);
@@ -3590,6 +3635,7 @@ function beginGame(code) {
     io.to(code).emit('game_start');
     broadcastLobby();
     console.log(`Game started in room ${code} (scramble)`);
+    secrets.gameStart(room.game); // batch 92
     startScrambleRound(code);
     return;
   }
@@ -3629,6 +3675,7 @@ function beginGame(code) {
   io.to(code).emit('game_start');
   broadcastLobby(); // flip the in-progress badge in the public list
   console.log(`Game started in room ${code}${mode === 'sabotage' ? ' (sabotage)' : ''}`);
+  secrets.gameStart(room.game); // batch 92
   startTurn(code);
 }
 
@@ -4258,6 +4305,7 @@ io.on('connection', (socket) => {
         current.stats.submissions.push({ word: normalized, valid: false, timeToAnswer: Date.now() - game.turnStartedAt, turnNumber: game.round });
         current.stats.currentStreak = 0;
         game.turnAttempts += 1;
+        secrets.rejected(game, current, normalized); // batch 92
         io.to(code).emit('word_rejected', {
           playerId: current.id,
           playerName: current.name,
@@ -4279,6 +4327,7 @@ io.on('connection', (socket) => {
       current.stats.submissions.push({ word: normalized, valid: false, timeToAnswer: Date.now() - game.turnStartedAt, turnNumber: game.round });
       current.stats.currentStreak = 0;
       game.turnAttempts += 1;
+      secrets.rejected(game, current, normalized); // batch 92
       io.to(code).emit('word_rejected', {
         playerId: current.id,
         playerName: current.name,
@@ -4302,6 +4351,7 @@ io.on('connection', (socket) => {
     const firstTimeThisGame = !rooms[code].playedWords.has(normalized);
     rooms[code].playedWords.add(normalized);
     current.stats.words.push({ word: normalized, length: normalized.length, timeMs, prompt: game.prompt, tier, points });
+    secrets.accepted(game, current, normalized, timeMs); // batch 92
     (game.wordLog || (game.wordLog = [])).push({ word: normalized, tier, score: points, prompt: game.prompt }); // batch 85: replayed to a rejoining player
     // Persistence spine: one event per accepted word, fire-and-forget (rule:
     // gameplay never blocks on the database).
@@ -4560,6 +4610,7 @@ io.on('connection', (socket) => {
     if (!room.chatLog) room.chatLog = [];
     room.chatSeq = (room.chatSeq || 0) + 1;
     const msg = { id: room.chatSeq, name, text, playerId: socket.id, uid: socket.data.uid ?? null, at: now };
+    secrets.chat(room, socket.id, socket.data.uid, text); // batch 92
     room.chatLog.push(msg);
     if (room.chatLog.length > CHAT_HISTORY_MAX) room.chatLog.shift();
     // Sent socket by socket so a player you blocked never reaches your chat.

@@ -960,6 +960,11 @@
     .tc-locked .tc-name { color: var(--text-muted); }
     .tc-date { font-size: 11px; }
     .tc-prog { font-size: 11px; color: var(--text-muted); }
+    /* Batch 92: secret trophies (same cards; one extra line of small print) */
+    .tc-note { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
+    .tc-secrets-head { margin-top: -14px; }
+    .secret-line { font-size: 12px; color: var(--text-muted); text-align: center; margin: 0 0 10px; }
+    #stats-screen .secret-line { margin: 24px 0 -14px; }
     /* Batch 80: achievements list (plain on purpose; the visual pass comes later) */
     .bp-notice.ach-toast { bottom: auto; top: 64px; width: max-content; max-width: calc(100vw / 0.9 - 32px); box-sizing: border-box; text-align: center; }
     .ach-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-sizing: border-box; }
@@ -7326,7 +7331,7 @@
         }
 
         if (activeTab === 'overview') renderOverview(ov, ranks, empty && !isPublic, avail ? data.duel : null);
-        else if (activeTab === 'trophies') renderTrophyCase();
+        else if (activeTab === 'trophies') renderTrophyCase(isPublic);
         else if (ACH_UI && activeTab === 'achievements') renderAchievements(isPublic); // batch 80
         else renderVault(vault, ov, ranks, displayName, isPublic);
       }
@@ -7802,6 +7807,8 @@
         volume: { base: 'var(--text)', shade: 'var(--text-muted)', hi: 'var(--gold-hi)', accent: 'var(--text)' },
         unique: { base: 'var(--purple)', shade: 'var(--purple)', hi: 'var(--gold-hi)', accent: 'var(--purple)' },
         daily: { base: 'var(--success)', shade: 'var(--success)', hi: 'var(--gold-hi)', accent: 'var(--success)' },
+        stone: { base: 'var(--text-muted)', shade: 'var(--border)', hi: 'var(--text)', accent: 'var(--text-muted)' }, // batch 92
+        bomb: { base: 'var(--bomb-body)', shade: 'var(--gold-2)', hi: 'var(--gold-1)', accent: 'var(--gold-1)' }, // batch 92: the logo's own bomb
       };
       const LEG_CUP = [[4, 2, 8, 6, 'base'], [2, 3, 2, 3, 'shade'], [12, 3, 2, 3, 'shade'], [6, 8, 4, 2, 'shade'], [5, 11, 6, 2, 'base'], [6, 4, 2, 1, 'hi'], [5, 3, 1, 2, 'hi']];
       const SS_BOLT = [[6, 1, 4, 5, 'base'], [4, 6, 6, 4, 'base'], [7, 10, 4, 5, 'base'], [8, 6, 2, 2, 'hi']];
@@ -7827,9 +7834,9 @@
         daily_top10x10: [[5, 1, 2, 5, 'shade'], [9, 1, 2, 5, 'shade'], [4, 6, 8, 7, 'base'], [4, 12, 8, 1, 'shade'], [7, 8, 2, 3, 'hi']],
       };
       const CRITERION = { daily_perfect: 'Reach round 30' };
-      function trophySprite(id, locked) {
-        const rects = TROPHY_RECTS[id] || [];
-        const pal = TROPHY_PALETTE[TROPHY_FAMILY[id]];
+      function trophySprite(id, locked, icon) { // batch 92: `icon` = { f, r } sent by the server for an earned secret
+        const rects = icon ? icon.r : (TROPHY_RECTS[id] || []);
+        const pal = TROPHY_PALETTE[icon ? icon.f : TROPHY_FAMILY[id]];
         const colorFor = (role) => {
           if (locked) return 'var(--trophy-silhouette)'; // batch 47: visible on every scheme (incl paper)
           return ({ base: pal.base, shade: pal.shade, hi: pal.hi, bg: 'var(--bg)' })[role] || pal.base;
@@ -7946,7 +7953,65 @@
         });
       }
 
-      function renderTrophyCase() {
+      // ── Secrets (batch 92) ── a second group on the shelf. The server sends only
+      // the secrets this account has earned (name, small print and icon included);
+      // nothing about the rest exists in this file. Blank cards fill out the last
+      // row of six, so their number says nothing about how many there are.
+      const SECRET_BLANK = [[5, 2, 6, 2], [4, 3, 2, 2], [10, 4, 2, 3], [7, 7, 4, 2], [7, 9, 2, 2], [7, 12, 2, 2]];
+      const SECRET_ROLES = { base: 1, shade: 1, hi: 1, bg: 1 };
+      function secretIcon(icon) { // only whole numbers on the 16 grid and known roles reach the sprite
+        const n = v => Math.max(0, Math.min(16, Math.floor(Number(v)) || 0));
+        if (!icon || !TROPHY_PALETTE[icon.f] || !Array.isArray(icon.r)) return { f: 'stone', r: [] };
+        return { f: icon.f, r: icon.r.slice(0, 24).map(q => [n(q[0]), n(q[1]), n(q[2]), n(q[3]), SECRET_ROLES[q[4]] ? q[4] : 'base']) };
+      }
+      function buildSecretCard(t) {
+        if (!t) { // not found yet
+          const card = el('div', 'tc-card tc-locked');
+          const sp = el('div', 'tc-sprite-wrap'); sp.innerHTML = trophySprite('', true, { f: 'stone', r: SECRET_BLANK });
+          card.appendChild(sp);
+          card.appendChild(el('div', 'tc-name', '???'));
+          return card;
+        }
+        const icon = secretIcon(t.icon);
+        const card = el('div', 'tc-card tc-earned');
+        card.setAttribute('data-tid', String(t.key));
+        const sp = el('div', 'tc-sprite-wrap'); sp.innerHTML = trophySprite('', false, icon);
+        card.appendChild(sp);
+        card.appendChild(el('div', 'tc-name', String(t.name || '')));
+        const when = new Date(t.earned_at);
+        const d = el('div', 'tc-date', isNaN(when) ? '' : fmtMonDayYear(when.toISOString().slice(0, 10)));
+        d.style.color = TROPHY_PALETTE[icon.f].accent;
+        card.appendChild(d);
+        if (t.note) card.appendChild(el('div', 'tc-note', String(t.note)));
+        return card;
+      }
+      function renderSecrets(isPublic) {
+        if (!BP.feature('secret_trophies') || !data || !Array.isArray(data.secrets)) return;
+        const found = data.secrets.filter(t => t && t.earned_at);
+        if (isPublic && !found.length) return; // someone else's shelf shows only what they found
+        const sec = el('div', 'cr-section');
+        const head = el('div', 'tc-head tc-secrets-head');
+        head.appendChild(el('span', 'tc-head-label', 'Secrets'));
+        head.appendChild(el('span', 'tc-head-count', found.length + ' found'));
+        sec.appendChild(head);
+        const shelf = el('div', 'tc-shelf');
+        found.forEach(t => shelf.appendChild(buildSecretCard(t)));
+        if (!isPublic) { const blanks = 6 - (found.length % 6); for (let i = 0; i < blanks; i++) shelf.appendChild(buildSecretCard(null)); }
+        sec.appendChild(shelf);
+        inner.appendChild(sec);
+        if (isPublic) return;
+        // The same one-shot earn ceremony as the shelf, once per secret per device.
+        let seen; try { seen = new Set(JSON.parse(localStorage.getItem('bp-secrets-seen') || '[]')); } catch (e) { seen = new Set(); }
+        const newly = found.map(t => String(t.key)).filter(id => !seen.has(id));
+        if (!newly.length) return;
+        requestAnimationFrame(() => {
+          if (!reduceMotion()) [...shelf.children].forEach((c) => { if (newly.includes(c.getAttribute('data-tid'))) playCeremony(c); });
+          newly.forEach(id => seen.add(id));
+          try { localStorage.setItem('bp-secrets-seen', JSON.stringify([...seen])); } catch (e) {}
+        });
+      }
+
+      function renderTrophyCase(isPublic) {
         const trophies = (data && data.trophies) || [];
         const legendaries = (data && data.legendaries) || [];
         const earnedCount = trophies.filter(t => t.earned_at).length;
@@ -7967,6 +8032,7 @@
         });
         shelfSec.appendChild(shelf);
         inner.appendChild(shelfSec);
+        renderSecrets(isPublic); // batch 92
 
         const wallSec = el('div', 'cr-section');
         const whead = el('div', 'tc-head');
@@ -10352,6 +10418,7 @@
     }
 
     function showDailyResults(state, fromCache) {
+      if (BP.clearSecretLine) BP.clearSecretLine(); // batch 92
       document.body.classList.remove('daily-live');
       dailyStart.style.display = 'none';
       dailyGame.style.display = 'none';
@@ -11365,6 +11432,23 @@
     // plus Start Game if they are the host and 2+ players have joined.
     let roomQuickplay = false, roomGamesPlayed = 0; // batch 85: from room_updated
     socket.on('features', (f) => BP.setFeatures(f)); // batch 90
+    // Batch 92: one quiet line on a results screen after a secret trophy is found.
+    // Sent only after a game or a Daily has ended; ignored anywhere else.
+    {
+      const line = document.createElement('div');
+      line.className = 'secret-line';
+      line.textContent = 'New secret found. It is on your shelf.';
+      BP.clearSecretLine = () => line.remove();
+      const shown = id => { const n = document.getElementById(id); return !!n && getComputedStyle(n).display !== 'none'; };
+      socket.on('game_over', BP.clearSecretLine);
+      socket.on('secret_found', () => {
+        line.remove();
+        if (!BP.feature('secret_trophies')) return;
+        const at = (shown('winner-screen') || shown('stats-screen')) ? document.getElementById('stats-actions')
+          : (shown('daily-results') ? document.querySelector('#daily-results .daily-actions') : null);
+        if (at) at.before(line); // just above the results buttons
+      });
+    }
     socket.on('seat_refused', (message) => { if (BP.notice) BP.notice(String(message || ''), 5000); }); // batch 85
     function applyLobbyButtons() {
       joinGameBtn.style.display  = myInGame ? 'none' : 'inline-block';
