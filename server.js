@@ -11,7 +11,8 @@ const { applyWordOverride, removedWords, validWords, playablePrompts, generatePr
 const duelRating = require('./duelRating'); // batch 93: duel rating rules and maths
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (batch 96: admin switch, BP_LIVE_RARITY overrides)
 const daySwitch = require('./day-switch'); // batch 96: scoring switches that change only at a UTC midnight
-require('./dictionary').setFamilyTiersProvider((dateInt) => daySwitch.isOn('family_tiers', dateInt)); // batch 96
+const dictionary = require('./dictionary'); // batch 96
+dictionary.setFamilyTiersProvider((dateInt) => daySwitch.isOn('family_tiers', dateInt)); // batch 96
 const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
 const rightThere = require('./right-there'); // batch 94: It Was Right There
 
@@ -1779,7 +1780,7 @@ app.get('/admin/api/features', (req, res) => {
     const v = daySwitch.view(f.name);
     const forced = f.name === 'living_rarity' && String(process.env.BP_LIVE_RARITY || '').trim() !== ''
       ? (liveRarity.enabled() ? 'on' : 'off') : v.forced;
-    return { name: f.name, label: f.label, note: f.note || '', day: true, state: forced || v.state, pending: forced ? null : v.pending, forced };
+    return { name: f.name, label: f.label, note: f.note || '', day: true, state: forced || v.state, pending: forced ? null : v.pending, forced, loadError: v.loadError };
   }) });
 });
 app.post('/admin/api/feature', async (req, res) => {
@@ -2369,7 +2370,17 @@ console.log(
 );
 
 ensureDaily(); // build today's daily sequence up front
-if (storage.name === 'postgres') liveRarity.expectStart(); // batch 96: hold scoring until the day switches and today's table are read
+// Batch 96 (review): with a database, scoring waits only for one quick read of
+// the day switches. Both off (and BP_LIVE_RARITY unset): released at once, as
+// before. Living rarity on today: held until today's table is loaded (start()).
+// Family tiers alone needs nothing more than the read. A failed or slow read
+// keeps the hold until the full boot step below (capped per request as before).
+if (storage.name === 'postgres' && liveRarity.isReady()) { // (BP_LIVE_RARITY on already holds until start())
+  liveRarity.expectStart();
+  daySwitch.load({ getDaySwitches: () => within(storage.getDaySwitches(), 1500).catch(err => { if (err && err.code === '42P01') return []; throw err; }) }, { tries: 1 }) // 42P01: first boot, no table yet
+    .then((ok) => { if (ok && !liveRarity.enabled()) liveRarity.markReady(); })
+    .catch(() => {});
+}
 
 // Persistence boot: run migrations (pg) and print exactly one status line;
 // these lines are the deploy-logs verification signal. A failed init is loud
@@ -2382,12 +2393,14 @@ storage.init().then(async () => {
     const cleared = await storage.clearSignatureWords([...removedWords]);
     console.log(`signature words cleared: ${cleared}`);
     await loadFeatureFlags(); // batch 90
-    await daySwitch.load(storage); // batch 96: before anything is scored (the living rarity ready gate waits for this boot step)
+    if (!(await daySwitch.load(storage))) console.error('DAY SWITCHES NOT LOADED: family tiers and living rarity play as off until a restart reads them'); // batch 96
     // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
     try {
       const overrides = await storage.getWordOverrides();
       let n = 0;
-      for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action, o.tier)) n++;
+      dictionary.setFamilyBatching(true); // batch 96 review: one family rebuild after all stored decisions
+      try { for (const o of overrides) if ((o.action === 'add' || o.action === 'remove') && applyWordOverride(o.word, o.action, o.tier)) n++; }
+      finally { dictionary.setFamilyBatching(false); }
       console.log(`word decisions applied: ${n}`);
     } catch (err) {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot

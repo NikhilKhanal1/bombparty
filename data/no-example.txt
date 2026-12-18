@@ -2,16 +2,18 @@
 # the Daily and Practice end screens, It Was Right There, the landing vignette).
 # They stay playable; they are only never picked to be shown.
 # data/blocklist.txt (slurs) is read as well.
-# A plain line is one word. A line ending in * blocks every word that CONTAINS
-# it; use * only for roots checked against the dictionary for innocent words.
+# A plain line is one word. A line ending in * blocks every word that STARTS
+# with it. data/blocklist.txt words are exact matches only.
+# If every answer to a prompt is on this list, the game still shows one of
+# them (never a blocklist slur) rather than no example at all.
 #
-# Roots matched inside words
+# Roots matched at the start of a word
 slut*
 fuck*
+motherfuck*
 shit*
 cunt*
 whore*
-nigg*
 fagg*
 dildo*
 porn*
@@ -36,7 +38,6 @@ nipple*
 bitch*
 bastard*
 jizz*
-pussy*
 phallu*
 phallic*
 foreskin*
@@ -64,7 +65,6 @@ narcot*
 marijuana*
 cannabi*
 hashish*
-retard*
 spastic*
 nympho*
 striptease*
@@ -94,6 +94,11 @@ pubic*
 genitalia*
 #
 # Whole words
+retard
+retarded
+retards
+pussy
+pussies
 anal
 anally
 anus

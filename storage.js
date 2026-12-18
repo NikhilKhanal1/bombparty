@@ -323,6 +323,7 @@ const MIGRATIONS = [
     effective_date INTEGER NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE day_switches ADD COLUMN IF NOT EXISTS history JSONB`, // batch 96 review: every transition, not only the last
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -1144,20 +1145,22 @@ function createPgBackend(url) {
       await pool.query(
         `INSERT INTO word_overrides (word, action, admin_id, tier) VALUES ($1, $2, $3, $4)
          ON CONFLICT (word) DO UPDATE SET action = EXCLUDED.action, admin_id = EXCLUDED.admin_id, created_at = now(),
-           prev_tier = CASE WHEN word_overrides.action = 'add' AND EXCLUDED.action = 'add' AND word_overrides.tier IS DISTINCT FROM EXCLUDED.tier
-                            THEN word_overrides.tier ELSE NULL END,
+           prev_tier = CASE WHEN word_overrides.action <> 'add' OR EXCLUDED.action <> 'add' THEN NULL
+                            WHEN word_overrides.tier IS DISTINCT FROM EXCLUDED.tier THEN word_overrides.tier
+                            ELSE word_overrides.prev_tier END,
            tier = EXCLUDED.tier`, [word, action, adminId ?? null, t]);
       return true;
     },
     // Batch 96: day switches (see day-switch.js).
     async getDaySwitches() {
-      return (await pool.query(`SELECT name, state, prev_state, effective_date FROM day_switches`)).rows;
+      return (await pool.query(`SELECT name, state, prev_state, effective_date, history FROM day_switches`)).rows;
     },
-    async setDaySwitch(name, state, prevState, effectiveDate) {
+    async setDaySwitch(name, state, prevState, effectiveDate, history) {
       await pool.query(
-        `INSERT INTO day_switches (name, state, prev_state, effective_date) VALUES ($1, $2, $3, $4)
+        `INSERT INTO day_switches (name, state, prev_state, effective_date, history) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, prev_state = EXCLUDED.prev_state,
-           effective_date = EXCLUDED.effective_date, updated_at = now()`, [name, state, prevState, effectiveDate]);
+           effective_date = EXCLUDED.effective_date, history = EXCLUDED.history, updated_at = now()`,
+        [name, state, prevState, effectiveDate, history ? JSON.stringify(history) : null]);
       return true;
     },
     // Batch 96: the top Daily score of each day in [fromInt, toInt) (Daily chart axis).

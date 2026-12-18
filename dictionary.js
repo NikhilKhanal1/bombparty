@@ -180,7 +180,9 @@ function familyBaseOf(word, has) {
     // -ed tries the e first too: a word ending in e only adds d (singed -> singe).
     // A stem that already ends in a double letter is usually the base (butted -> butt).
     const cvc = st.length >= 3 && !FAM_VOWEL.has(last) && FAM_VOWEL.has(st[st.length - 2]) && !FAM_VOWEL.has(st[st.length - 3]) && !'wxy'.includes(last);
-    const order = dbl ? [st, dbl, st + 'e'] : (suf === 'ed' || cvc) ? [st + 'e', st] : [st, st + 'e'];
+    // Review fix: when both the stem and stem+e are words, stem+e wins only for a
+    // CVC stem (hoped -> hope); otherwise the stem (springed -> spring, stealed -> steal).
+    const order = dbl ? [st, dbl, st + 'e'] : cvc ? [st + 'e', st] : [st, st + 'e'];
     for (const b of order) if (b && ok(b)) return b;
   }
   // Irregular plurals, only where the singular is itself a word.
@@ -196,15 +198,34 @@ function familyBaseOf(word, has) {
   return null;
 }
 const familyTierMap = new Map(); // word -> family tier, only where it differs from tiers-v2
-{
+const adminAdded = new Map(); // word -> tier, for words the admin added that the base files do not have
+// A form that is a prefix plus another word (out+red, un+bed, co+designs) is
+// better explained as that compound than as an inflection, so it never inherits
+// a rarer tier through a family link.
+const FAM_PREFIXES = ['un', 'non', 're', 'de', 'dis', 'mis', 'over', 'under', 'out', 'pre', 'post', 'anti', 'semi', 'super', 'sub', 'counter', 'fore', 'be', 'en', 'em', 'co', 'inter', 'trans', 'micro', 'multi', 'hyper', 'mid'];
+const FAM_RANK = { COMMON: 0, UNCOMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
+function _compoundOf(w) {
+  for (const p of FAM_PREFIXES) {
+    if (w.length - p.length >= 3 && w.startsWith(p) && validWords.has(w.slice(p.length))) return true;
+  }
+  return false;
+}
+function buildFamilyTiers() {
+  familyTierMap.clear();
   const memo = new Map();
   const fam = (w, depth) => {
     const hit = memo.get(w);
     if (hit) return hit;
-    let t = tierV2.get(w) || 'LEGENDARY';
-    if (!zipfOf.has(w) && depth < 8) {
+    const own = tierV2.get(w) || 'LEGENDARY';
+    let t = own;
+    if (!zipfOf.has(w) && !adminAdded.has(w) && depth < 8) { // measured words and admin-picked tiers keep their own
       const b = familyBaseOf(w);
-      if (b && tierV2.has(b)) t = fam(b, depth + 1);
+      if (b && tierV2.has(b)) {
+        const ft = fam(b, depth + 1);
+        const rise = FAM_RANK[ft] - FAM_RANK[own];
+        const skip = rise > 0 && (_compoundOf(w) || (own === 'COMMON' && rise >= 2 && b.length < 5));
+        if (!skip) t = ft;
+      }
     }
     memo.set(w, t);
     return t;
@@ -213,6 +234,47 @@ const familyTierMap = new Map(); // word -> family tier, only where it differs f
     const t = fam(w, 0);
     if (t !== tierV2.get(w)) familyTierMap.set(w, t);
   }
+  return familyTierMap.size;
+}
+buildFamilyTiers();
+// One word's family tier, without the boot pass (used after an admin change).
+function _familyTierOne(w, depth) {
+  const own = tierV2.get(w) || 'LEGENDARY';
+  if (zipfOf.has(w) || adminAdded.has(w) || depth >= 8) return own;
+  const b = familyBaseOf(w);
+  if (!b || !tierV2.has(b)) return own;
+  const ft = _familyTierOne(b, depth + 1);
+  const rise = FAM_RANK[ft] - FAM_RANK[own];
+  return rise > 0 && (_compoundOf(w) || (own === 'COMMON' && rise >= 2 && b.length < 5)) ? own : ft;
+}
+// Every spelling the rules could turn into this word's inflections.
+function _formsOf(b) {
+  const out = new Set();
+  const last = b[b.length - 1];
+  for (const x of ['s', 'es', 'ed', 'ing', 'er']) { out.add(b + x); out.add(b + last + x); }
+  if (last === 'e') for (const x of ['d', 'r', 's']) out.add(b + x);
+  if (last === 'e') for (const x of ['ing', 'ed', 'er']) out.add(b.slice(0, -1) + x);
+  if (last === 'y') for (const x of ['ies', 'ied', 'ier']) out.add(b.slice(0, -1) + x);
+  const irr = [['man', 'men'], ['eau', 'eaux'], ['a', 'ae'], ['us', 'i'], ['um', 'a'], ['on', 'a'], ['ex', 'ices'], ['ix', 'ices'], ['fe', 'ves'], ['f', 'ves'], ['sis', 'ses'], ['o', 'i']];
+  for (const [e, r] of irr) if (b.endsWith(e)) out.add(b.slice(0, -e.length) + r);
+  return out;
+}
+// After an admin adds or removes a word: refresh the family tier of that word
+// and of every form that takes its tier from it (a few lookups, no dictionary pass).
+function refreshFamilyFor(word) {
+  const w = String(word || '').trim().toLowerCase();
+  const todo = [w], seen = new Set();
+  while (todo.length && seen.size < 200) {
+    const x = todo.pop();
+    if (seen.has(x)) continue;
+    seen.add(x);
+    if (validWords.has(x) && tierV2.has(x)) {
+      const t = _familyTierOne(x, 0);
+      if (t !== tierV2.get(x)) familyTierMap.set(x, t); else familyTierMap.delete(x);
+    } else familyTierMap.delete(x);
+    for (const f of _formsOf(x)) if (validWords.has(f) && familyBaseOf(f, (b) => b === x || validWords.has(b)) === x) todo.push(f);
+  }
+  return seen.size;
 }
 // Whether family tiers apply on a UTC day (dateInt YYYYMMDD, undefined = today).
 // Set by day-switch.js; with no provider they are off.
@@ -347,9 +409,12 @@ function killerAnswersFor(prompt, usedWords) {
   for (const w of wordsByMinLen[2]) {
     if (w.length < 3 || !w.includes(prompt) || !validWords.has(w)) continue;
     if (usedWords && usedWords.has(w)) continue;
-    if (noExampleWords.has(w)) continue; // batch 96: never shown as an example
+    if (exampleSlurs.has(w)) continue; // batch 96: never shown, not even as a fallback
     candidates.push(w);
   }
+  // Batch 96: no-example words only when nothing else answers the prompt.
+  const clean = candidates.filter(w => !noExampleWords.has(w));
+  if (clean.length) candidates.length = 0, candidates.push(...clean);
   if (!candidates.length) return [];
   let cheapest = null, cheapestScore = Infinity;
   for (const w of candidates) {
@@ -605,11 +670,14 @@ function generateSabotagePrompt(promptLen, disabledSet) {
 }
 
 // ── Batch 96: words never shown as an example ───────────────────────────────
-// data/no-example.txt (crude, sexual, drug words; "root*" lines match inside
-// words) plus the slurs in data/blocklist.txt. These stay playable: they are
-// only never picked as an example answer. Built once at boot.
+// data/no-example.txt (crude, sexual, drug words; "root*" lines match words that
+// START with the root) plus the slurs in data/blocklist.txt (exact words only).
+// These stay playable: they are only never picked as an example answer, except
+// that a prompt every answer of which is on the list still gets one of them
+// (never a slur) rather than no example. Built once at boot.
 const _exExact = new Set();
 const _exRoots = [];
+const exampleSlurs = new Set(); // blocklist words: never shown, not even as a fallback
 function _readList(file, cb) {
   try {
     for (const line of fs.readFileSync(path.join(__dirname, 'data', file), 'utf8').split('\n')) {
@@ -619,9 +687,9 @@ function _readList(file, cb) {
   } catch (err) { if (err.code !== 'ENOENT') throw err; }
 }
 _readList('no-example.txt', (t) => { if (t.endsWith('*')) { if (/^[a-z]{3,}$/.test(t.slice(0, -1))) _exRoots.push(t.slice(0, -1)); } else if (/^[a-z]+$/.test(t)) _exExact.add(t); });
-// blocklist.txt: '+word' lines are allowed in names, but nothing there is a good example; slurs of 5+ letters match inside words.
-_readList('blocklist.txt', (t) => { if (t[0] === '+' || !/^[a-z]+$/.test(t)) return; _exExact.add(t); if (t.length >= 5) _exRoots.push(t); });
-const _exRootRe = _exRoots.length ? new RegExp(_exRoots.map(r => r.replace(/[^a-z]/g, '')).join('|')) : null;
+// blocklist.txt: '+word' lines are allow-list entries for names; ignored here.
+_readList('blocklist.txt', (t) => { if (t[0] === '+' || !/^[a-z]+$/.test(t)) return; _exExact.add(t); exampleSlurs.add(t); });
+const _exRootRe = _exRoots.length ? new RegExp('^(?:' + _exRoots.join('|') + ')') : null;
 function _exampleBlocked(w) { return _exExact.has(w) || (_exRootRe ? _exRootRe.test(w) : false); }
 const noExampleWords = new Set();
 for (const w of validWords) if (_exampleBlocked(w)) noExampleWords.add(w);
@@ -643,7 +711,8 @@ function exampleWordFor(prompt, usedWords) {
   const pool = wordsByMinLen[2]; // effectively the whole dictionary, as an array
   // Batch 96: never a word from the no-example list, and the most ordinary of a
   // few random finds (lower tier, then shorter) rather than the first one.
-  const ok = (w) => w.length >= 3 && w.includes(prompt) && validWords.has(w) && !(usedWords && usedWords.has(w)) && !noExampleWords.has(w);
+  const playable = (w) => w.length >= 3 && w.includes(prompt) && validWords.has(w) && !(usedWords && usedWords.has(w));
+  const ok = (w) => playable(w) && !noExampleWords.has(w);
   const best = (list) => {
     let b = null, br = Infinity;
     for (const w of list) { const r = _exampleRank(w); if (r < br) { br = r; b = w; } }
@@ -663,7 +732,11 @@ function exampleWordFor(prompt, usedWords) {
     matches.push(w);
     if (matches.length >= 400) break;
   }
-  return matches.length ? best(matches) : null;
+  if (matches.length) return best(matches);
+  // Every answer left is on the no-example list: show one anyway rather than
+  // nothing, but never a blocklist slur.
+  for (const w of pool) if (playable(w) && !exampleSlurs.has(w)) return w;
+  return null;
 }
 
 /**
@@ -700,7 +773,7 @@ const overrideBase = new Map(); // word -> was it valid in the base dictionary
 const ADDED_TIER = 'UNCOMMON'; // batch 96: only for an old add stored before admins picked a tier
 // Batch 96: a stored rarity for an admin-added word, inside its tier's band (ordering only).
 const ADDED_RARITY = { COMMON: 0.40, UNCOMMON: 0.52, RARE: 0.67, EPIC: 0.86, LEGENDARY: 0.99 };
-const adminAdded = new Map(); // word -> tier, for words the admin added that the base files do not have
+function setFamilyBatching(on) { familyReady = !on; if (!on) buildFamilyTiers(); }
 function applyWordOverride(word, action, tier) {
   const w = String(word || '').trim().toLowerCase();
   if (!/^[a-z]{3,45}$/.test(w)) return false;        // the game needs 3+ letters
@@ -709,9 +782,13 @@ function applyWordOverride(word, action, tier) {
   const base = overrideBase.get(w);
   const want = action === 'add' ? true : action === 'remove' ? false : base; // anything else = back to the base files
   if (want && !base) { // batch 96: an admin-added word grades at the tier the admin chose
-    const t = TIER_INDEX[tier] != null ? tier : (adminAdded.get(w) || ADDED_TIER);
+    const known = TIER_INDEX[tier] != null;
+    const had = adminAdded.has(w);
+    const t = known ? tier : (adminAdded.get(w) || ADDED_TIER);
+    // An old add stored with no tier keeps exactly what it had before batch 96 (UNCOMMON, 0.40).
+    const r = known ? ADDED_RARITY[t] : (had && rarityV2.has(w) ? rarityV2.get(w) : 0.40);
     adminAdded.set(w, t);
-    tierV2.set(w, t); rarityV2.set(w, ADDED_RARITY[t]);
+    tierV2.set(w, t); rarityV2.set(w, r);
     if (_exampleBlocked(w)) noExampleWords.add(w);
   }
   if (want && !validWords.has(w)) {
@@ -728,8 +805,10 @@ function applyWordOverride(word, action, tier) {
       if (adminAdded.has(w)) { adminAdded.delete(w); tierV2.delete(w); rarityV2.delete(w); }
     }
   }
+  if (familyReady) refreshFamilyFor(w); // batch 96 review: forms of a word added or removed follow it
   return true;
 }
+let familyReady = true; // the server turns this off while it applies the stored overrides at boot, then rebuilds once
 // Batch 96: the admin's pre-selected tier for a word being approved.
 // { tier, source, base } or null when nothing is known (the admin must choose).
 //   source 'dictionary': the word has a computed grade in tiers-v2.txt
@@ -782,9 +861,13 @@ module.exports = {
   tierForZipf,
   isExampleSafe,
   noExampleWords,
+  exampleSlurs,
   familyStats,
   setFamilyTiersProvider,
   familyTierMap,
+  buildFamilyTiers,
+  refreshFamilyFor,
+  setFamilyBatching,
   getWordLive,
   shiftTier,
   setLiveRarityProvider,

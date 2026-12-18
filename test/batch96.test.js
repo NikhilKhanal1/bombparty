@@ -50,7 +50,8 @@ test('family tiers: tricky cases that are not families, or are and must resolve 
   const cases = [
     ['news', 'new'], ['physics', 'physic'], ['butter', 'butt'], ['clothes', 'clothe'], ['missed', 'miss'], ['morning', 'morn'],
     ['bus', null], ['gas', null], ['yes', null], ['this', null], ['glass', null], ['kiss', null],
-    ['hoping', 'hope'], ['hopping', 'hop'], ['hoped', 'hope'], ['hopped', 'hop'], ['planned', 'plan'], ['singed', 'singe'], ['singing', 'sing'],
+    ['hoping', 'hope'], ['hopping', 'hop'], ['hoped', 'hope'], ['hopped', 'hop'], ['planned', 'plan'], ['singed', 'sing'], ['singing', 'sing'],
+    ['springed', 'spring'], ['stealed', 'steal'], ['meaned', 'mean'], ['danced', 'dance'], ['tired', 'tire'],
     ['butted', 'butt'], ['carried', 'carry'], ['happier', 'happy'], ['cities', 'city'], ['pies', 'pie'], ['axes', 'axe'], ['bakers', 'baker'], ['baker', 'bake'],
     ['cacti', 'cactus'], ['firemen', 'fireman'], ['zoeae', 'zoea'], ['addenda', 'addendum'], ['crises', 'crise'],
     ['aggri', null],   // aggro is too short for the -i/-o rule (and aggri is not its plural)
@@ -65,14 +66,36 @@ test('family tiers: tricky cases that are not families, or are and must resolve 
       assert.equal(dictionary.familyTierMap.has(w), false, w + ' is measured and must keep its own grade');
     }
   });
+  // Compounds are not families: out+red, un+bed, co+designs keep their own grade.
+  for (const w of ['outred', 'unbed', 'codesigns', 'springed', 'stealed', 'meaned']) assert.equal(dictionary.familyTierMap.has(w), false, w);
+  // A COMMON form never jumps 2+ tiers through a base shorter than 5 letters.
+  const R = { COMMON: 0, UNCOMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
+  const fs = require('node:fs');
+  const v2 = new Map(fs.readFileSync(path.join(__dirname, '..', 'data', 'tiers-v2.txt'), 'utf8').split('\n').filter(Boolean).map(l => { const a = l.split('\t'); return [a[0], a[2]]; }));
+  for (const [w, t] of dictionary.familyTierMap) {
+    if (v2.get(w) === 'COMMON' && R[t] >= 2) assert.ok(dictionary.familyBaseOf(w).length >= 5, w);
+  }
   // A base must be a valid word of 3+ letters.
   assert.equal(dictionary.familyBaseOf('bus'), null);
   assert.equal(dictionary.familyBaseOf('qzxqzxs'), null);
 });
 
+test('family tiers: an admin removing or restoring a base word moves its forms with it', () => {
+  assert.equal(dictionary.familyTierMap.get('etaerios'), 'LEGENDARY');
+  try {
+    dictionary.applyWordOverride('etaerio', 'remove');
+    assert.equal(dictionary.familyTierMap.has('etaerios'), false);
+  } finally { dictionary.applyWordOverride('etaerio', 'clear'); }
+  assert.equal(dictionary.familyTierMap.get('etaerios'), 'LEGENDARY');
+  // The incremental refresh matches a full rebuild.
+  const snap = new Map(dictionary.familyTierMap);
+  dictionary.buildFamilyTiers();
+  assert.deepEqual([...dictionary.familyTierMap].sort(), [...snap].sort());
+});
+
 test('family tiers: precomputed, and the report numbers', () => {
   const s = dictionary.familyStats();
-  assert.ok(s.changed > 5000 && s.changed < 15000, 'changed ' + s.changed);
+  assert.ok(s.changed > 5000 && s.changed < 9000, 'changed ' + s.changed);
   assert.ok(s.counts.LEGENDARY > 5500, 'LEGENDARY ' + s.counts.LEGENDARY);
   // Every changed word is unmeasured and has a base in the dictionary.
   let n = 0;
@@ -97,7 +120,7 @@ test('day switch: a change waits for the next UTC midnight and never splits a da
     const v = await daySwitch.set(fake, 'family_tiers', 'on');
     assert.equal(v.state, 'off', 'today stays off');
     assert.deepEqual(v.pending, { state: 'on', from: E });
-    assert.deepEqual(saved[0], ['family_tiers', 'on', 'off', E]);
+    assert.deepEqual(saved[0].slice(0, 4), ['family_tiers', 'on', 'off', E]);
     // The Daily of day D and a live game on day D grade the same: base grades.
     assert.equal(dictionary.getWordTier('etaerios', D), 'EPIC');
     assert.equal(dictionary.getWordTier('etaerios'), 'EPIC');
@@ -118,6 +141,41 @@ test('day switch: a change waits for the next UTC midnight and never splits a da
     await daySwitch.load({ async getDaySwitches() { return [{ name: 'family_tiers', state: 'on', prev_state: 'off', effective_date: E }]; } });
     assert.equal(daySwitch.isOn('family_tiers', D), false);
     assert.equal(daySwitch.isOn('family_tiers', E), true);
+    // A failed read is kept for the admin view.
+    daySwitch.resetForTests();
+    assert.equal(await daySwitch.load({ async getDaySwitches() { throw new Error('db down'); } }, { tries: 1 }), false);
+    assert.equal(daySwitch.view('family_tiers').loadError, 'db down');
+  } finally {
+    daySwitch.setClock(null);
+    daySwitch.resetForTests();
+    dictionary.setFamilyTiersProvider(null);
+  }
+});
+
+test('day switch: a Daily run of day 18 finishing in grace after midnight keeps day 18 state (two changes)', async () => {
+  const at = (iso) => () => Date.parse(iso);
+  let stored = null;
+  const fake = { async setDaySwitch(...a) { stored = a[4]; return true; } };
+  try {
+    dictionary.setFamilyTiersProvider((d) => daySwitch.isOn('family_tiers', d));
+    // Day 17: on from day 18.
+    daySwitch.setClock(at('2030-01-17T12:00:00Z'));
+    await daySwitch.set(fake, 'family_tiers', 'on');
+    // Day 18: off from day 19.
+    daySwitch.setClock(at('2030-01-18T20:00:00Z'));
+    await daySwitch.set(fake, 'family_tiers', 'off');
+    // Just after midnight on day 19: on again from day 20.
+    daySwitch.setClock(at('2030-01-19T00:00:05Z'));
+    await daySwitch.set(fake, 'family_tiers', 'on');
+    // A day-18 run in its grace window is scored with its own date: still on.
+    assert.equal(dictionary.getWordTier('etaerios', 20300118), 'LEGENDARY');
+    assert.equal(dictionary.getWordTier('etaerios', 20300119), 'EPIC');
+    assert.equal(dictionary.getWordTier('etaerios', 20300120), 'LEGENDARY');
+    assert.equal(dictionary.getWordTier('etaerios', 20300117), 'EPIC');
+    // And the same after a restart that reads the stored history.
+    daySwitch.resetForTests();
+    await daySwitch.load({ async getDaySwitches() { return [{ name: 'family_tiers', state: 'on', prev_state: 'off', effective_date: 20300120, history: stored }]; } });
+    assert.deepEqual([18, 19, 20].map(d => daySwitch.isOn('family_tiers', 20300100 + d)), [true, false, true]);
   } finally {
     daySwitch.setClock(null);
     daySwitch.resetForTests();
@@ -196,6 +254,14 @@ test('admin words: the suggested tier, and added words play at the chosen tier',
   } finally {
     dictionary.applyWordOverride(w, 'clear');
   }
+  // An add stored before batch 96 (no tier) plays as it did: UNCOMMON at rarity 0.40.
+  try {
+    dictionary.applyWordOverride(w, 'add', null);
+    assert.equal(dictionary.getWordTier(w), 'UNCOMMON');
+    assert.equal(dictionary.rarityScore(w), 0.40);
+  } finally {
+    dictionary.applyWordOverride(w, 'clear');
+  }
   assert.equal(dictionary.validWords.has(w), false);
   assert.equal(dictionary.adminAddedWords().some(a => a.word === w), false);
   assert.equal(dictionary.getWordTier(w), 'LEGENDARY', 'gone: grades alien like any non-word');
@@ -213,8 +279,23 @@ test('examples: never a crude word, and ordinary words first', () => {
     for (let i = 0; i < 150; i++) assert.equal(bad(dictionary.exampleWordFor(p)), false, p);
     for (const k of dictionary.killerAnswersFor(p)) assert.equal(bad(k.word), false, p + ' killer ' + k.word);
   }
-  // A prompt only crude words answer has no example at all.
-  assert.equal(dictionary.exampleWordFor('slutc'), null);
+  // Blocklist slurs match exact words only; roots match the start of a word only.
+  for (const w of ['squawk', 'snigger', 'niggle', 'charlotte', 'retardant', 'retardation', 'angiosperm', 'asexual', 'pussycat', 'pussyfoot', 'haboob', 'aspics', 'monazite', 'inspissate', 'swanker', 'malingeries']) {
+    assert.equal(dictionary.isExampleSafe(w), true, w);
+  }
+  // A prompt only listed words answer still gets an example, never a slur.
+  const e = dictionary.exampleWordFor('slutc');
+  assert.ok(e && e.includes('slutc') && !dictionary.exampleSlurs.has(e));
+  // Every playable prompt keeps an example; count the ones that need the fallback.
+  const safeSubs = new Set();
+  for (const w of dictionary.validWords) {
+    if (w.length < 3 || dictionary.noExampleWords.has(w)) continue;
+    for (let L = 2; L <= 4; L++) for (let i = 0; i + L <= w.length; i++) safeSubs.add(w.slice(i, i + L));
+  }
+  const fallback = [];
+  for (const L of [2, 3, 4]) for (const p of dictionary.playablePrompts[L]) if (!safeSubs.has(p)) fallback.push(p);
+  assert.ok(fallback.length <= 10, 'fallback prompts: ' + fallback.join(' '));
+  for (const p of fallback) { const w = dictionary.exampleWordFor(p); assert.ok(w && !dictionary.exampleSlurs.has(w), p); assert.ok(dictionary.killerAnswersFor(p).length > 0, p); }
   // Ordinary first: examples for HI are mostly short and low tier.
   const picks = Array.from({ length: 200 }, () => dictionary.exampleWordFor('hi'));
   const tierIdx = { COMMON: 0, UNCOMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
@@ -340,6 +421,23 @@ after(async () => {
   if (admin) admin.kill();
 });
 
+test('boot: with both switches off nothing waits (Daily start answers at once after boot)', { skip }, async () => {
+  const port = APORT + 1;
+  const srv = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT: String(port), DATABASE_URL: DB, SESSION_SECRET: SECRET, BP_FEATURES: '', BP_LIVE_RARITY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let log = '';
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('no listen\n' + log)), 30000);
+      const on = d => { log += d; if (log.includes('Server running')) { clearTimeout(t); resolve(); } };
+      srv.stdout.on('data', on); srv.stderr.on('data', on);
+    });
+    const t0 = Date.now();
+    const r = await fetch('http://localhost:' + port + '/daily/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Boot', deviceId: 'b96boot' + RUN }) });
+    assert.equal(r.status, 200);
+    assert.ok(Date.now() - t0 < 1500, 'took ' + (Date.now() - t0) + ' ms');
+  } finally { srv.kill(); }
+});
+
 test('admin: day switches are Off/On only, pending until the next UTC midnight', { skip }, async () => {
   const list = (await call(1, '/admin/api/features')).body.features;
   const fam = list.find(f => f.name === 'family_tiers');
@@ -385,6 +483,9 @@ test('admin: approving a new word needs a tier, which is stored and editable wit
   assert.deepEqual([added.tier, added.prev_tier], ['COMMON', 'EPIC']);
   assert.equal((await call(1, '/admin/api/word', { word: W1, change: 'add', tier: 'EPIC' })).status, 200);
   assert.equal((await db.query(`SELECT tier FROM word_overrides WHERE word = $1`, [W1])).rows[0].tier, 'EPIC');
+  // Saving the same tier again keeps prev_tier (undo still works).
+  assert.equal((await call(1, '/admin/api/word', { word: W1, change: 'add', tier: 'EPIC' })).status, 200);
+  assert.equal((await db.query(`SELECT prev_tier FROM word_overrides WHERE word = $1`, [W1])).rows[0].prev_tier, 'COMMON');
   // The manual form also needs a tier for a new word; a base word needs none.
   assert.equal((await call(1, '/admin/api/word', { word: W2, change: 'add' })).status, 400);
   assert.equal((await call(1, '/admin/api/word', { word: 'happily', change: 'remove' })).status, 200);

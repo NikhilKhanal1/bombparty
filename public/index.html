@@ -10698,7 +10698,7 @@
         const top = Math.max(...c.bins, 1);
         const chart = document.createElement('div'); chart.className = 'dc2-chart';
         chart.setAttribute('role', 'img');
-        chart.setAttribute('aria-label', `Scores of ${c.players} players today, from 0 to ${c.max} and over, with your score of ${c.score} marked`);
+        chart.setAttribute('aria-label', `Scores of ${c.players} players today, from 0 up, the last bar ${Math.round(c.max - c.width)} and over, with your score of ${c.score} marked`);
         const bars = document.createElement('div'); bars.className = 'dc2-bars';
         c.bins.forEach((v, i) => {
           const col = document.createElement('div'); col.className = 'dc2-col';
@@ -10716,7 +10716,8 @@
         const axis = document.createElement('div'); axis.className = 'dc2-axis';
         const a0 = document.createElement('span'); a0.textContent = '0';
         const an = document.createElement('span'); an.className = 'dc2-name'; an.textContent = 'score';
-        const a1 = document.createElement('span'); a1.textContent = fmt(c.max) + '+';
+        // The last bar holds every score from its left edge up, so it is labelled "N+".
+        const a1 = document.createElement('span'); a1.textContent = fmt(Math.round(c.max - c.width)) + '+';
         axis.append(a0, an, a1);
         chart.appendChild(axis);
         dailyCurveEl.appendChild(chart);

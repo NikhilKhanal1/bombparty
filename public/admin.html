@@ -640,6 +640,7 @@
           const cell = td('');
           if (f.day) { // batch 96: scoring switches, Off or On, applied at the next UTC midnight
             name.appendChild(el('div', 'muted', 'Same for every player. A change applies from the next UTC midnight, never in the middle of a day.'));
+            if (f.loadError) { const e = el('div', '', 'The saved state could not be read at boot (' + f.loadError + '). Until a restart reads it, this plays as Off.'); e.style.color = 'var(--bad)'; name.appendChild(e); }
             if (f.forced) cell.appendChild(el('div', 'muted', 'Set by the server environment: ' + (f.forced === 'on' ? 'On' : 'Off') + '.'));
             else {
               [['off', 'Off'], ['on', 'On']].forEach(([st, label]) => {
