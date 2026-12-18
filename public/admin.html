@@ -607,6 +607,7 @@
         const rows = d.achievements.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
         main.appendChild(table(['Achievement', 'Category', 'Tier', 'Earned by', 'Share of accounts'], rows, r => {
           const tr = el('tr');
+          if (r.desc) tr.title = r.desc; // batch 106: what it takes, on hover
           const name = el('div'); name.appendChild(document.createTextNode(r.name));
           if (r.hidden) { name.appendChild(document.createTextNode(' ')); name.appendChild(el('span', 'tag', 'hidden')); }
           tr.appendChild(td(name));
