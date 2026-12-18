@@ -9,6 +9,7 @@ const storage = require('./storage');
 const { applyWordOverride, removedWords, validWords, playablePrompts, generatePrompt, generateSabotagePrompt, generatePracticePrompt, solutionCount, killerAnswersFor, exampleWordFor, isValidWord, getWordTier, getWordScore, rarityScore, generateDailyPrompts, letterBaseline, getWordLive, baseWordTier, baseRarityScore } = require('./dictionary');
 const liveRarity = require('./live-rarity'); // batch 81: living rarity (off unless BP_LIVE_RARITY is set)
 const { generateWellPrompt, unplayedCount } = require('./dictionary'); // batch 94: The Well
+const rightThere = require('./right-there'); // batch 94: It Was Right There
 
 const app = express();
 const { isAllowedIdentityText, scrubRemovedWords } = require('./moderation'); // batch 57
@@ -3073,6 +3074,16 @@ function onTurnTimeout(code) {
     game.persist = null;
   }
 
+  // It Was Right There (batch 94): one word that would have worked, shown only
+  // to the player who missed, only in Classic (Quick Play included), only when
+  // the feature is on for them and they have not switched it off.
+  if (game.mode === 'classic') {
+    const s = io.sockets.sockets.get(current.id);
+    if (s && !s.data.noRightThere && featureOn('right_there', s.data.uid)) {
+      const rt = rightThere.pick(game.prompt, game.usedWords, game.gameId, game.round);
+      if (rt) s.emit('right_there', rt);
+    }
+  }
   if (game.well) wellDry(code, game, current.name); // batch 94: the miss ends this well
 
   const alive = game.players.filter(p => p.lives > 0);
@@ -4340,6 +4351,9 @@ io.on('connection', (socket) => {
     startTurn(code);
   });
 
+  // It Was Right There (batch 94): the client says once per connection when the
+  // player has switched the line off, so the server never sends it.
+  socket.on('right_there_pref', (p) => { socket.data.noRightThere = !(p && p.on === true); });
 
   socket.on('typing', ({ text }) => {
     if (typeof text !== 'string') return;

@@ -6627,6 +6627,7 @@
         tck.innerHTML = dynamicBg ? ICONS.check : '';
       });
       schemePopover.appendChild(tog);
+      if (BP.rtMenuRow) BP.rtMenuRow(schemePopover); // batch 94: Show a word I could have played
       if (BP.tutMenuRow) BP.tutMenuRow(schemePopover); // batch 83: How to play
     }
 
@@ -13619,6 +13620,60 @@
       // host who cannot see it never changes it by accident.
       BP.wellSetting = () => (rowShown ? { well: box.checked } : null);
       box.addEventListener('change', () => { if (rowShown && !box.disabled) emitSettings(); });
+    })();
+
+    // ── It Was Right There (batch 94) ───────────────────────────────────────
+    // After your own fuse runs out, the server may send one word that would
+    // have worked. It takes the place of the "e.g." line under the bomb for
+    // about four seconds, on your screen only, and goes the moment your own
+    // next turn starts. Switched off in the palette menu.
+    (() => {
+      const KEY = 'bp-right-there';
+      const wanted = () => { try { return localStorage.getItem(KEY) !== '0'; } catch (e) { return true; } };
+      const tell = () => socket.emit('right_there_pref', { on: wanted() });
+      socket.on('connect', () => { if (!wanted()) tell(); }); // once per connection, only when off
+      if (socket.connected && !wanted()) tell();
+      let node = null;
+      function clear() {
+        if (!node || !timeoutExample.contains(node)) { node = null; return; }
+        clearTimeout(timeoutExample._t);
+        timeoutExample.classList.remove('show');
+        timeoutExample.textContent = '';
+        node = null;
+      }
+      socket.on('right_there', (p) => {
+        if (!BP.feature('right_there') || !wanted()) return;
+        if (!p || typeof p.word !== 'string' || currentGameMode === 'scramble') return;
+        timeoutExample.textContent = '';
+        node = mk('span', 'te-word', p.word.toUpperCase());
+        timeoutExample.append(node, document.createTextNode(p.obvious ? ' obviously.' : ' it was right there.'));
+        timeoutExample.classList.remove('show');
+        void timeoutExample.offsetWidth;
+        timeoutExample.classList.add('show');
+        clearTimeout(timeoutExample._t);
+        timeoutExample._t = setTimeout(() => { timeoutExample.classList.remove('show'); timeoutExample.textContent = ''; node = null; }, 4100);
+      });
+      socket.on('turn_start', (d) => { if (d && d.currentId === mySocketId) clear(); });
+      socket.on('game_over', clear);
+      // Palette menu row, only when the feature is on for this player.
+      BP.rtMenuRow = (pop) => {
+        if (!BP.feature('right_there')) return;
+        const tog = mk('button', 'scheme-row scheme-toggle' + (wanted() ? ' active' : ''));
+        const nm = mk('span', 'scheme-name', 'Show a word I could have played');
+        const ck = mk('span', 'scheme-check');
+        if (wanted()) ck.innerHTML = ICONS.check;
+        tog.append(nm, ck);
+        tog.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const next = !wanted();
+          try { localStorage.setItem(KEY, next ? '1' : '0'); } catch (err) {}
+          tog.classList.toggle('active', next);
+          ck.innerHTML = next ? ICONS.check : '';
+          tell();
+          if (!next) clear();
+        });
+        pop.appendChild(tog);
+      };
     })();
 
     // Winning word: letters pop in, solved prompt letters in animated gold.
