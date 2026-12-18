@@ -127,6 +127,8 @@ app.get('/manifest.webmanifest', (req, res) => {
 // Icons and the preview image carry ?v=<assetVersion>, so they can cache for a week.
 app.use('/icons', express.static(path.join(__dirname, 'public', 'icons'), { maxAge: '7d' }));
 app.get('/og.png', (req, res) => res.sendFile(path.join(__dirname, 'public', 'og.png'), { maxAge: '7d' }));
+// Batch 108: attribution page for the recorded sounds. Public for everyone.
+app.get('/credits', (req, res) => res.sendFile(path.join(__dirname, 'public', 'credits.html')));
 // Display name for a profile preview, or null for the generic card: missing or
 // locked accounts, names the slur filter rejects, no database, or a slow lookup
 // (the page never waits more than 250 ms for this). Cached for a minute so a
