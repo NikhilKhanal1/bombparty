@@ -5320,6 +5320,7 @@ io.on('connection', (socket) => {
     if (!room.chatLog) room.chatLog = [];
     room.chatSeq = (room.chatSeq || 0) + 1;
     const msg = { id: room.chatSeq, name, text, playerId: socket.id, uid: socket.data.uid ?? null, at: now };
+    if (socket.data.uid != null && ADMIN_USER_IDS.has(Number(socket.data.uid))) msg.dev = true; // the developer's name shows in gold
     secrets.chat(room, socket.id, socket.data.uid, text); // batch 92
     room.chatLog.push(msg);
     if (room.chatLog.length > CHAT_HISTORY_MAX) room.chatLog.shift();

@@ -22,53 +22,53 @@
 // (16 x 16 grid, rects only, roles base/shade/hi/bg, one palette family each).
 // Two families are new and use theme variables only: 'stone' and 'bomb' (the logo's bomb).
 const DEFS = [
-  { id: 's01', key: 'on_brand', name: 'On Brand', note: 'you said the thing.',
+  { id: 's01', key: 'on_brand', name: 'On Brand', note: 'you said the thing.', how: "Played BOMB, FUSE or PARTY.",
     icon: { f: 'bomb', r: [[5, 5, 6, 10, 'base'], [3, 7, 10, 6, 'base'], [4, 6, 8, 8, 'base'], [6, 3, 4, 2, 'shade'], [9, 1, 2, 2, 'shade'], [11, 0, 2, 2, 'hi']] } },
-  { id: 's02', key: 'y_not', name: 'Y Not', note: 'vowels are optional, apparently.',
+  { id: 's02', key: 'y_not', name: 'Y Not', note: "vowels are optional.", how: "Played a word with no vowels.",
     icon: { f: 'unique', r: [[3, 2, 3, 4, 'base'], [10, 2, 3, 4, 'base'], [4, 6, 8, 2, 'base'], [6, 8, 4, 6, 'base'], [3, 2, 1, 1, 'hi']] } },
-  { id: 's03', key: 'palindrome', name: 'There and Back', note: 'same both ways. checked twice.',
+  { id: 's03', key: 'palindrome', name: 'There and Back', note: "same both ways!", how: "Played a palindrome.",
     icon: { f: 'volume', r: [[1, 3, 2, 10, 'base'], [3, 8, 3, 5, 'base'], [3, 10, 2, 1, 'bg'], [13, 3, 2, 10, 'base'], [10, 8, 3, 5, 'base'], [11, 10, 2, 1, 'bg'], [7, 2, 2, 5, 'shade'], [7, 9, 2, 5, 'shade']] } },
-  { id: 's04', key: 'self_titled', name: 'Self-Titled', note: 'subtle.',
+  { id: 's04', key: 'self_titled', name: 'Self-Titled', note: 'subtle.', how: "Played a word containing your own name.",
     icon: { f: 'streak', r: [[2, 3, 12, 10, 'base'], [3, 7, 10, 5, 'hi'], [5, 4, 6, 1, 'hi'], [4, 9, 2, 2, 'base'], [7, 9, 2, 2, 'base'], [10, 9, 2, 2, 'base']] } },
-  { id: 's05', key: 'copycat', name: 'Copycat', note: 'theirs, but longer.',
+  { id: 's05', key: 'copycat', name: 'Copycat', note: 'theirs, but longer.', how: "Played a word containing the previous player's whole word.",
     icon: { f: 'streak', r: [[3, 2, 3, 3, 'base'], [10, 2, 3, 3, 'base'], [3, 4, 10, 9, 'base'], [5, 7, 2, 2, 'bg'], [9, 7, 2, 2, 'bg'], [7, 10, 2, 1, 'shade']] } },
-  { id: 's06', key: 'long_way', name: 'The Long Way Round', note: 'two letters would have done.',
+  { id: 's06', key: 'long_way', name: 'The Long Way Round', note: "Now you're showing off", how: "Played a 15+ letter word on a 2-letter prompt.",
     icon: { f: 'daily', r: [[1, 12, 13, 2, 'base'], [12, 4, 2, 8, 'base'], [5, 4, 7, 2, 'base'], [5, 4, 2, 5, 'base'], [3, 8, 6, 2, 'base']] } },
-  { id: 's07', key: 'first_discovery', name: 'First Discovery', note: 'nobody had played it. now somebody has.',
+  { id: 's07', key: 'first_discovery', name: 'First Discovery', note: "You're the first to play this!", how: "Played a word nobody on the site had played before.",
     icon: { f: 'streak', r: [[5, 2, 1, 11, 'shade'], [6, 2, 7, 5, 'base'], [2, 13, 12, 2, 'shade'], [6, 2, 2, 1, 'hi']] } },
-  { id: 's08', key: 'snooze', name: 'Snooze', note: 'double z. well rested.',
+  { id: 's08', key: 'snooze', name: 'Snooze', note: "Eepy", how: "Played a word with a double z.",
     icon: { f: 'speed', r: [[1, 7, 8, 2, 'base'], [6, 9, 3, 2, 'base'], [3, 11, 3, 2, 'base'], [1, 13, 8, 2, 'base'], [10, 1, 6, 2, 'base'], [13, 3, 2, 1, 'base'], [11, 4, 2, 1, 'base'], [10, 5, 6, 2, 'base']] } },
-  { id: 's09', key: 'close_shave', name: 'Close Shave', note: '0.3 seconds is plenty.',
+  { id: 's09', key: 'close_shave', name: 'Close Shave', note: "By a bee's nosehair", how: "Landed a word with under 0.3 seconds left.",
     icon: { f: 'bomb', r: [[12, 3, 4, 12, 'base'], [10, 5, 2, 8, 'base'], [8, 8, 2, 3, 'shade'], [7, 9, 1, 1, 'shade'], [4, 8, 3, 3, 'hi'], [5, 6, 1, 2, 'hi'], [5, 11, 1, 2, 'hi'], [2, 9, 2, 1, 'hi']] } },
-  { id: 's10', key: 'rough_start', name: 'Rough Start', note: 'it got better.',
+  { id: 's10', key: 'rough_start', name: 'Rough Start', note: "", how: "Lost a life on your first turn, then won the game.",
     icon: { f: 'streak', r: [[3, 2, 10, 12, 'base'], [3, 12, 10, 2, 'shade'], [1, 6, 14, 3, 'hi'], [6, 6, 1, 3, 'shade'], [9, 6, 1, 3, 'shade'], [3, 7, 1, 1, 'base'], [12, 7, 1, 1, 'base']] } },
-  { id: 's11', key: 'typo_artist', name: 'Typo Artist', note: 'sixth time lucky.',
+  { id: 's11', key: 'typo_artist', name: 'Typo Artist', note: "Nobody rejects me six times and gets away with it!", how: "Landed a word after 5 rejected tries on one turn.",
     icon: { f: 'unique', r: [[5, 3, 10, 10, 'base'], [3, 5, 2, 6, 'base'], [1, 7, 2, 2, 'base'], [7, 5, 2, 2, 'bg'], [11, 5, 2, 2, 'bg'], [9, 7, 2, 2, 'bg'], [7, 9, 2, 2, 'bg'], [11, 9, 2, 2, 'bg']] } },
-  { id: 's12', key: 'great_minds', name: 'Great Minds', note: 'someone got there first.',
+  { id: 's12', key: 'great_minds', name: 'Great Minds', note: "You're a follower", how: "Tried a word someone else had already played that game.",
     icon: { f: 'leg', r: [[7, 1, 8, 8, 'shade'], [1, 7, 8, 8, 'base'], [9, 3, 4, 1, 'bg'], [10, 4, 2, 2, 'bg'], [3, 9, 4, 1, 'bg'], [4, 10, 2, 3, 'bg'], [2, 8, 1, 1, 'hi']] } },
-  { id: 's13', key: 'unlucky_13', name: 'Unlucky 13', note: 'out on round 13. of course.',
+  { id: 's13', key: 'unlucky_13', name: 'Unlucky 13', note: "", how: "Went out on round 13.",
     icon: { f: 'unique', r: [[3, 3, 2, 10, 'base'], [1, 4, 2, 2, 'base'], [1, 11, 6, 2, 'base'], [8, 3, 6, 2, 'base'], [12, 3, 2, 10, 'base'], [9, 7, 4, 2, 'base'], [8, 11, 6, 2, 'base']] } },
-  { id: 's14', key: 'photo_finish', name: 'Photo Finish', note: 'one life was enough.',
+  { id: 's14', key: 'photo_finish', name: 'Comeback SZN', note: "", how: "Won on your last life against a player who had lost none.",
     icon: { f: 'volume', r: [[3, 2, 1, 13, 'shade'], [4, 2, 9, 6, 'base'], [7, 2, 3, 2, 'bg'], [4, 4, 3, 2, 'bg'], [10, 4, 3, 2, 'bg'], [7, 6, 3, 2, 'bg'], [2, 0, 3, 2, 'hi']] } },
-  { id: 's15', key: 'hot_potato', name: 'Hot Potato', note: 'nobody held it for long.',
+  { id: 's15', key: 'hot_potato', name: 'Hot Potato', note: "Ouch hot hot hot", how: "With 3 or more players left, everyone answered in under 2 seconds for a full lap.",
     icon: { f: 'leg', r: [[3, 8, 10, 6, 'base'], [2, 9, 12, 4, 'base'], [5, 7, 6, 1, 'base'], [5, 10, 1, 1, 'shade'], [9, 12, 1, 1, 'shade'], [10, 9, 1, 1, 'shade'], [5, 2, 1, 3, 'shade'], [8, 1, 1, 3, 'shade'], [11, 2, 1, 3, 'shade']] } },
-  { id: 's16', key: 'nice', name: 'Nice.', note: '69. no further comment.',
+  { id: 's16', key: 'nice', name: 'Nice.', note: "No comment", how: "Scored exactly 69 on the Daily.",
     icon: { f: 'daily', r: [[1, 3, 2, 10, 'base'], [3, 3, 4, 2, 'base'], [3, 8, 4, 5, 'base'], [4, 10, 2, 1, 'bg'], [13, 4, 2, 10, 'base'], [9, 12, 4, 2, 'base'], [9, 4, 4, 5, 'base'], [10, 6, 2, 1, 'bg']] } },
-  { id: 's17', key: 'midnight_oil', name: 'Midnight Oil', note: 'the day changed. you did not notice.',
+  { id: 's17', key: 'midnight_oil', name: 'Midnight Oil', note: "", how: "Your Daily fuse was burning as the UTC day changed.",
     icon: { f: 'leg', r: [[6, 7, 4, 7, 'base'], [7, 2, 2, 4, 'shade'], [7, 4, 1, 1, 'hi'], [4, 14, 8, 1, 'shade']] } },
-  { id: 's18', key: 'good_sport', name: 'Good Sport', note: 'said gg and meant it. probably.',
+  { id: 's18', key: 'good_sport', name: 'Good Sport', note: 'said gg and meant it. probably.', how: "Typed gg right after losing.",
     icon: { f: 'volume', r: [[5, 4, 6, 6, 'base'], [5, 8, 6, 2, 'shade'], [2, 10, 12, 2, 'base'], [6, 5, 1, 2, 'hi'], [13, 3, 1, 2, 'base'], [14, 6, 1, 1, 'base']] } },
-  { id: 's19', key: 'full_house', name: 'Full House', note: 'sixteen seats, all taken.',
+  { id: 's19', key: 'full_house', name: 'Full House', note: "Sold out show!", how: "Played in a full 16-seat game.",
     icon: { f: 'streak', r: [[2, 2, 11, 11, 'base'], [4, 2, 1, 11, 'bg'], [7, 2, 1, 11, 'bg'], [10, 2, 1, 11, 'bg'], [2, 4, 11, 1, 'bg'], [2, 7, 11, 1, 'bg'], [2, 10, 11, 1, 'bg']] } },
-  { id: 's20', key: 'rock', name: "It's a rock.", note: 'attendance confirmed',
+  { id: 's20', key: 'rock', name: "It's a rock.", note: "Out there doing straight cardio", how: "Lost a whole game without landing a word.",
     icon: { f: 'stone', r: [[4, 8, 9, 5, 'base'], [3, 9, 11, 3, 'base'], [5, 7, 6, 1, 'base'], [4, 12, 9, 1, 'shade']] } },
-  { id: 's21', key: 'wrong_box', name: 'Wrong Box', note: 'so close. wrong box.',
+  { id: 's21', key: 'wrong_box', name: 'Wrong Box', note: "Nice try, champ", how: "Typed the answer into chat on your own turn.",
     icon: { f: 'volume', r: [[8, 7, 7, 7, 'shade'], [9, 8, 5, 5, 'bg'], [1, 9, 5, 5, 'base'], [2, 5, 1, 2, 'base'], [4, 4, 1, 3, 'base'], [2, 10, 1, 1, 'hi']] } },
   // Batch 97. Contagious: the shelf card's small print is replaced with who it
   // was caught from and the chain length (see shelf()); this note is the fallback.
-  { id: 's22', key: 'contagious', name: 'Contagious', note: 'caught it in a room game.',
+  { id: 's22', key: 'contagious', name: 'Contagious', note: 'caught it in a room game.', how: "Lost a life right after someone who had it landed a word.",
     icon: { f: 'unique', r: [[5, 5, 6, 6, 'base'], [4, 6, 8, 4, 'base'], [7, 2, 2, 3, 'shade'], [7, 11, 2, 3, 'shade'], [2, 7, 3, 2, 'shade'], [11, 7, 3, 2, 'shade'], [6, 6, 2, 2, 'hi']] } },
-  { id: 's23', key: 'finish_sentence', name: 'Finish Their Sentence', note: 'played the word they were typing.',
+  { id: 's23', key: 'finish_sentence', name: 'Finish Their Sentence', note: 'played the word they were typing.', how: "Played the exact word the previous player was typing when their fuse ran out.",
     icon: { f: 'volume', r: [[2, 3, 12, 8, 'base'], [4, 11, 3, 2, 'base'], [4, 6, 2, 2, 'bg'], [7, 6, 2, 2, 'bg'], [10, 5, 1, 4, 'hi']] } },
 ];
 const BY_KEY = new Map(DEFS.map(d => [d.key, d]));
@@ -133,7 +133,7 @@ function shelf(earnedRows, keyOf, notes) {
   for (const r of earnedRows || []) {
     const d = BY_ID.get(r.id);
     const note = (notes && typeof notes[d && d.key] === 'string') ? notes[d.key] : (d && d.note);
-    if (d && r.earned_at) out.push({ key: String(keyOf(d.id)), name: d.name, note, earned_at: r.earned_at, icon: d.icon });
+    if (d && r.earned_at) out.push({ key: String(keyOf(d.id)), name: d.name, note, how: d.how || '', earned_at: r.earned_at, icon: d.icon });
   }
   out.sort((a, b) => new Date(a.earned_at) - new Date(b.earned_at) || (a.key < b.key ? -1 : 1));
   return out;
