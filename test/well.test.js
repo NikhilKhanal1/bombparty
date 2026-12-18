@@ -24,7 +24,7 @@ const DEEP = 'ing';
 const servers = [];
 const clients = [];
 function boot(port, extra) {
-  const env = { ...process.env, PORT: String(port), SESSION_SECRET: 'testsecret', DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y',
+  const env = { ...process.env, PORT: '0', SESSION_SECRET: 'testsecret', DISCORD_CLIENT_ID: 'x', DISCORD_CLIENT_SECRET: 'y',
     BP_GRACE_MS: '4000', BP_QP_COUNTDOWN_MS: '500', BP_QP_EXTEND_MS: '300', BP_QP_REMATCH_MS: '600', ...extra };
   if (!extra.DATABASE_URL) delete env.DATABASE_URL;
   delete env.BP_WELL_FORCE_PROMPTS;
@@ -34,7 +34,8 @@ function boot(port, extra) {
   s.log = '';
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('server did not start:\n' + s.log)), 30000);
-    const on = d => { s.log += d; if (s.log.includes('Server running')) { clearTimeout(t); resolve('http://localhost:' + port); } };
+    // Batch 97: booted on PORT=0; the server logs the port it really got.
+    const on = d => { s.log += d; const m = s.log.match(/Server running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve('http://localhost:' + m[1]); } };
     s.stdout.on('data', on); s.stderr.on('data', on);
     s.on('exit', c => reject(new Error('server exited ' + c + '\n' + s.log.slice(-1500))));
   });

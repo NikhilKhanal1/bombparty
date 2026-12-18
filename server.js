@@ -45,7 +45,19 @@ const secrets = secretTrophies.createSecrets({
   storage,
   isValid: (word, prompt, used) => isValidWord(word, prompt, used).valid,
   onNew: (uid) => { if (secretNews.size < 5000) secretNews.add(uid); },
+  // Batch 97: the first account listed in ADMIN_USER_IDS starts the Contagious
+  // chain. Unset (or empty) means no patient zero: the trophy then does nothing.
+  patientZero: Number(String(process.env.ADMIN_USER_IDS || '').split(',')[0].trim()) || null,
 });
+// ── Batch 97: records (play history, Nemesis, First Footprint, money tree) ──
+// Tracked for every signed-in account whatever the preview switches say; see
+// records.js. They ride on the secret-trophy hooks, which every room game mode
+// and the Daily already call at the right moments, so no game path changes.
+const records = require('./records').createRecords({ storage, afkRetire: 3 }); // afkRetire: the same as AFK_RETIRE_TIMEOUTS below
+for (const k of ['gameStart', 'turnStart', 'accepted', 'lifeLost', 'gameEnd', 'dailyEnd']) {
+  const first = secrets[k];
+  secrets[k] = (...args) => { first(...args); records[k](...args); };
+}
 // After a game or a Daily ends: one quiet line on the results screen for anyone
 // who found a secret. Sent a moment later so the write has landed, to that
 // account's own sockets only, and only when the feature is on for them.
@@ -1463,11 +1475,7 @@ const JOIN_FAIL_MAX = 10, JOIN_FAIL_WINDOW_MS = 60 * 1000;
 // Batch 84: the inbox list is limited per account.
 const DM_LIST_MAX = 30, DM_LIST_WINDOW_MS = 60 * 1000;
 const dmListLog = new Map(); // uid -> [at]
-// Messages older than this are deleted (checked at boot and daily).
-const DM_RETENTION_DAYS = 180;
-function dmPrune() { storage.dmPrune(DM_RETENTION_DAYS).catch(err => console.error('dm prune failed:', err.message)); }
-setTimeout(dmPrune, 60 * 1000).unref();
-setInterval(dmPrune, 24 * 60 * 60 * 1000).unref();
+// Batch 97: messages are kept (the 180-day deletion sweep is gone).
 // Message text: no NULs (Postgres rejects them), capped without splitting an
 // emoji, and not made only of invisible characters.
 function cleanDmText(raw) {
@@ -1739,6 +1747,20 @@ const FEATURE_DEFS = [
   { name: 'family_tiers', day: true, label: 'Family tiers', note: 'A plural or tense of a word takes the tier of its base word (etaerios grades like etaerio). Changes points for everyone. Stored points and trophies stay as earned.' },
   { name: 'living_rarity', day: true, label: 'Living rarity', note: 'Words many players keep playing drift down a tier or two (see the Rarity tab). Changes points for everyone. Needs its table built before midnight: switched on in the last few minutes of a UTC day, it starts a day later.' },
   { name: 'daily_chart_v2', label: 'Daily score chart v2', note: 'Daily results: a labelled bar chart on a fixed axis for the day, one plain line above it, hidden until 20 players have finished.' },
+  // Batch 99: small game-feel touches.
+  { name: 'honk_words', label: 'Honk Words', note: 'About 150 noise words (moo, quack, gong, kazoo...) play a short sound for the room after the turn passes.' },
+  { name: 'rarity_stamp', label: 'Rarity Rubber Stamp', note: 'Your accept sound and a small mark on the word log row scale with the word\'s rarity.' },
+  { name: 'squeaky_button', label: 'Squeaky Button', note: 'Buttons sink 2px when pressed, with a soft thunk on click.' },
+  { name: 'racecar_replay', label: 'Racecar Replay', note: 'A palindrome of 5+ letters slides into the word log, then replays mirrored once.' },
+  { name: 'bomb_lines', label: 'Bomb lines', note: 'Short lines from the bomb (keyboard smash, the prompt itself, hi bomb, mutters, rejections). Lines live in lines.js and are empty until approved.' },
+  { name: 'key_clacks', label: 'Rising Key Clacks (setting)', note: 'Adds a personal setting: each letter typed plays a clack one step higher.' },
+  { name: 'tab_whisper', label: 'Tab Title Whisper', note: 'The tab title says "your turn" while the tab is hidden and it is your turn.' },
+  { name: 'pilot_light', label: 'The Pilot Light', note: 'A home page line: games played somewhere every hour for N days.' },
+  // Batch 97
+  { name: 'play_history', label: 'Play history (Career tab)', note: 'A History tab on Career: recent games with placement, Daily runs, and legendaries found in room games.' },
+  { name: 'messages_page', label: 'Messages full page', note: 'A full-page Messages view: conversations on the left, the open thread on the right. The small panel stays for games.' },
+  { name: 'nemesis', label: 'Nemesis card', note: 'A small profile card: the account that has knocked this player out most (3 or more), with counts both ways.' },
+  { name: 'first_footprint', label: 'First Footprint', note: 'The first account to play each word owns it. Shown in Vault and word log hovers, plus a count on the profile.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
 const featureState = new Map(FEATURE_DEFS.filter(f => !f.day).map(f => [f.name, 'off']));
@@ -1813,6 +1835,16 @@ app.post('/admin/api/feature', async (req, res) => {
 // Rules and state live in nuke.js. The list is secret: only the admin routes
 // below ever return it. /nuke/last says only that a rumble happened.
 const nuke = require('./nuke').createNuke({ storage, io, featureOn, validWords });
+// ── Batch 99: Honk Words, bomb lines, The Pilot Light ────────────────────────
+const honk = require('./honk').createHonk({ io, featureOn });
+const bombLines = require('./bomb-lines').createBombLines({ io, featureOn });
+const pilot = require('./pilot-light').createPilotLight({ storage });
+app.get('/pilot-light', (req, res, next) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  if (!featureOn('pilot_light', sess ? sess.uid : null)) return next();
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...pilot.status(), now: Date.now() });
+});
 app.get('/nuke/last', (req, res, next) => {
   const sess = authEnabled() ? readSession(req) : null;
   const uid = sess ? sess.uid : null;
@@ -2136,9 +2168,19 @@ async function trophiesAndWall(identity, payload) {
 // Clients never see a stored trophy id (s01..s21 would tell them how many
 // exist). Each earned secret gets a stable opaque key instead.
 const secretKey = id => createHmac('sha256', SESSION_SECRET || 'bombparty').update('secret-trophy:' + id).digest('hex').slice(0, 8);
-function secretShelf(viewerUid, earned) {
-  return featureOn('secret_trophies', viewerUid) ? { secrets: secretTrophies.shelf(earned, secretKey) } : {};
+// Batch 97: the Contagious card's small print names who it was caught from.
+async function secretShelf(viewerUid, earned, ownerUid) {
+  if (!featureOn('secret_trophies', viewerUid)) return {};
+  const notes = await recordsRoutes.contagiousNotes(recordsDeps, viewerUid, ownerUid, earned);
+  return { secrets: secretTrophies.shelf(earned, secretKey, notes) };
 }
+// ── Batch 97: history, Nemesis, First Footprint, money tree (see records-routes.js) ──
+const recordsRoutes = require('./records-routes');
+const recordsDeps = {
+  storage, featureOn, readSession, authEnabled, requireAdmin, records, secretTrophies,
+  safeName: (n) => (n && isAllowedIdentityText(n) && !removedWords.has(String(n).trim().toLowerCase())) ? String(n) : null,
+};
+recordsRoutes.install(app, recordsDeps);
 
 app.get('/career/stats', async (req, res) => {
   const sess = readSession(req);
@@ -2152,7 +2194,7 @@ app.get('/career/stats', async (req, res) => {
       let unclaimedWords = 0;
       if (deviceId) { try { unclaimedWords = (await storage.claimPreview(deviceId)).words; } catch (e) { unclaimedWords = 0; } }
       const { trophies, legendaries, earned } = await trophiesAndWall({ userId: acct.id }, payload);
-      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...secretShelf(acct.id, earned), ...(await duelCareerField(req, acct.id)) });
+      return res.json({ available: true, self: true, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), unclaimedWords, ...payload, trophies, legendaries, ...(await secretShelf(acct.id, earned, acct.id)), ...(await duelCareerField(req, acct.id)), ...(await recordsRoutes.careerFields(recordsDeps, acct.id, acct.id)) });
     }
     // Guest device career: only unclaimed rows for that device (no account fields).
     const deviceId = String(req.query.deviceId || '').trim().slice(0, 64);
@@ -2232,7 +2274,7 @@ app.get('/career/player/:id', async (req, res) => {
       const rows = await Promise.race([storage.achEarned(id), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 1500))]);
       earnedAchievements = achievements.publicView(rows);
     } catch (e) { console.error('achievements read failed:', e.message); }
-    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...secretShelf(viewer ? viewer.uid : null, earned), ...(await duelCareerField(req, id)) });
+    return res.json({ available: true, self: false, displayName: acct.displayName, avatarUrl: acct.avatarUrl || null, ...acctFields(acct), ...payload, trophies, legendaries, achievements: earnedAchievements, ...(await secretShelf(viewer ? viewer.uid : null, earned, id)), ...(await duelCareerField(req, id)), ...(await recordsRoutes.careerFields(recordsDeps, viewer ? Number(viewer.uid) : null, id)) });
   } catch (err) {
     console.error('GET /career/player failed:', err.message);
     return res.json({ available: false });
@@ -2394,6 +2436,15 @@ storage.init().then(async () => {
     console.log(`signature words cleared: ${cleared}`);
     await loadFeatureFlags(); // batch 90
     if (!(await daySwitch.load(storage))) console.error('DAY SWITCHES NOT LOADED: family tiers and living rarity play as off until a restart reads them'); // batch 96
+    // Batch 97: the one-off records backfill (paced, resumable) and the daily
+    // gold check, both off the request path, a little after boot.
+    {
+      const delay = Number(process.env.BP_RECORDS_DELAY_MS) || 2 * 60 * 1000;
+      const t = setTimeout(() => { records.runBackfill().then(() => records.runGold()).catch(() => {}); }, delay);
+      if (t.unref) t.unref();
+      const g = setInterval(() => { records.runGold().catch(() => {}); }, 60 * 60 * 1000);
+      if (g.unref) g.unref();
+    }
     // Batch 76: re-apply the admin's word decisions on top of the dictionary files.
     try {
       const overrides = await storage.getWordOverrides();
@@ -2406,11 +2457,13 @@ storage.init().then(async () => {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
     }
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91: not awaited, nothing waits on it
+    pilot.init(); // batch 99: not awaited, never throws
     startRankScheduler();
     liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91
+    pilot.init(); // batch 99
     liveRarity.markReady(); // batch 81: no database, living rarity is off
   }
 }).catch(err => {
@@ -3307,6 +3360,7 @@ function endGame(code, winner) {
   // Batch 85: players who left mid-game keep their place in the results.
   const departed = game.departed || [];
   const everyone = [...game.players, ...departed];
+  if (everyone.length >= 2) pilot.onGameEnd(); // batch 99: The Pilot Light (O(1), a save at most once an hour)
   const allWords = [];
   for (const p of everyone) {
     for (const w of p.stats.words) allWords.push({ ...w, player: p.name });
@@ -3641,6 +3695,7 @@ function onScrambleTimeout(code) {
     eliminated,
   });
   try { nuke.showInRoom(code, game, submissions.map(x => x.word)); } catch (err) { console.error('nuke hook failed:', err && err.message); } // batch 91: only words just made public
+  try { honk.onReveal({ code, room, words: submissions.map(x => x.word) }); } catch (err) { console.error('honk failed:', err && err.message); } // batch 99: one per round, at the reveal
 
   // After the reveal pause: advance, or end. The window is full only when a
   // stage-2 loser sequence will play (all-submit round with a lowest-word loss);
@@ -3678,6 +3733,7 @@ function handleScrambleSubmit(code, socket, word) {
     socket.emit('word_rejected', {
       playerId: player.id, playerName: player.name, word: normalized, reason,
     });
+    try { bombLines.onRejected({ code, room, word: normalized, prompt: game.prompt, reason, target: socket }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: private, like the rejection
     storage.recordWordRejection({
       mode: 'scramble', deviceId: player.deviceId, userId: player.userId, gameId: game.gameId,
       word: normalized, reason,
@@ -3759,6 +3815,7 @@ function handleScrambleSubmit(code, socket, word) {
     firstTimeThisGame,
   });
   io.to(code).emit('player_submitted', { id: player.id });
+  try { bombLines.onAccepted({ code, room, word: normalized, prompt: game.prompt, tier, msLeft: null, target: socket }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: to the submitter only
 
   // Alphabet emissions: the strip and the long-word bonus letter are the
   // submitter's private business in scramble (revealing "someone found a 12+
@@ -4547,6 +4604,7 @@ io.on('connection', (socket) => {
           reason: 'restricted',
           letters: offending,
         });
+        try { bombLines.onRejected({ code, room: rooms[code], word: normalized, prompt: game.prompt, reason: 'restricted' }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99
         storage.recordWordRejection({
           mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
           gameId: game.gameId, word: normalized, reason: 'restricted',
@@ -4568,6 +4626,7 @@ io.on('connection', (socket) => {
         word: normalized,
         reason: result.reason,
       });
+      try { bombLines.onRejected({ code, room: rooms[code], word: normalized, prompt: game.prompt, reason: result.reason }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99
       storage.recordWordRejection({
         mode: game.mode === 'sabotage' ? 'sabotage' : 'multiplayer', deviceId: current.deviceId, userId: current.userId,
         gameId: game.gameId, word: normalized, reason: result.reason,
@@ -4686,10 +4745,17 @@ io.on('connection', (socket) => {
       if (game.well.remaining <= 0) wellDry(code, game, null);
     }
 
+    const playedPrompt = game.prompt, msLeft = Math.round((game.effTimer || 0) * 1000) - timeMs; // batch 99
     game.currentIndex = nextAliveIndex(game, game.currentIndex);
     startTurn(code);
     // Batch 91: after the turn has passed, never over the fuse that just ended.
     try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode: (rooms[code].quickplay ? 'quickplay-' : '') + game.mode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
+    // Batch 99: after the turn has passed. The honk skips the player whose fuse just lit.
+    try {
+      const next = game.players[game.currentIndex];
+      honk.onTurnPassed({ code, room: rooms[code], word: normalized, currentId: next && next.id });
+      bombLines.onAccepted({ code, room: rooms[code], word: normalized, prompt: playedPrompt, tier, msLeft });
+    } catch (err) { console.error('batch 99 hook failed:', err && err.message); }
   });
 
   // Batch 91: a player who reconnects, joins late or just got the feature asks
@@ -4729,6 +4795,7 @@ io.on('connection', (socket) => {
     if (!current || current.id !== socket.id) return; // only the active player
     // Cosmetic channel: mirror raw, unfiltered, to everyone else in the room.
     socket.to(code).emit('typing', { playerId: current.id, text: String(text == null ? '' : text) });
+    secrets.typing(game, socket.id, text); // batch 97: Finish Their Sentence keeps the last text per seat
   });
 
   // Batch 63: invite a recent co-player (signed in, shared a game, online) to
@@ -4888,6 +4955,7 @@ io.on('connection', (socket) => {
       if (s && !chatHidden(s, msg)) s.emit('chat_message', msg);
     }
     done({ ok: true });
+    try { bombLines.onChat({ code, room, text }); } catch (err) { console.error('bomb line failed:', err && err.message); } // batch 99: hi bomb
   });
 
   // ── Word of the Game vote: every seat in the room (players, eliminated,
@@ -5059,5 +5127,6 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+  // Batch 97: the real port, so tests can boot with PORT=0 and read it from here.
+  console.log(`Server running at http://localhost:${httpServer.address().port}`);
 });
