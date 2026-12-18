@@ -8,21 +8,20 @@
 // words qualify. Everything players can see or hear is gated on featureOn;
 // the tracking itself (nuke_events) runs for everyone.
 
-// The list is NEVER in this repository (the repo is public). It lives only in the
-// nuke_words table and is filled by the owner on the admin page. An empty list
-// simply means nothing triggers. Kept as an empty constant for tests.
-const SEED_CANDIDATES = [];
-const SEED_COUNT = 12;
+// The list is NEVER in this repository. It lives only in the nuke_words table
+// and is filled by the owner on the admin page. An empty list means nothing
+// triggers.
 const LINE_MS = 60 * 60 * 1000;      // how long the home screen line stays
-const MAX_WORDS = 200;               // the list is meant to be about a dozen
+const MAX_WORDS = 200;               // the list is meant to be short
 const WORD_RE = /^[a-z]{8,45}$/;     // admin additions: 8+ letters
+const BULK_MAX = 100;                // words per bulk add
 
-function createNuke({ storage, io, featureOn, validWords, baseWordTier, now = Date.now, cooldownMs }) {
+function createNuke({ storage, io, featureOn, validWords, now = Date.now, cooldownMs }) {
   const COOLDOWN_MS = cooldownMs != null ? cooldownMs : (/^\d+$/.test(process.env.BP_NUKE_COOLDOWN_MS || '') ? Number(process.env.BP_NUKE_COOLDOWN_MS) : 10 * 60 * 1000);
   let words = new Set();           // the live list
   let lastRumbleAt = 0;            // last sitewide rumble (ms); 0 = none known
   let firedDay = '';               // UTC day the set below belongs to
-  let firedToday = new Set();      // "who|word" that already had a sitewide rumble today
+  let firedToday = new Set();      // "accountId|word" that already had a sitewide rumble today
   const utcDay = (t) => new Date(t).toISOString().slice(0, 10);
   const clean = (w) => String(w == null ? '' : w).trim().toLowerCase();
 
@@ -36,30 +35,15 @@ function createNuke({ storage, io, featureOn, validWords, baseWordTier, now = Da
     words = new Set(rows.map(r => clean(r.word)).filter(Boolean));
   }
 
-  // Which seed candidates really qualify right now.
-  async function qualifyingSeeds() {
-    const ok = SEED_CANDIDATES.filter(w => validWords.has(w) && w.length >= 12 && baseWordTier(w) === 'LEGENDARY');
-    const played = new Set((await storage.wordsEverPlayed(ok)).map(clean));
-    return ok.filter(w => !played.has(w)).slice(0, SEED_COUNT);
-  }
-
   async function init() {
     try {
-      if (!envWords.length) {
-        const have = await storage.getNukeWords();
-        if (!have.length) {
-          const seeds = await qualifyingSeeds();
-          const n = await storage.seedNukeWords(seeds); // no-op unless the table is empty and was never edited
-          if (n) console.log(`nuke words seeded: ${n}`);
-        }
-      }
       await reload();
       // A restart keeps the cooldown, the home line and today's per-player limit.
       const boot = await storage.nukeBootState(new Date(utcDay(now()) + 'T00:00:00Z'));
       if (boot) {
         if (boot.lastRumbleAt) lastRumbleAt = Math.max(lastRumbleAt, new Date(boot.lastRumbleAt).getTime());
         firedDay = utcDay(now());
-        for (const r of boot.today || []) firedToday.add(whoKey(r.user_id, r.device_id) + '|' + clean(r.word));
+        for (const r of boot.today || []) if (r.user_id != null) firedToday.add(r.user_id + '|' + clean(r.word));
       }
       console.log(`nuke words loaded: ${words.size}`);
     } catch (err) {
@@ -67,27 +51,32 @@ function createNuke({ storage, io, featureOn, validWords, baseWordTier, now = Da
     }
   }
 
-  function whoKey(userId, deviceId) {
-    if (userId != null) return 'u' + userId;
-    return deviceId ? 'd' + deviceId : null;
+  // A Nuke only counts in a game with at least two different signed-in
+  // accounts seated. Guests never count toward the two.
+  function realGame(game) {
+    const ids = new Set();
+    for (const p of (game && game.players) || []) if (p.userId != null) ids.add(Number(p.userId));
+    return ids.size >= 2;
   }
 
-  // A real game has at least two different people in it. Seats that share an
-  // account or a device are one person, and that chains (A shares a device
-  // with B, B shares an account with C: one person). A seat with neither an
-  // account nor a device id cannot be told apart from anyone, so it never counts.
-  function realGame(game) {
-    const seats = ((game && game.players) || []).filter(p => p.userId != null || !!p.deviceId);
-    const parent = seats.map((_, i) => i);
-    const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
-    const seen = new Map(); // identity -> first seat index that had it
-    seats.forEach((p, i) => {
-      for (const k of [p.userId != null ? 'u' + p.userId : null, p.deviceId ? 'd' + p.deviceId : null]) {
-        if (!k) continue;
-        if (seen.has(k)) parent[find(i)] = find(seen.get(k)); else seen.set(k, i);
-      }
-    });
-    return new Set(seats.map((_, i) => find(i))).size >= 2;
+  // Detonation records: at most one insert in flight, a short queue behind it,
+  // and anything beyond that is dropped. A slow or locked database can never
+  // pile work up or hold more than one pool connection.
+  const RECORD_QUEUE_MAX = 50;
+  const recordQueue = [];
+  let recording = false;
+  function record(evt) {
+    if (recordQueue.length >= RECORD_QUEUE_MAX) { console.error('nuke_event dropped: record queue full'); return; }
+    recordQueue.push(evt);
+    if (!recording) pump();
+  }
+  function pump() {
+    const evt = recordQueue.shift();
+    if (!evt) { recording = false; return; }
+    recording = true;
+    Promise.resolve().then(() => storage.recordNukeEvent(evt))
+      .catch(err => console.error('nuke_event insert failed:', err && err.message))
+      .then(pump);
   }
 
   function isNuke(word) {
@@ -119,24 +108,25 @@ function createNuke({ storage, io, featureOn, validWords, baseWordTier, now = Da
 
   // Called for every accepted word in a room game (Classic, Scramble, Sabotage,
   // Quick Play). The Daily and Practice never come through here. In-memory
-  // only; the one database write is fire-and-forget. With `defer` the room
-  // moment waits for showInRoom (Scramble: the round reveal).
+  // only; the one database write is queued and never awaited. With `defer` the
+  // room moment waits for showInRoom (Scramble: the round reveal).
+  // Nothing at all happens, and nothing is recorded, unless the player who
+  // landed the word is signed in and the game seats two different accounts.
   function onAccepted({ code, game, player, word, roomMode, defer }) {
     const w = clean(word);
     if (!isNuke(w) || !game || !player) return false;
-    if (!realGame(game)) return false; // every seat is the same person or device: not a real game
+    if (player.userId == null || !realGame(game)) return false;
     const t = now();
     const day = utcDay(t);
     if (day !== firedDay) { firedDay = day; firedToday = new Set(); }
-    const who = whoKey(player.userId, player.deviceId);
-    const key = who + '|' + w;
-    const sitewide = !!who && !firedToday.has(key) && (t - lastRumbleAt >= COOLDOWN_MS);
+    const key = player.userId + '|' + w;
+    const sitewide = !firedToday.has(key) && (t - lastRumbleAt >= COOLDOWN_MS);
     if (sitewide) { firedToday.add(key); lastRumbleAt = t; }
     (game.nukes || (game.nukes = [])).push({ word: w, shown: false });
-    Promise.resolve().then(() => storage.recordNukeEvent({
-      word: w, userId: player.userId ?? null, deviceId: player.deviceId || null, name: String(player.name || '').slice(0, 40),
+    record({
+      word: w, userId: player.userId, deviceId: player.deviceId || null, name: String(player.name || '').slice(0, 40),
       roomMode: String(roomMode || ''), gameId: game.gameId || null, sitewide,
-    })).catch(err => console.error('nuke_event insert failed:', err.message));
+    });
     if (sitewide) rumble();
     if (!defer) showInRoom(code, game, [w]);
     return true;
@@ -163,15 +153,39 @@ function createNuke({ storage, io, featureOn, validWords, baseWordTier, now = Da
       lastRumbleAt: lastRumbleAt || null, cooldownMs: COOLDOWN_MS, fromEnv: envWords.length > 0,
     };
   }
+  function refusal(w) {
+    if (!WORD_RE.test(w)) return 'Words need 8 or more letters, a to z only.';
+    if (!validWords.has(w)) return 'That is not in the dictionary.';
+    if (words.has(w)) return 'Already on the list.';
+    if (words.size >= MAX_WORDS) return 'The list is full.';
+    return null;
+  }
   async function adminAdd(raw) {
     const w = clean(raw);
-    if (!WORD_RE.test(w)) return { error: 'Words need 8 or more letters, a to z only.' };
-    if (!validWords.has(w)) return { error: 'That is not in the dictionary.' };
-    if (words.has(w)) return { error: 'Already on the list.' };
-    if (words.size >= MAX_WORDS) return { error: 'The list is full.' };
+    const why = refusal(w);
+    if (why) return { error: why };
     await storage.addNukeWord(w);
     await reload();
     return { ok: true, word: w };
+  }
+  // Many at once: words separated by spaces, commas or new lines. Says which
+  // went in and why each of the others did not.
+  async function adminAddMany(raw) {
+    const tokens = String(raw == null ? '' : raw).split(/[\s,;]+/).map(clean).filter(Boolean);
+    if (!tokens.length) return { error: 'No words given.' };
+    if (tokens.length > BULK_MAX) return { error: 'Too many words at once. ' + BULK_MAX + ' at most.' };
+    const added = [], refused = [], seen = new Set();
+    for (const w of tokens) {
+      const shown = w.slice(0, 45);
+      if (seen.has(w)) { refused.push({ word: shown, why: 'Given twice.' }); continue; }
+      seen.add(w);
+      const why = refusal(w) || (words.size + added.length >= MAX_WORDS ? 'The list is full.' : null);
+      if (why) { refused.push({ word: shown, why }); continue; }
+      await storage.addNukeWord(w);
+      added.push(w);
+    }
+    if (added.length) await reload();
+    return { ok: true, added, refused };
   }
   async function adminRemove(raw) {
     const w = clean(raw);
@@ -189,8 +203,8 @@ function createNuke({ storage, io, featureOn, validWords, baseWordTier, now = Da
     return n;
   }
 
-  return { init, reload, isNuke, onAccepted, showInRoom, stateFor, last, adminList, adminAdd, adminRemove, testRumble, qualifyingSeeds,
-    _size: () => words.size };
+  return { init, reload, isNuke, onAccepted, showInRoom, stateFor, last, adminList, adminAdd, adminAddMany, adminRemove, testRumble,
+    _size: () => words.size, _queued: () => recordQueue.length };
 }
 
-module.exports = { createNuke, SEED_CANDIDATES, LINE_MS };
+module.exports = { createNuke, LINE_MS };

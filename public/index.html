@@ -3090,9 +3090,9 @@
     .nk-scorch .nk-a { fill: var(--text-muted); opacity: 0.5; }
     .nk-scorch .nk-s { fill: var(--fuse); opacity: 0.8; }
     .daily-tier-badge.tier-nuke { background-color: var(--bomb-body); color: var(--bomb-text); border-radius: 0; box-shadow: -3px 0 0 var(--danger); }
-    #nuke-home-line { display: none; position: absolute; left: 0; right: 0; bottom: 7px; margin: 0; text-align: center; font-size: 12px; color: var(--text-muted); pointer-events: none; }
-    #nuke-home-line.show { display: block; }
-    @media (max-width: 980px) { #nuke-home-line { bottom: auto; top: 48px; font-size: 11px; } } /* one column: keep it where it can be seen */
+    #nuke-home-line { position: absolute; left: 0; right: 0; bottom: 7px; margin: 0; text-align: center; font-size: 12px; color: var(--text-muted); pointer-events: none; }
+    /* One column: its own row above the first card, with room around it. */
+    @media (max-width: 980px) { #nuke-home-line { position: static; order: -1; margin: 4px 0 -12px; line-height: 1.4; } }
 
     /* ── Join Room: minimal centered column in the daily/practice pregame
        language. Manual code entry only; /CODE deep links never come here. ── */
@@ -4145,8 +4145,6 @@
           </section>
         </div>
       </div>
-      <!-- Batch 91: shown for an hour after a sitewide rumble (feature 'nuke' only). -->
-      <p id="nuke-home-line" aria-live="polite"></p>
     </div>
   </div>
 
@@ -13967,7 +13965,7 @@
     // a second lock. Nothing here plays over the local player's burning fuse.
     (() => {
       const on = () => BP.feature('nuke');
-      const homeLine = document.getElementById('nuke-home-line');
+      let homeLine = null; // created only when there is something to say
       const stage = document.getElementById('scramble-stage');
       const arenaCenter = document.getElementById('arena-center');
       const SVGNS = 'http://www.w3.org/2000/svg';
@@ -14000,9 +13998,9 @@
         '................',
       ];
       const SPOTS = [ // offsets from the stage centre, classic then scramble; third mark is flipped
-        { c: [40, 116], s: [78, 34], flip: false },
-        { c: [-104, 120], s: [-140, 40], flip: true },
-        { c: [52, 84], s: [10, 64], flip: true },
+        { c: [40, 116], s: [-36, -92], flip: false },  // scramble: above the plate, clear of the fuse cords
+        { c: [-104, 120], s: [44, -98], flip: true },
+        { c: [52, 84], s: [-108, -80], flip: true },
       ];
       function addScorch() {
         const scr = currentGameMode === 'scramble';
@@ -14050,13 +14048,34 @@
         return meta ? meta.querySelector('.daily-tier-badge') : null;
       }
       function markRow(word) {
-        const b = badgeFor(word);
+        swapBadge(badgeFor(word));
+      }
+      function swapBadge(b) {
         if (!b || b.dataset.nkWas) return;
         b.dataset.nkWas = b.className;
         b.dataset.nkText = b.textContent;
         b.className = 'daily-tier-badge tier-nuke';
         b.textContent = '';
         b.appendChild(mk('span', null, 'NUKE'));
+      }
+      // Scramble: the station under a bomb shows the same label as the log. Its
+      // slot is filled a beat after the reveal, so look again for a few seconds.
+      let stationTimer = null, stationUntil = 0;
+      function markStationsNow() {
+        if (!stage || !marked.length) return;
+        stage.querySelectorAll('.sc-slot-word').forEach(wd => {
+          if (!marked.includes(String(wd.title || '').toLowerCase())) return;
+          swapBadge(wd.parentNode && wd.parentNode.querySelector('.daily-tier-badge'));
+        });
+      }
+      function markStations() {
+        if (currentGameMode !== 'scramble') return;
+        markStationsNow();
+        stationUntil = Date.now() + 4000;
+        if (!stationTimer) stationTimer = setInterval(() => {
+          if (on()) markStationsNow();
+          if (Date.now() > stationUntil) { clearInterval(stationTimer); stationTimer = null; }
+        }, 150);
       }
       function unmarkRows() {
         document.querySelectorAll('.daily-tier-badge[data-nk-was]').forEach(b => {
@@ -14073,6 +14092,7 @@
         const fresh = !marked.includes(word);
         if (fresh) marked.push(word);
         markRow(word);
+        markStations();
         if (!fresh) return;
         if (!stageUp()) { owed++; return; }
         if (!quiet) flash();
@@ -14085,22 +14105,27 @@
         if (!waiting.length) { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } return; }
         if (fuseBurning()) return;
         const list = waiting; waiting = [];
-        list.forEach(w => land(w, false));
+        list.forEach(e => land(e.w, e.quiet));
         drain();
+      }
+      // Everything goes through here: nothing lands while my own fuse burns.
+      function arrive(w, quiet) {
+        if (waiting.some(e => e.w === w)) return;
+        if (fuseBurning()) {
+          waiting.push({ w, quiet });
+          if (!waitTimer) waitTimer = setInterval(drain, 200);
+        } else land(w, quiet);
       }
       socket.on('nuke_room', ({ word }) => {
         if (!on() || typeof word !== 'string') return;
         const w = word.toLowerCase();
-        if (marked.includes(w) || waiting.includes(w)) return;
-        if (fuseBurning()) {
-          waiting.push(w);
-          if (!waitTimer) waitTimer = setInterval(drain, 200);
-        } else land(w, false);
+        if (marked.includes(w)) return;
+        arrive(w, false);
       });
       // Marks that were already there (reconnect, late join, feature just turned on): no flash.
       socket.on('nuke_state', ({ words }) => {
         if (!on() || !Array.isArray(words)) return;
-        words.forEach(w => { if (typeof w === 'string') land(w.toLowerCase(), true); });
+        words.forEach(w => { if (typeof w === 'string') arrive(w.toLowerCase(), true); });
       });
       function resetGame() { marked = []; waiting = []; owed = 0; clearScorch(); }
       socket.on('game_start', resetGame);
@@ -14129,16 +14154,32 @@
           g.gain.linearRampToValueAtTime(peak, t0 + 0.22);
           g.gain.linearRampToValueAtTime(peak * 0.6, t0 + 0.6);
           g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-          src.connect(lp); lp.connect(g); g.connect(ctx.destination);
+          const master = ctx.createGain(); master.gain.value = 1; master.connect(ctx.destination);
+          src.connect(lp); lp.connect(g); g.connect(master);
           const osc = ctx.createOscillator(); osc.type = 'sine';
           osc.frequency.setValueAtTime(62, t0); osc.frequency.exponentialRampToValueAtTime(38, t0 + dur);
           const og = ctx.createGain();
           og.gain.setValueAtTime(0.0001, t0);
           og.gain.linearRampToValueAtTime(zzfxV * 0.22, t0 + 0.18);
           og.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-          osc.connect(og); og.connect(ctx.destination);
+          osc.connect(og); og.connect(master);
           src.start(t0); src.stop(t0 + dur); osc.start(t0); osc.stop(t0 + dur);
+          // Never over my own turn: if my fuse lights while this plays, it is
+          // faded out within about 80 ms (checked every 30 ms, 40 ms fade).
+          const watch = setInterval(() => {
+            if (!fuseBurning()) return;
+            clearInterval(watch);
+            try {
+              const t = ctx.currentTime;
+              master.gain.cancelScheduledValues(t);
+              master.gain.setValueAtTime(master.gain.value, t);
+              master.gain.linearRampToValueAtTime(0, t + 0.04);
+            } catch (e) {}
+          }, 30);
+          setTimeout(() => clearInterval(watch), dur * 1000 + 100);
+          return master;
         } catch (e) { /* audio not available */ }
+        return null;
       }
       BP.nukeRumbleSound = rumbleSound; // for the owner to audition from the console
       function homeNudge() { // the home screen bomb dips two pixels, once
@@ -14149,11 +14190,16 @@
         ], { duration: 260, easing: 'steps(3)' });
       }
       function showLine(ms) {
-        if (!homeLine) return;
         if (lineTimer) { clearTimeout(lineTimer); lineTimer = null; }
-        if (!(ms > 0)) { homeLine.classList.remove('show'); homeLine.textContent = ''; return; }
-        homeLine.textContent = 'Somewhere, someone played a Nuke word.';
-        homeLine.classList.add('show');
+        if (!(ms > 0)) { if (homeLine) { homeLine.remove(); homeLine = null; } return; }
+        if (!homeLine) {
+          const grid = document.getElementById('landing-grid');
+          if (!grid) return;
+          homeLine = mk('p', null, 'Somewhere, someone played a Nuke word.');
+          homeLine.id = 'nuke-home-line';
+          homeLine.setAttribute('aria-live', 'polite');
+          grid.appendChild(homeLine);
+        }
         lineTimer = setTimeout(() => showLine(0), Math.min(ms, 60 * 60 * 1000));
       }
       socket.on('nuke_rumble', ({ test }) => {

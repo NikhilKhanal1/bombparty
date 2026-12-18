@@ -959,30 +959,31 @@ function createPgBackend(url) {
     async getNukeWords() {
       return (await pool.query(`SELECT word, added_at FROM nuke_words ORDER BY added_at, word`)).rows;
     },
-    // Fills the list once: only while it is empty and the admin has never edited it.
-    async seedNukeWords(words) {
-      if (!words.length) return 0;
-      const r = await pool.query(
-        `INSERT INTO nuke_words (word) SELECT unnest($1::text[])
-         WHERE NOT EXISTS (SELECT 1 FROM nuke_words)
-           AND NOT EXISTS (SELECT 1 FROM admin_log WHERE action IN ('nuke_add', 'nuke_remove'))
-         ON CONFLICT DO NOTHING`, [words]);
-      return r.rowCount;
-    },
     async addNukeWord(word) {
       return (await pool.query(`INSERT INTO nuke_words (word) VALUES ($1) ON CONFLICT DO NOTHING`, [word])).rowCount === 1;
     },
     async removeNukeWord(word) {
       return (await pool.query(`DELETE FROM nuke_words WHERE word = $1`, [word])).rowCount === 1;
     },
-    async wordsEverPlayed(words) {
-      if (!words.length) return [];
-      return (await pool.query(`SELECT DISTINCT word FROM word_events WHERE word = ANY($1)`, [words])).rows.map(r => r.word);
-    },
+    // One short transaction with its own timeouts, so a locked or slow table
+    // gives the connection back within a few seconds. (nuke.js sends these one
+    // at a time.)
     async recordNukeEvent({ word, userId, deviceId, name, roomMode, gameId, sitewide }) {
-      await pool.query(
-        `INSERT INTO nuke_events (word, user_id, device_id, name, room_mode, game_id, sitewide) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [word, userId ?? null, deviceId || null, name || null, roomMode || null, gameId || null, !!sitewide]);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL statement_timeout = 3000`);
+        await client.query(`SET LOCAL lock_timeout = 2000`);
+        await client.query(
+          `INSERT INTO nuke_events (word, user_id, device_id, name, room_mode, game_id, sitewide) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [word, userId ?? null, deviceId || null, name || null, roomMode || null, gameId || null, !!sitewide]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
     },
     async nukeEventsRecent(limit) {
       return (await pool.query(
@@ -991,7 +992,7 @@ function createPgBackend(url) {
     // What a restart needs: the last sitewide rumble and who already had one today.
     async nukeBootState(dayStart) {
       const last = (await pool.query(`SELECT MAX(created_at) AS at FROM nuke_events WHERE sitewide`)).rows[0];
-      const today = (await pool.query(`SELECT word, user_id, device_id FROM nuke_events WHERE sitewide AND created_at >= $1`, [dayStart])).rows;
+      const today = (await pool.query(`SELECT word, user_id FROM nuke_events WHERE sitewide AND user_id IS NOT NULL AND created_at >= $1`, [dayStart])).rows;
       return { lastRumbleAt: last && last.at, today };
     },
     async getWordOverrides() {
@@ -1961,12 +1962,10 @@ function createMemoryBackend() {
     async adminHandle() { return false; },
     async getFeatureFlags() { return []; },
     async setFeatureFlag() { return false; },
-    // Batch 91: Nuke words live in memory here (no accounts, so no admin edits).
-    async getNukeWords() { return (this._nukeWords || []).map(w => ({ word: w, added_at: null })); },
-    async seedNukeWords(words) { if ((this._nukeWords || []).length) return 0; this._nukeWords = [...words]; return words.length; },
+    // Batch 91: no database, no accounts, so no Nuke list and no admin edits.
+    async getNukeWords() { return []; },
     async addNukeWord() { return false; },
     async removeNukeWord() { return false; },
-    async wordsEverPlayed() { return []; },
     async recordNukeEvent() {},
     async nukeEventsRecent() { return []; },
     async nukeBootState() { return null; },
