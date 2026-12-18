@@ -1771,6 +1771,54 @@ app.post('/admin/api/feature', async (req, res) => {
     res.json({ ok: true, name, state });
   } catch (err) { console.error('feature set failed:', err.message); res.status(500).json({ error: 'server error' }); }
 });
+// ── Batch 91: Distant Thunder (Nuke words) ───────────────────────────────────
+// Rules and state live in nuke.js. The list is secret: only the admin routes
+// below ever return it. /nuke/last says only that a rumble happened.
+const nuke = require('./nuke').createNuke({ storage, io, featureOn, validWords });
+app.get('/nuke/last', (req, res, next) => {
+  const sess = authEnabled() ? readSession(req) : null;
+  const uid = sess ? sess.uid : null;
+  if (!featureOn('nuke', uid)) return next(); // feature off for the caller: this path does not exist
+  res.set('Cache-Control', 'no-store');
+  res.json(nuke.last(uid));
+});
+app.get('/admin/api/nuke', async (req, res) => {
+  if (requireAdmin(req, res) == null) return;
+  try { res.json(await nuke.adminList()); } catch (err) { console.error('nuke list failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+app.post('/admin/api/nuke/word', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const b = req.body || {};
+  const action = String(b.action || '');
+  if (action !== 'add' && action !== 'remove') return res.status(400).json({ error: 'bad action' });
+  if (typeof b.word !== 'string' || b.word.length > 64) return res.status(400).json({ error: 'bad word' });
+  try {
+    const out = action === 'add' ? await nuke.adminAdd(b.word) : await nuke.adminRemove(b.word);
+    if (out.error) return res.status(400).json(out);
+    await storage.adminLogAction({ adminId, action: 'nuke_' + action, targetUserId: null, detail: { word: out.word } }).catch(() => {});
+    res.json(out);
+  } catch (err) { console.error('nuke word change failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+app.post('/admin/api/nuke/bulk', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const b = req.body || {};
+  if (typeof b.words !== 'string' || b.words.length > 6000) return res.status(400).json({ error: 'bad words' });
+  try {
+    const out = await nuke.adminAddMany(b.words);
+    if (out.error) return res.status(400).json(out);
+    if (out.added.length) await storage.adminLogAction({ adminId, action: 'nuke_add', targetUserId: null, detail: { word: out.added.join(' ') } }).catch(() => {});
+    res.json(out);
+  } catch (err) { console.error('nuke bulk add failed:', err.message); res.status(500).json({ error: 'server error' }); }
+});
+app.post('/admin/api/nuke/test', async (req, res) => {
+  const adminId = requireAdmin(req, res);
+  if (adminId == null) return;
+  const sent = nuke.testRumble(); // nothing recorded, cooldown untouched
+  await storage.adminLogAction({ adminId, action: 'nuke_test', targetUserId: null, detail: { sent } }).catch(() => {});
+  res.json({ ok: true, sent });
+});
 const adminRead = (fn) => async (req, res) => {
   if (requireAdmin(req, res) == null) return;
   if (storage.name !== 'postgres') return res.status(503).json({ error: 'no database' });
@@ -2288,10 +2336,12 @@ storage.init().then(async () => {
     } catch (err) {
       console.error('word decisions not applied:', err.message); // never blocks the rest of boot
     }
+    nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91: not awaited, nothing waits on it
     startRankScheduler();
     liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
     console.log('persistence: disabled (no DATABASE_URL)');
+    nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91
     liveRarity.markReady(); // batch 81: no database, living rarity is off
   }
 }).catch(err => {
@@ -3422,6 +3472,7 @@ function onScrambleTimeout(code) {
     lives: game.players.map(clientPlayer),
     eliminated,
   });
+  try { nuke.showInRoom(code, game, submissions.map(x => x.word)); } catch (err) { console.error('nuke hook failed:', err && err.message); } // batch 91: only words just made public
 
   // After the reveal pause: advance, or end. The window is full only when a
   // stage-2 loser sequence will play (all-submit round with a lowest-word loss);
@@ -3499,6 +3550,8 @@ function handleScrambleSubmit(code, socket, word) {
     mode: 'scramble', deviceId: player.deviceId, userId: player.userId, gameId: game.gameId,
     round: game.round, word: normalized, tier, points, ms, prompt: game.prompt,
   }).catch(err => console.error('word_event insert failed:', err.message));
+  // Batch 91: the room moment waits for the reveal (the word is secret until then).
+  try { nuke.onAccepted({ code, game, player, word: normalized, roomMode: (room.quickplay ? 'quickplay-' : '') + 'scramble', defer: true }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
 
   // Alphabet mechanic, identical to classic per accepted word.
   for (const ch of normalized) {
@@ -4444,6 +4497,21 @@ io.on('connection', (socket) => {
 
     game.currentIndex = nextAliveIndex(game, game.currentIndex);
     startTurn(code);
+    // Batch 91: after the turn has passed, never over the fuse that just ended.
+    try { nuke.onAccepted({ code, game, player: current, word: normalized, roomMode: (rooms[code].quickplay ? 'quickplay-' : '') + game.mode }); } catch (err) { console.error('nuke hook failed:', err && err.message); }
+  });
+
+  // Batch 91: a player who reconnects, joins late or just got the feature asks
+  // which Nuke marks this game already has. Nothing is sent without the feature.
+  socket.on('nuke_sync', () => {
+    const t = Date.now();
+    if (socket.data.nukeSyncAt && t - socket.data.nukeSyncAt < 1000) return;
+    socket.data.nukeSyncAt = t;
+    if (!featureOn('nuke', socket.data.uid)) return;
+    const code = socket.data.roomCode;
+    const game = code && rooms[code] && rooms[code].game;
+    if (!game || !game.started) return;
+    try { socket.emit('nuke_state', nuke.stateFor(game)); } catch (err) { console.error('nuke hook failed:', err && err.message); }
   });
 
   socket.on('typing', ({ text }) => {

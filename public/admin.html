@@ -609,6 +609,80 @@
           tbl.appendChild(tr);
         });
         main.appendChild(tbl);
+        // Batch 91: Nuke words (Distant Thunder). The list is secret; it is only ever shown here.
+        const nk = await api('/admin/api/nuke'); if (stale()) return;
+        main.appendChild(el('h2', '', 'Nuke words'));
+        main.appendChild(el('p', 'muted', 'Secret list, kept only in the database. A signed-in player who lands one in a multiplayer game with at least two different accounts seated marks the room and, at most once every ' + Math.round((nk.cooldownMs || 0) / 60000) + ' minutes, sends the rumble to everyone who has the feature. Players never see this list.'));
+        if (nk.fromEnv) main.appendChild(el('p', 'muted', 'This list comes from BP_NUKE_WORDS on this server, so changes here do not apply.'));
+        const nkList = el('table');
+        (nk.words || []).forEach((w) => {
+          const tr = el('tr');
+          tr.appendChild(td(w.word));
+          tr.appendChild(td(w.playable ? '' : 'not in the dictionary now, cannot trigger', 'muted'));
+          tr.appendChild(td(fmtDate(w.addedAt), 'muted'));
+          const c = td('');
+          const rm = el('button', '', 'Remove'); rm.type = 'button';
+          rm.addEventListener('click', async () => {
+            if (!confirm('Remove "' + w.word + '" from the Nuke words?')) return;
+            try { await api('/admin/api/nuke/word', { action: 'remove', word: w.word }); load(); } catch (e) { alert(e.message); }
+          });
+          c.appendChild(rm); tr.appendChild(c);
+          nkList.appendChild(tr);
+        });
+        if (!(nk.words || []).length) main.appendChild(el('p', 'muted', 'No Nuke words yet.'));
+        main.appendChild(nkList);
+        const nkRow = el('p');
+        const nkIn = el('input'); nkIn.type = 'text'; nkIn.maxLength = 45; nkIn.placeholder = 'a dictionary word, 8+ letters'; nkIn.autocomplete = 'off'; nkIn.spellcheck = false; nkIn.style.marginRight = '6px';
+        const nkAdd = el('button', '', 'Add word'); nkAdd.type = 'button'; nkAdd.style.marginRight = '6px';
+        const addWord = async () => {
+          const w = nkIn.value.trim().toLowerCase();
+          if (!w) return;
+          try { await api('/admin/api/nuke/word', { action: 'add', word: w }); load(); } catch (e) { alert(e.message); }
+        };
+        nkAdd.addEventListener('click', addWord);
+        nkIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') addWord(); });
+        const nkTest = el('button', '', 'Test rumble'); nkTest.type = 'button';
+        nkTest.title = 'Sends the sitewide rumble to everyone who can see the feature right now. Nothing is recorded.';
+        nkTest.addEventListener('click', async () => {
+          try { const r = await api('/admin/api/nuke/test', {}); nkTest.textContent = 'Sent to ' + r.sent + (r.sent === 1 ? ' player' : ' players'); setTimeout(() => { nkTest.textContent = 'Test rumble'; }, 2500); } catch (e) { alert(e.message); }
+        });
+        nkRow.append(nkIn, nkAdd, nkTest);
+        main.appendChild(nkRow);
+        // Bulk add: many words at once, with a line for each one that was refused.
+        const nkBulk = el('textarea'); nkBulk.rows = 3; nkBulk.maxLength = 6000; nkBulk.spellcheck = false;
+        nkBulk.placeholder = 'Add several: words separated by spaces, commas or new lines';
+        nkBulk.style.cssText = 'display:block;width:100%;max-width:520px;box-sizing:border-box;margin-bottom:6px';
+        const nkBulkBtn = el('button', '', 'Add all'); nkBulkBtn.type = 'button';
+        const nkBulkOut = el('div', 'muted'); nkBulkOut.style.marginTop = '6px';
+        nkBulkBtn.addEventListener('click', async () => {
+          if (!nkBulk.value.trim()) return;
+          nkBulkBtn.disabled = true;
+          try {
+            const r = await api('/admin/api/nuke/bulk', { words: nkBulk.value });
+            sessionStorage.setItem('nk-bulk', JSON.stringify(r));
+            load();
+          } catch (e) { alert(e.message); nkBulkBtn.disabled = false; }
+        });
+        main.append(nkBulk, nkBulkBtn, nkBulkOut);
+        try { // the result of the bulk add that just reloaded this tab
+          const r = JSON.parse(sessionStorage.getItem('nk-bulk') || 'null'); sessionStorage.removeItem('nk-bulk');
+          if (r) {
+            nkBulkOut.appendChild(el('div', '', 'Added ' + r.added.length + (r.added.length ? ': ' + r.added.join(', ') : '') + '.'));
+            (r.refused || []).forEach(x => nkBulkOut.appendChild(el('div', '', 'Refused ' + x.word + ': ' + x.why)));
+          }
+        } catch (e) {}
+        if ((nk.events || []).length) {
+          main.appendChild(el('h2', '', 'Recent detonations'));
+          main.appendChild(table(['Word', 'Player', 'Mode', 'Sitewide', 'When'], nk.events, r => {
+            const tr = el('tr');
+            tr.appendChild(td(r.word));
+            tr.appendChild(td(r.user_id ? profileCell(r.name, r.user_id, false) : (r.name || 'guest')));
+            tr.appendChild(td(r.room_mode || '', 'muted'));
+            tr.appendChild(td(r.sitewide ? 'yes' : 'room only', 'muted'));
+            tr.appendChild(td(fmtDate(r.created_at), 'muted'));
+            return tr;
+          }));
+        }
       } else if (tab === 'rarity') {
         // Batch 81: living rarity. Biggest movers, applied today and as a dry run.
         const d = await api('/admin/api/live-rarity'); if (stale()) return;

@@ -180,6 +180,24 @@ const MIGRATIONS = [
     state TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  // Batch 91: Distant Thunder. The secret Nuke word list and every detonation.
+  `CREATE TABLE IF NOT EXISTS nuke_words (
+    word TEXT PRIMARY KEY,
+    added_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS nuke_events (
+    id BIGSERIAL PRIMARY KEY,
+    word TEXT NOT NULL,
+    user_id BIGINT,
+    device_id TEXT,
+    name TEXT,
+    room_mode TEXT,
+    game_id TEXT,
+    sitewide BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_nuke_events_time ON nuke_events (created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_nuke_events_user ON nuke_events (user_id)`,
   // Batch 76: admin word decisions layered on top of the dictionary files.
   `CREATE TABLE IF NOT EXISTS word_overrides (
     word TEXT PRIMARY KEY,
@@ -1061,6 +1079,46 @@ function createPgBackend(url) {
         FROM duel_results d LEFT JOIN accounts w ON w.id = d.winner_id LEFT JOIN accounts l ON l.id = d.loser_id
         ORDER BY d.id DESC LIMIT 20`);
       return { ...counts, players, top, recent };
+    },
+    // ── Batch 91: Distant Thunder (Nuke words) ──
+    async getNukeWords() {
+      return (await pool.query(`SELECT word, added_at FROM nuke_words ORDER BY added_at, word`)).rows;
+    },
+    async addNukeWord(word) {
+      return (await pool.query(`INSERT INTO nuke_words (word) VALUES ($1) ON CONFLICT DO NOTHING`, [word])).rowCount === 1;
+    },
+    async removeNukeWord(word) {
+      return (await pool.query(`DELETE FROM nuke_words WHERE word = $1`, [word])).rowCount === 1;
+    },
+    // One short transaction with its own timeouts, so a locked or slow table
+    // gives the connection back within a few seconds. (nuke.js sends these one
+    // at a time.)
+    async recordNukeEvent({ word, userId, deviceId, name, roomMode, gameId, sitewide }) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL statement_timeout = 3000`);
+        await client.query(`SET LOCAL lock_timeout = 2000`);
+        await client.query(
+          `INSERT INTO nuke_events (word, user_id, device_id, name, room_mode, game_id, sitewide) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [word, userId ?? null, deviceId || null, name || null, roomMode || null, gameId || null, !!sitewide]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    async nukeEventsRecent(limit) {
+      return (await pool.query(
+        `SELECT id, word, user_id, name, room_mode, sitewide, created_at FROM nuke_events ORDER BY created_at DESC LIMIT $1`, [Math.min(100, limit | 0 || 20)])).rows;
+    },
+    // What a restart needs: the last sitewide rumble and who already had one today.
+    async nukeBootState(dayStart) {
+      const last = (await pool.query(`SELECT MAX(created_at) AS at FROM nuke_events WHERE sitewide`)).rows[0];
+      const today = (await pool.query(`SELECT word, user_id FROM nuke_events WHERE sitewide AND user_id IS NOT NULL AND created_at >= $1`, [dayStart])).rows;
+      return { lastRumbleAt: last && last.at, today };
     },
     async getWordOverrides() {
       return (await pool.query(`SELECT word, action, created_at FROM word_overrides ORDER BY created_at DESC LIMIT 20000`)).rows;
@@ -2055,6 +2113,13 @@ function createMemoryBackend() {
     async getDuelRating() { return null; },
     async duelLadder() { return []; },
     async adminDuelRatings() { return null; },
+    // Batch 91: no database, no accounts, so no Nuke list and no admin edits.
+    async getNukeWords() { return []; },
+    async addNukeWord() { return false; },
+    async removeNukeWord() { return false; },
+    async recordNukeEvent() {},
+    async nukeEventsRecent() { return []; },
+    async nukeBootState() { return null; },
     async getWordOverrides() { return []; },
     async setWordOverride() { return false; },
     async getFeedbackRow() { return null; },
