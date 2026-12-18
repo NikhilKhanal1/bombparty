@@ -11312,6 +11312,7 @@
     });
     dailySubmitBtn.addEventListener('click', submitDailyWord);
     dailyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitDailyWord(); });
+    dailyInput.addEventListener('input', () => { if (BP.clack) BP.clack(dailyInput.value.length); }); // batch 103: key clacks in the Daily too
     dailyCopyBtn.addEventListener('click', async () => {
       const text = dailyCopyBtn._shareText || '';
       if (!text) return;
@@ -11960,6 +11961,7 @@
     prBackBtn.addEventListener('click', exitPracticeToLanding);
     prSubmit.addEventListener('click', submitPracticeWord);
     prInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitPracticeWord(); });
+    prInput.addEventListener('input', () => { if (BP.clack) BP.clack(prInput.value.length); }); // batch 103: and in Practice
 
     // ── Game join / leave ──
     // Single source of truth for the pre-game action buttons, driven by the
@@ -15919,7 +15921,8 @@
         if (!BP.feature('squeaky_button')) return false;
         if (!e || e.detail === 0) return false;   // keyboard-made clicks keep the old tick
         if (fuseBurning()) return false;          // my own fuse: unchanged, no new sound
-        play(THUNK, 0.3, false);
+        const m = Math.pow(2, (Math.random() * 70 - 35) / 1200); // batch 103: a few microtones up or down each press
+        play(THUNK.map(o => o.f ? { ...o, f: o.f * m, f2: (o.f2 || o.f) * m } : o), 0.3, false);
         return true;
       };
 
@@ -15954,13 +15957,13 @@
 
       // ── 6. Rising Key Clacks (a personal setting, shown only with the feature) ──
       const CLACK_KEY = 'bp-key-clacks';
-      const clacksWanted = () => { try { return localStorage.getItem(CLACK_KEY) === '1'; } catch (e) { return false; } };
+      const clacksWanted = () => { try { return localStorage.getItem(CLACK_KEY) !== '0'; } catch (e) { return true; } }; // batch 103: on unless the player turned it off
       const PENTA = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36];
       BP.clack = (n) => {
         if (!BP.feature('key_clacks') || !clacksWanted()) return false;
         const step = PENTA[Math.max(0, Math.min(PENTA.length - 1, (n || 1) - 1))];
-        const f = 392 * Math.pow(2, step / 12);
-        play([{ w: 'triangle', f, d: 0.035, v: 0.45 }, { w: 'noise', d: 0.012, hp: 3000, v: 0.15 }], 0.1, false); // about the keystroke tick's level
+        const f = 330 * Math.pow(2, step / 12);
+        play([{ w: 'sine', f, d: 0.03, v: 0.5 }, { w: 'noise', d: 0.008, hp: 2500, v: 0.06 }], 0.05, false); // batch 103: soft
         return true;
       };
       BP.clackMenuRow = (pop) => {
