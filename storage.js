@@ -446,6 +446,14 @@ const MIGRATIONS = [
     first_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, family)
   )`,
+  // Batch 113: Discord Linked Roles. One row per Discord user who linked from the
+  // server; tokens are sealed (AES-GCM) by discord-roles.js before they land here.
+  `CREATE TABLE IF NOT EXISTS discord_role_links (
+    discord_id TEXT PRIMARY KEY,
+    token_enc TEXT NOT NULL,
+    last_days INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -783,6 +791,30 @@ function createPgBackend(url) {
     // update on conflict. A null url clears a previously-set avatar.
     async setAvatarUrl(id, url) {
       await pool.query(`UPDATE accounts SET avatar_url = $2 WHERE id = $1`, [id, url || null]);
+    },
+    // ── Discord Linked Roles (batch 113) ──
+    async findAccountByProvider(provider, providerId) {
+      const res = await pool.query(
+        `SELECT id, display_name FROM accounts WHERE provider = $1 AND provider_id = $2`, [provider, String(providerId)]);
+      return res.rows[0] ? { id: Number(res.rows[0].id), displayName: res.rows[0].display_name } : null;
+    },
+    async daysPlayedFor(accountId) {
+      const res = await pool.query(
+        `SELECT COUNT(DISTINCT (played_at AT TIME ZONE 'UTC')::date)::int AS n FROM word_events WHERE user_id = $1`, [accountId]);
+      return res.rows[0].n || 0;
+    },
+    async saveDiscordRoleLink({ discordId, tokenEnc, lastDays }) {
+      await pool.query(
+        `INSERT INTO discord_role_links (discord_id, token_enc, last_days) VALUES ($1, $2, $3)
+         ON CONFLICT (discord_id) DO UPDATE SET token_enc = EXCLUDED.token_enc, last_days = EXCLUDED.last_days, updated_at = now()`,
+        [discordId, tokenEnc, lastDays]);
+    },
+    async listDiscordRoleLinks() {
+      const res = await pool.query(`SELECT discord_id, token_enc, last_days FROM discord_role_links`);
+      return res.rows.map(r => ({ discordId: r.discord_id, tokenEnc: r.token_enc, lastDays: r.last_days }));
+    },
+    async deleteDiscordRoleLink(discordId) {
+      await pool.query(`DELETE FROM discord_role_links WHERE discord_id = $1`, [discordId]);
     },
     async claimPreview(deviceId) {
       const res = await pool.query(
@@ -2531,6 +2563,12 @@ function createMemoryBackend() {
     async adminLogAction() {},
     // ── Career (batch 42) ── postgres-only, same posture as accounts.
     async setAvatarUrl() { /* no database: avatars are postgres-only */ },
+    // Discord Linked Roles (batch 113): postgres-only.
+    async findAccountByProvider() { return null; },
+    async daysPlayedFor() { return 0; },
+    async saveDiscordRoleLink() {},
+    async listDiscordRoleLinks() { return []; },
+    async deleteDiscordRoleLink() {},
     async recordWordRejection() { /* no database: rejections are skipped */ },
     async careerStats() { return null; },
     // ── Percentiles (batch 43) ── postgres-only, same posture as accounts.
