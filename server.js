@@ -2979,6 +2979,15 @@ function pickHost(room) {
     || room.players.find(p => !p.disconnectedAt)
     || room.players[0];
 }
+// Batch 111: a host who leaves the playing section hands the room to someone
+// still playing. Only between games: mid-game seats are fixed and the host keeps the room.
+function hostFollowsSeats(room) {
+  if (!room || (room.game && room.game.started)) return;
+  const host = room.players.find(p => p.id === room.hostId);
+  if (host && host.inGame && !host.disconnectedAt) return;
+  const next = room.players.find(p => p.inGame && !p.disconnectedAt);
+  if (next && next.id !== room.hostId) room.hostId = next.id;
+}
 // Batch 85: one seat per person per room. Signed-in players are matched by
 // account, guests by device id. Returns the other seated entry, if any.
 function otherSeatOf(room, player) {
@@ -4845,6 +4854,7 @@ io.on('connection', (socket) => {
     if (!code || !rooms[code]) return;
     const player = rooms[code].players.find(p => p.id === socket.id);
     if (player) player.inGame = false;
+    hostFollowsSeats(rooms[code]); // batch 111: a host who stands up hands the room to someone still playing
     touch(code);
     broadcastRoom(code);
     qpSync(code); // batch 59
