@@ -1795,7 +1795,7 @@ const FEATURE_DEFS = [
   // Batch 105: recorded CC0 sounds (Kenney Interface Sounds) in public/sfx.
   { name: 'real_sounds', label: 'Recorded sounds', note: 'Button, word accepted and word rejected use recorded sounds instead of synth.' },
   // Batch 114: color vision. Visual only; outcomes and points are unchanged.
-  { name: 'rarity_contrast', label: 'Rarity contrast', note: 'UNCOMMON gets its own green (#4cc35a) instead of the lime it shared with valid words, and LEGENDARY gets a slow sheen sweep everywhere it shows, so the two never differ by hue alone.' },
+  { name: 'rarity_contrast', label: 'Rarity contrast', note: 'UNCOMMON gets its own, slightly darker green (#6fa61d) instead of the lime it shared with valid words, and anything LEGENDARY or reward gold gets a slow sheen sweep, so the two never differ by hue alone.' },
 ];
 const FEATURE_STATES = ['off', 'preview', 'on'];
 const featureState = new Map(FEATURE_DEFS.filter(f => !f.day).map(f => [f.name, 'off']));

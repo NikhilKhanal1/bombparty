@@ -103,7 +103,7 @@
       /* Shared accent palette - midnight arcade: warm orange flame, lime,
          teal, playful red, hot pink, gold. Identical in both themes. */
       --success: #8ac926;   /* lime: valid words */
-      --tier-uncommon: var(--success); /* batch 114: UNCOMMON rarity color; #4cc35a under html.rc-on */
+      --tier-uncommon: var(--success); /* batch 114: UNCOMMON rarity color; #6fa61d under html.rc-on (batch 115) */
       --danger:  #ff4757;   /* playful red: damage, invalid, low timer */
       --cool:    #36c9c6;   /* teal: live typing, secondary highlights */
       --pink:    #ff5d8f;   /* hot pink: chat & spectators */
@@ -3902,14 +3902,26 @@
     #fx-canvas-bg { z-index: -3; }
 
     /* ── Batch 114: Rarity contrast (switch rarity_contrast, html.rc-on) ──
-       UNCOMMON gets its own green (#4cc35a) so it no longer reads like
+       UNCOMMON gets its own green (#6fa61d, a slightly darker lime) so it no longer reads like
        LEGENDARY gold to protan eyes, and LEGENDARY gets a slow sheen sweep
        wherever it shows (text via .rc-leg, tier fills below). The band
        crosses in the first 30% of a 5s cycle, then rests; delays stagger it.
        Nothing here applies with the switch off. Never added to the prompt
        or word input area. */
-    html.rc-on { --tier-uncommon: #4cc35a; }
-    html.rc-on .rc-leg:not(.flash) {
+    html.rc-on { --tier-uncommon: #6fa61d; }
+    /* Batch 115: a LEGENDARY word in a list or result turns reward gold and
+       gleams; the prompt letters inside it keep their own highlight. Reward
+       gold text (title and flair pills, honor labels, the winning word's gold
+       letters, the answer key star) gleams the same way. */
+    html.rc-on .rc-leg-word { color: var(--gold-text-1); }
+    html.rc-on .rc-leg .prompt-hl { -webkit-text-fill-color: currentColor; }
+    html.rc-on .rc-leg:not(.flash):not(.b99-racecar),
+    html.rc-on .cr-title-pill,
+    html.rc-on .po-flair-pill,
+    html.rc-on .po-honor-label,
+    html.rc-on #winning-word .gold,
+    html.rc-on .rp-star {
+      text-shadow: none;
       background-image: linear-gradient(105deg, currentColor 40%, color-mix(in srgb, currentColor 35%, #ffffff) 50%, currentColor 60%);
       background-size: 300% 100%;
       background-position: 100% 0;
@@ -3924,6 +3936,7 @@
     html.rc-on .tier-pip.t-legendary .tier-dot,
     html.rc-on .dsq.tier-legendary,
     html.rc-on .drd-dot.tier-legendary,
+    html.rc-on .cr-badge,
     html.rc-on .rc-leg-fill {
       background-image: linear-gradient(105deg, rgba(255, 255, 255, 0) 40%, rgba(255, 255, 255, 0.6) 50%, rgba(255, 255, 255, 0) 60%);
       background-size: 300% 100%;
@@ -3940,7 +3953,13 @@
       30%, 100% { background-position: 0% 0; }
     }
     @media (prefers-reduced-motion: reduce) {
-      html.rc-on .rc-leg:not(.flash),
+      html.rc-on .rc-leg:not(.flash):not(.b99-racecar),
+      html.rc-on .cr-title-pill,
+      html.rc-on .po-flair-pill,
+      html.rc-on .po-honor-label,
+      html.rc-on #winning-word .gold,
+      html.rc-on .rp-star,
+      html.rc-on .cr-badge,
       html.rc-on .po-seg.t-legendary,
       html.rc-on .tier-pip.t-legendary .tier-dot,
       html.rc-on .dsq.tier-legendary,
@@ -7017,7 +7036,7 @@
     BP.feature = (name) => BP.features[name] === true;
     BP.setFeatures = (f) => { BP.features = (f && typeof f === 'object') ? f : {}; try { window.dispatchEvent(new CustomEvent('bp:features')); } catch (e) {} };
     // Batch 114: Rarity contrast (switch rarity_contrast). html.rc-on swaps the
-    // UNCOMMON color to #4cc35a and turns on the LEGENDARY sheen. rcLeg marks a
+    // UNCOMMON color to #6fa61d and turns on the LEGENDARY sheen. rcLeg marks a
     // LEGENDARY text (or fill) element with a staggered delay; with the switch
     // off the class does nothing. Visual only.
     window.addEventListener('bp:features', () => { document.documentElement.classList.toggle('rc-on', BP.feature('rarity_contrast')); });
@@ -7025,6 +7044,11 @@
       if (!node || tier !== 'LEGENDARY') return node;
       node.classList.add(fill ? 'rc-leg-fill' : 'rc-leg');
       node.style.setProperty('--rc-d', (-1 * Math.random() * 5).toFixed(2) + 's');
+      return node;
+    }
+    // Batch 115: a LEGENDARY word in a list or result (gold under rc-on).
+    function rcLegWord(node, tier) {
+      if (rcLeg(node, tier) && tier === 'LEGENDARY') node.classList.add('rc-leg-word');
       return node;
     }
     fetch('/features', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).then(v => { if (v && v.features) BP.setFeatures(v.features); }).catch(() => {});
@@ -7738,7 +7762,7 @@
         if (!words || !words.length) { wrap.appendChild(el('span', 'cr-mid', 'No words')); return wrap; }
         for (const w of words) {
           const chip = el('span', 'cr-hist-word');
-          chip.appendChild(el('span', null, upper(w.word)));
+          chip.appendChild(rcLegWord(el('span', null, upper(w.word)), w.tier));
           if (typeof makeTierBadge === 'function') chip.appendChild(makeTierBadge(w.tier));
           wrap.appendChild(chip);
         }
@@ -10733,6 +10757,7 @@
       const meta = document.createElement('span');
       meta.className = 'wl-meta';
       meta.append(makeTierBadge(tier), pts);
+      rcLegWord(w, tier);
       row.append(w, meta);
       return row;
     }
@@ -11124,7 +11149,7 @@
       dailyResultBest.innerHTML = '';
       if (state.bestWord) {
         dailyResultBest.appendChild(document.createTextNode('Best word: '));
-        const w = document.createElement('span'); w.className = 'drb-word'; w.textContent = state.bestWord.word.toUpperCase();
+        const w = document.createElement('span'); w.className = 'drb-word'; w.textContent = state.bestWord.word.toUpperCase(); rcLegWord(w, state.bestWord.tier);
         const b = makeTierBadge(state.bestWord.tier);
         b.style.marginLeft = '8px';
         dailyResultBest.append(w, b);
@@ -11317,7 +11342,7 @@
         const n = document.createElement('span'); n.className = 'drd-n'; n.textContent = String(m.i + 1);
         const pr = document.createElement('span'); pr.className = 'drd-prompt'; pr.textContent = String(r.prompt).toUpperCase();
         const dot = document.createElement('span'); dot.className = 'drd-dot tier-' + String(m.tier || 'COMMON').toLowerCase();
-        const w = document.createElement('span'); w.className = 'drd-word'; w.textContent = String(m.word).toUpperCase();
+        const w = document.createElement('span'); w.className = 'drd-word'; w.textContent = String(m.word).toUpperCase(); rcLegWord(w, m.tier);
         head.append(n, pr, dot, w);
         if (m.count == null) {
           // Count unknown: show neither a stamp nor a number.
@@ -11334,7 +11359,7 @@
         for (const t of r.top) {
           const a = document.createElement('div'); a.className = 'drd-ans' + (t.word === String(m.word).toLowerCase() ? ' me' : '');
           const td = document.createElement('span'); td.className = 'drd-dot tier-' + String(t.tier || 'COMMON').toLowerCase();
-          const tw = document.createElement('span'); tw.className = 'drd-ans-word'; tw.textContent = t.word.toUpperCase();
+          const tw = document.createElement('span'); tw.className = 'drd-ans-word'; tw.textContent = t.word.toUpperCase(); rcLegWord(tw, t.tier);
           const bar = document.createElement('span'); bar.className = 'drd-bar';
           const fill = document.createElement('span'); fill.style.width = Math.round((t.count / topN) * 100) + '%'; bar.appendChild(fill);
           const tn = document.createElement('span'); tn.className = 'drd-ans-n'; tn.textContent = String(t.count);
@@ -11985,14 +12010,14 @@
       }
       if (sum.bestWord) {
         const w = el('span', 'hl-word');
-        setWordWithPrompt(w, sum.bestWord.word, sum.bestWord.prompt);
+        setWordWithPrompt(w, sum.bestWord.word, sum.bestWord.prompt); rcLegWord(w, sum.bestWord.tier);
         const b = makeTierBadge(sum.bestWord.tier);
         b.style.marginLeft = '7px';
         highlight('Best word: ', [w, b, document.createTextNode(` ${sum.bestWord.points} pts`)]);
       }
       if (sum.rarestWord) {
         const w = el('span', 'hl-word');
-        setWordWithPrompt(w, sum.rarestWord.word, sum.rarestWord.prompt);
+        setWordWithPrompt(w, sum.rarestWord.word, sum.rarestWord.prompt); rcLegWord(w, sum.rarestWord.tier);
         const b = makeTierBadge(sum.rarestWord.tier);
         b.style.marginLeft = '7px';
         highlight('Rarest word: ', [w, b, document.createTextNode(` ${sum.rarestWord.points} pts`)]);
@@ -12030,7 +12055,7 @@
         k.easiestAnswers.forEach(a => {
           const card = el('span', 'pr-easy-card');
           const w = el('span', 'pr-easy-word');
-          setWordWithPrompt(w, a.word, k.prompt);
+          setWordWithPrompt(w, a.word, k.prompt); rcLegWord(w, a.tier);
           card.appendChild(w);
           if (a.tier) card.appendChild(makeTierBadge(a.tier));
           card.appendChild(el('span', 'pr-easy-pts', `${a.score} pts`));
@@ -12296,6 +12321,7 @@
       const meta = document.createElement('span');
       meta.className = 'wl-meta';
       meta.append(makeTierBadge(tier), pts, btn);
+      rcLegWord(label, tier);
       row.append(label, meta);
       wordsLog.prepend(row); // newest on top
       wordsLog.scrollTop = 0;
@@ -14103,6 +14129,7 @@
       btn.addEventListener('click', () => { if (hasVotedThisGame || own) return; socket.emit('words:vote', { word: w }); });
       const meta = document.createElement('span'); meta.className = 'wl-meta';
       meta.append(makeTierBadge(sub.tier), pts, btn);
+      if (!isLoser) rcLegWord(label, sub.tier);
       row.append(left, meta);
       wordVoteRows[w] = btn;
       return row;
@@ -14239,7 +14266,7 @@
         const wd = document.createElement('div');
         wd.className = 'sc-slot-word' + (best ? ' best' : '');
         wd.title = sub.word.toUpperCase();
-        setWordWithPrompt(wd, sub.word, data.prompt);
+        setWordWithPrompt(wd, sub.word, data.prompt); rcLegWord(wd, sub.tier);
         const fs = Math.max(0.62, 1 - Math.max(0, sub.word.length - 10) * 0.03); // long words scale down
         if (fs < 1) wd.style.fontSize = fs.toFixed(2) + 'em';
         const badge = makeTierBadge(sub.tier); // small, secondary
@@ -14878,7 +14905,7 @@
         const w = document.createElement('span');
         w.className = 'po-winning-word';
         setWordWithPrompt(w, d.winningWord.word, d.winningWord.prompt);
-        poWinningLine.append(w, makeTierBadge(d.winningWord.tier));
+        poWinningLine.append(rcLegWord(w, d.winningWord.tier), makeTierBadge(d.winningWord.tier));
       }
 
       // ── Honors row: Word of the Game and Top Score, merged when the same
@@ -14889,7 +14916,7 @@
         item.className = 'po-honor';
         const lb = document.createElement('span'); lb.className = 'po-honor-label'; lb.textContent = label;
         const wd = document.createElement('span'); wd.className = 'po-honor-word'; wd.textContent = String(word).toUpperCase();
-        item.append(lb, wd, makeTierBadge(tier));
+        item.append(lb, rcLegWord(wd, tier), makeTierBadge(tier));
         const dt = document.createElement('span'); dt.className = 'po-honor-detail'; dt.textContent = detail;
         item.appendChild(dt);
         poHonors.appendChild(item);
@@ -15477,7 +15504,7 @@
       function wordCell(w, extraCls) {
         const c = make('span', 'rp-cell' + (extraCls ? ' ' + extraCls : ''));
         if (!w) { c.appendChild(make('span', 'rp-c', '-')); return c; }
-        c.append(dot(w.tier), make('span', 'rp-w', up(w.word)));
+        c.append(dot(w.tier), rcLegWord(make('span', 'rp-w', up(w.word)), w.tier));
         return c;
       }
       function renderRedPen(rows) {
@@ -15749,7 +15776,7 @@
         const c = make('div', 'dare-card');
         c.appendChild(make('div', 'dc-who', who));
         if (exploded) { c.appendChild(make('div', 'dc-word rp-boom', 'Exploded')); c.appendChild(make('div', 'dc-pts', '0 pts')); return c; }
-        c.appendChild(make('div', 'dc-word', up(w.word)));
+        c.appendChild(rcLegWord(make('div', 'dc-word', up(w.word)), w.tier));
         c.appendChild(makeTierBadge(w.tier));
         c.appendChild(make('div', 'dc-pts', (w.points || 0) + ' pts'));
         return c;
