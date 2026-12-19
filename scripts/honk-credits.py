@@ -5,22 +5,27 @@ src, docs_out, html_out = sys.argv[1:4]
 d = json.load(open(src))
 NAMES = {'moo':'Cow moo','oink':'Pig oink','quack':'Duck quack','woof':'Dog bark','baa':'Sheep bleat','neigh':'Horse neigh',
  'cluck':'Hen cluck','honk':'Goose honk','chirp':'Sparrow chirp','meow':'Cat meow','croak':'Frog croak','hoot':'Owl hoot',
- 'buzz':'Bee buzz','hiss':'Cat hiss'}
+ 'buzz':'Bee buzz','hiss':'Cat hiss',
+ # Batch 110: sound words and instruments
+ 'boing':'Boing','splash':'Splash','pop':'Pop','zap':'Zap','boom':'Explosion','gong':'Gong','thud':'Thud','drum':'Timpani',
+ 'bell':'Bell','horn':'Bugle','flute':'Flute','kazoo':'Kazoo','beep':'Beep','drip':'Drip','piano':'Piano','bang':'Bang',
+ 'ding':'Bike bell','click':'Mouse click','clang':'Pots and pans','crunch':'Crunch','pluck':'Harp'}
 LIC = {'CC BY-SA 3.0':'https://creativecommons.org/licenses/by-sa/3.0/','CC BY-SA 4.0':'https://creativecommons.org/licenses/by-sa/4.0/',
- 'CC BY 3.0':'https://creativecommons.org/licenses/by/3.0/','CC BY 4.0':'https://creativecommons.org/licenses/by/4.0/',
+ 'CC BY 3.0':'https://creativecommons.org/licenses/by/3.0/','CC BY 4.0':'https://creativecommons.org/licenses/by/4.0/','CC BY 2.5':'https://creativecommons.org/licenses/by/2.5/',
  'CC0':'https://creativecommons.org/publicdomain/zero/1.0/','Public domain':''}
 AUTH_FIX = {'The original uploader was Dcrosby at English Wikipedia.':'Dcrosby (English Wikipedia)','Rabe19 (Diskussion)':'Rabe19'}
 out = {}
 for fam, v in d.items():
     out[fam] = {'name': NAMES[fam], 'title': v['title'].replace('File:',''), 'author': AUTH_FIX.get(v['author'], v['author']),
                 'license': v['license'], 'license_url': LIC[v['license']], 'source_url': v['source_url']}
+    if v.get('note'): out[fam]['edit'] = v['note'] # batch 110: how the clip was edited, when it was more than a trim
 json.dump(out, open(docs_out,'w'), indent=1); open(docs_out,'a').write('\n')
 e = html.escape
 rows = []
 for fam, v in out.items():
     if v['license'] in ('Public domain', 'CC0'): continue
     rows.append(f'''      <tr>
-        <td>{e(v['name'])}</td>
+        <td>{e(v['name'])}{('<br><small>' + e(v['edit']) + '</small>') if v.get('edit') else ''}</td>
         <td>{e(v['author'])}</td>
         <td><a href="{e(v['license_url'])}">{e(v['license'])}</a></td>
         <td><a href="{e(v['source_url'])}">{e(v['title'])}</a></td>
@@ -45,6 +50,7 @@ page = f'''<!doctype html>
   th {{ color: var(--muted); font-weight: 600; font-size: 13px; }}
   tr:last-child td {{ border-bottom: none; }}
   td a {{ word-break: break-word; }}
+  td small {{ color: var(--muted); font-size: 13px; }}
 </style>
 </head>
 <body>
@@ -59,7 +65,7 @@ page = f'''<!doctype html>
       </tbody>
     </table>
   </div>
-  <p>The other animal sounds are public domain or CC0 recordings from <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>.</p>
+  <p>The other word sounds are public domain or CC0 recordings from <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>, and the zap, thud, beep and drip sounds are from the Digital Audio, Impact Sounds and Interface Sounds packs by <a href="https://kenney.nl/assets">Kenney</a> (<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>).</p>
   <p>Interface sounds (button press, word accepted, word rejected) are from the Interface Sounds pack by <a href="https://kenney.nl/assets/interface-sounds">Kenney</a> (<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>).</p>
   <p><a href="/">Back to the game</a></p>
 </main>

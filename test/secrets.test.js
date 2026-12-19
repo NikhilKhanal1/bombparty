@@ -62,8 +62,8 @@ function bad(S, game, p, word) { game.turnAttempts += 1; S.rejected(game, p, wor
 function miss(S, room, game, p, submitted = false) { p.lives -= 1; p.stats.livesLost += 1; S.lifeLost(room, game, p, submitted); }
 function started(S, seats, o) { const game = mkGame(seats, o); S.gameStart(game); return game; }
 
-test('secrets: the list is 23 opaque ids with dry, dash-free copy and small hand-sized icons', () => {
-  assert.equal(ST.DEFS.length, 23);
+test('secrets: the list is 25 opaque ids with dry, dash-free copy and small hand-sized icons', () => {
+  assert.equal(ST.DEFS.length, 25);
   const families = new Set(['leg', 'speed', 'streak', 'volume', 'unique', 'daily', 'stone', 'bomb']);
   ST.DEFS.forEach((d, i) => {
     assert.equal(d.id, 's' + String(i + 1).padStart(2, '0'));
@@ -78,7 +78,7 @@ test('secrets: the list is 23 opaque ids with dry, dash-free copy and small hand
     }
     assert.ok(new Set(d.icon.r.map(q => q[4])).size <= 4, d.id + ' colours');
   });
-  assert.equal(new Set(ST.DEFS.map(d => d.name)).size, 23);
+  assert.equal(new Set(ST.DEFS.map(d => d.name)).size, 25);
   const rock = ST.DEFS.find(d => d.key === 'rock');
   assert.equal(rock.name, "It's a rock."); assert.equal(rock.note, 'Out there doing straight cardio'); assert.equal(rock.how, 'Lost a whole game without landing a word.'); assert.equal(rock.icon.f, 'stone');
   assert.equal(ST.DEFS.find(d => d.key === 'wrong_box').note, 'Nice try, champ');

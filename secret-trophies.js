@@ -15,7 +15,7 @@
 //     NOTHING. Each (account, trophy) is tried once and then remembered.
 //   - With no database (memory backend) every hook is a no-op.
 //
-// Stored in the existing `trophies` table under opaque ids s01..s23 (the shelf
+// Stored in the existing `trophies` table under opaque ids s01..s25 (the shelf
 // already reads that table once per Career load, so secrets cost no new read).
 
 // Icons: same technique as the twelve shelf trophies in public/index.html
@@ -70,7 +70,18 @@ const DEFS = [
     icon: { f: 'unique', r: [[5, 5, 6, 6, 'base'], [4, 6, 8, 4, 'base'], [7, 2, 2, 3, 'shade'], [7, 11, 2, 3, 'shade'], [2, 7, 3, 2, 'shade'], [11, 7, 3, 2, 'shade'], [6, 6, 2, 2, 'hi']] } },
   { id: 's23', key: 'finish_sentence', name: 'Finish Their Sentence', note: 'played the word they were typing.', how: "Played the exact word the previous player was typing when their fuse ran out.",
     icon: { f: 'volume', r: [[2, 3, 12, 8, 'base'], [4, 11, 3, 2, 'base'], [4, 6, 2, 2, 'bg'], [7, 6, 2, 2, 'bg'], [10, 5, 1, 4, 'hi']] } },
+  // Batch 110: Honk Words collections (see honkLanded below).
+  { id: 's24', key: 'old_macdonald', name: 'Old MacDonald', note: 'E-I-E-I-O', how: "Played a word for every animal sound.",
+    icon: { f: 'streak', r: [[6, 2, 4, 1, 'shade'], [4, 3, 8, 2, 'shade'], [2, 5, 12, 2, 'shade'], [3, 7, 10, 7, 'base'], [6, 9, 4, 5, 'bg'], [7, 5, 2, 1, 'hi'], [1, 14, 14, 1, 'shade']] } },
+  { id: 's25', key: 'foley_artist', name: 'Foley Artist', note: 'Sound check.', how: "Played a word for every sound in the game.",
+    icon: { f: 'volume', r: [[6, 1, 4, 6, 'base'], [7, 2, 1, 2, 'hi'], [4, 5, 1, 3, 'shade'], [11, 5, 1, 3, 'shade'], [4, 8, 8, 1, 'shade'], [7, 9, 2, 4, 'shade'], [5, 13, 6, 2, 'base']] } },
 ];
+// Batch 110: Honk Words families. RECORDED is the client's own list of
+// families with a clip (public/honk-sounds.js), so Foley Artist always asks for
+// exactly the sounds the game can play.
+const { familyFor: honkFamilyFor } = require('./honk');
+const { HONK_LEVEL, HONK_ANIMALS } = require('./public/honk-sounds.js');
+const HONK_RECORDED = Object.keys(HONK_LEVEL);
 const BY_KEY = new Map(DEFS.map(d => [d.key, d]));
 const BY_ID = new Map(DEFS.map(d => [d.id, d]));
 
@@ -173,6 +184,7 @@ function createSecrets({
   const known = new Map();      // uid -> Set of ids already tried (earned, or being written)
   const seenWords = new Set();  // words that are certainly not new to the site
   const names = new Map();      // uid -> { name, at, wait }: account display names, read off the turn
+  const honkHave = new Map();   // batch 110: uid -> Set of Honk Words families already stored
   const queue = [];
   let working = false, dropped = 0;
   const stats = { ops: 0, awarded: 0, failed: 0 };
@@ -270,6 +282,40 @@ function createSecrets({
     seenWords.add(word);
   }
 
+  // Batch 110: Old MacDonald and Foley Artist. Every family an account has
+  // landed a Honk Words word for is stored once (lifetime, own words, room
+  // games). This runs from the accepted word, not from the honk itself, so a
+  // sound the room rate limit (or Scramble's one honk per round) kept quiet
+  // still counts. A family already known for the account costs nothing; a new
+  // one is one write through the queue, which returns the account's full set.
+  function honkCheck(uid, have) {
+    if (HONK_ANIMALS.every(f => have.has(f))) award(uid, 'old_macdonald');
+    if (HONK_RECORDED.length && HONK_RECORDED.every(f => have.has(f))) award(uid, 'foley_artist');
+  }
+  function honkLanded(uid, word) {
+    if (!enabled || uid == null || typeof storage.honkFamilyAdd !== 'function') return;
+    uid = Number(uid);
+    if (!okUid(uid)) return;
+    const fam = honkFamilyFor(word);
+    if (!fam) return;
+    let have = honkHave.get(uid);
+    if (have && have.has(fam)) return;
+    if (!have) {
+      if (honkHave.size >= cacheMax) honkHave.delete(honkHave.keys().next().value);
+      honkHave.set(uid, have = new Set());
+    }
+    have.add(fam);
+    push({
+      run: async () => {
+        const all = await storage.honkFamilyAdd(uid, fam);
+        const s = honkHave.get(uid) || have;
+        for (const f of all || []) s.add(f);
+        honkCheck(uid, s);
+      },
+      undo: () => { const s = honkHave.get(uid); if (s) s.delete(fam); }, // not stored: a later word tries again
+    });
+  }
+
   const safe = fn => (...args) => { try { return fn(...args); } catch (err) { log('secret trophies failed:', err && err.message); } };
   const st = p => p.sec || (p.sec = { turns: 0, rough: false, rej: 0, tries: 0, box: 0, photo: null });
   const fair = game => !!(game && game.sec && game.sec.fair);
@@ -332,6 +378,7 @@ function createSecrets({
     const msLeft = Number(game.effTimer) * 1000 - msTaken;
     const rejects = scramble ? st(p).rej : Number(game.turnAttempts || 0);
     wordHits(p, word, game.prompt, msLeft, rejects, game.gameId);
+    honkLanded(p.userId, word); // batch 110: Honk Words fire in every room game mode
     sec.who.set(word, p);
     if (scramble) return; // hidden, simultaneous words: no previous player, no lap
     // Batch 97: Finish Their Sentence. The word the player before was visibly
@@ -495,7 +542,7 @@ function createSecrets({
     }
   }
   return { enabled, award, gameStart, turnStart, rejected, accepted, lifeLost, gameEnd, chat, typing, dailyReject, dailyWord, dailyEnd, dailyRollover,
-    _idle: idle, _stats: stats, _state: () => ({ queued: queue.length, known: known.size, seen: seenWords.size, carriers: carriers ? carriers.size : null }) };
+    _idle: idle, _stats: stats, _state: () => ({ queued: queue.length, known: known.size, honk: honkHave.size, seen: seenWords.size, carriers: carriers ? carriers.size : null }) };
 }
 
-module.exports = { createSecrets, shelf, contagiousNote, typedWord, wordSecrets, isSelfTitled, isCopycat, isPalindrome, isGg, countIdentities, DEFS };
+module.exports = { HONK_RECORDED, HONK_ANIMALS, createSecrets, shelf, contagiousNote, typedWord, wordSecrets, isSelfTitled, isCopycat, isPalindrome, isGg, countIdentities, DEFS };

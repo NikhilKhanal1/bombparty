@@ -41,9 +41,9 @@ for (const fam of Object.keys(SOUNDS)) {
 
 test('the client plays exactly the recorded families and has no honk synth left', () => {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  const at = html.indexOf('const HONK_LEVEL = {');
-  const block = html.slice(at, html.indexOf('};', at));
-  const fams = [...block.matchAll(/(\w+):\s*[\d.]+/g)].map(m => m[1]).sort();
+  // Batch 110: the list lives in public/honk-sounds.js, shared with the server.
+  assert.ok(html.includes('const HONK_LEVEL = window.BP_HONK_LEVEL'));
+  const fams = Object.keys(require(path.join(ROOT, 'public', 'honk-sounds.js')).HONK_LEVEL).sort();
   assert.deepEqual(fams, Object.keys(SOUNDS).sort());
   assert.ok(!html.includes('const HONK = {'), 'old synth recipes removed');
   const on = html.slice(html.indexOf("socket.on('honk'"), html.indexOf('BP.honkFamilies'));

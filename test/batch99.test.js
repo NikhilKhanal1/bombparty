@@ -46,11 +46,12 @@ test('honk: 100 to 150 words in 30 to 40 sound families, all real dictionary wor
 test('honk: every family the client plays is a server family, and the word list never reaches the client', () => {
   // Batch 108: the client plays recordings, and only for families that have one.
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  const block = html.slice(html.indexOf('const HONK_LEVEL = {'), html.indexOf('};', html.indexOf('const HONK_LEVEL = {')));
-  const fams = [...block.matchAll(/(\w+):\s*[\d.]+/g)].map(m => m[1]);
+  // Batch 110: the list the client loads is public/honk-sounds.js.
+  const shared = fs.readFileSync(path.join(ROOT, 'public', 'honk-sounds.js'), 'utf8');
+  const fams = Object.keys(require(path.join(ROOT, 'public', 'honk-sounds.js')).HONK_LEVEL);
   assert.ok(fams.length > 0);
   for (const fam of fams) assert.ok(honkMod.FAMILIES[fam], fam);
-  assert.ok(!/'quacked'|'kazoos'|'whistled'/.test(html), 'no honk word list in the client');
+  assert.ok(!/'quacked'|'kazoos'|'whistled'/.test(html + shared), 'no honk word list in the client');
 });
 
 test('honk: after the turn passes everyone with the feature hears it except the player whose fuse just lit; rate limited per room', () => {
