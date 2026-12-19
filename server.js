@@ -1233,6 +1233,17 @@ function oauthCallback(providerKey) {
   };
 }
 app.get('/auth/discord/callback', oauthCallback('discord'));
+// Batch 113: Discord Linked Roles (days played -> server roles). See discord-roles.js.
+const discordRoles = require('./discord-roles').createDiscordRoles({
+  storage,
+  clientId: OAUTH_PROVIDERS.discord.clientId,
+  clientSecret: OAUTH_PROVIDERS.discord.clientSecret,
+  botToken: process.env.DISCORD_BOT_TOKEN || '',
+  sessionSecret: SESSION_SECRET,
+  baseUrl: BASE_URL,
+  secureCookies: BASE_URL.startsWith('https://'),
+});
+discordRoles.mount(app);
 app.get('/auth/google/callback', oauthCallback('google'));
 
 app.post('/auth/logout', (req, res) => {
@@ -2747,6 +2758,7 @@ storage.init().then(async () => {
     }
     nuke.init().catch(err => console.error('nuke init failed:', err && err.message)); // batch 91: not awaited, nothing waits on it
     pilot.init(); // batch 99: not awaited, never throws
+    discordRoles.start(); // batch 113: registers the role metadata once, then syncs every 6 hours
     startRankScheduler();
     liveRarity.start(storage).catch(err => { liveRarity.markReady(); console.error('living rarity: start failed:', err.message); }); // batch 81
   } else {
