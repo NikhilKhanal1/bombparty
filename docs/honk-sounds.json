@@ -283,5 +283,30 @@
   "license": "Public domain",
   "license_url": "",
   "source_url": "https://commons.wikimedia.org/wiki/File:String_harmonic_overtones_on_a_harp.oga"
+ },
+ "crash": {
+  "name": "Crash",
+  "title": "75 CC0 breaking/falling/hit sfx",
+  "author": "rubberduck",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx",
+  "edit": "Layered from four clips in the pack (metal hit, breaking, glass breaking, metal falling)."
+ },
+ "whoosh": {
+  "name": "Whoosh",
+  "title": "swish-9 (Swishes Sound Pack)",
+  "author": "artisticdude",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://opengameart.org/content/swishes-sound-pack"
+ },
+ "roar": {
+  "name": "Monster roar",
+  "title": "monster-1 (Monster Sound Effects 2)",
+  "author": "Ogrebane",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://opengameart.org/content/monster-sound-effects-2"
  }
 }

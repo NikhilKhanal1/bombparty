@@ -9,7 +9,9 @@ NAMES = {'moo':'Cow moo','oink':'Pig oink','quack':'Duck quack','woof':'Dog bark
  # Batch 110: sound words and instruments
  'boing':'Boing','splash':'Splash','pop':'Pop','zap':'Zap','boom':'Explosion','gong':'Gong','thud':'Thud','drum':'Timpani',
  'bell':'Bell','horn':'Bugle','flute':'Flute','kazoo':'Kazoo','beep':'Beep','drip':'Drip','piano':'Piano','bang':'Bang',
- 'ding':'Bike bell','click':'Mouse click','clang':'Pots and pans','crunch':'Crunch','pluck':'Harp'}
+ 'ding':'Bike bell','click':'Mouse click','clang':'Pots and pans','crunch':'Crunch','pluck':'Harp',
+ # Batch 112: the last three
+ 'crash':'Crash','whoosh':'Whoosh','roar':'Monster roar'}
 LIC = {'CC BY-SA 3.0':'https://creativecommons.org/licenses/by-sa/3.0/','CC BY-SA 4.0':'https://creativecommons.org/licenses/by-sa/4.0/',
  'CC BY 3.0':'https://creativecommons.org/licenses/by/3.0/','CC BY 4.0':'https://creativecommons.org/licenses/by/4.0/','CC BY 2.5':'https://creativecommons.org/licenses/by/2.5/',
  'CC0':'https://creativecommons.org/publicdomain/zero/1.0/','Public domain':''}
@@ -65,7 +67,7 @@ page = f'''<!doctype html>
       </tbody>
     </table>
   </div>
-  <p>The other word sounds are public domain or CC0 recordings from <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>, and the zap, thud, beep and drip sounds are from the Digital Audio, Impact Sounds and Interface Sounds packs by <a href="https://kenney.nl/assets">Kenney</a> (<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>).</p>
+  <p>The other word sounds are public domain or CC0 recordings from <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>, and the zap, thud, beep and drip sounds are from the Digital Audio, Impact Sounds and Interface Sounds packs by <a href="https://kenney.nl/assets">Kenney</a> (<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>). The crash, whoosh and roar sounds are CC0 clips from <a href="https://opengameart.org/">OpenGameArt</a>: <a href="https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx">75 CC0 breaking/falling/hit sfx</a> by rubberduck, <a href="https://opengameart.org/content/swishes-sound-pack">Swishes Sound Pack</a> by artisticdude and <a href="https://opengameart.org/content/monster-sound-effects-2">Monster Sound Effects 2</a> by Ogrebane.</p>
   <p>Interface sounds (button press, word accepted, word rejected) are from the Interface Sounds pack by <a href="https://kenney.nl/assets/interface-sounds">Kenney</a> (<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>).</p>
   <p><a href="/">Back to the game</a></p>
 </main>

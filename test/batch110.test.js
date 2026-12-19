@@ -33,13 +33,13 @@ test('one list: recorded families = clips on disk = credits data, all real serve
   const disk = fs.readdirSync(path.join(ROOT, 'public', 'sfx', 'honk')).filter(f => f.endsWith('.ogg')).map(f => f.slice(0, -4)).sort();
   assert.deepEqual(Object.keys(HONK_LEVEL).sort(), disk);
   assert.deepEqual(Object.keys(SOUNDS).sort(), disk);
-  assert.equal(disk.length, 35);
+  assert.equal(disk.length, 38); // batch 112: crash, whoosh and roar added
   for (const f of NEW) assert.ok(HONK_LEVEL[f] > 0 && HONK_LEVEL[f] <= 1, f);
   for (const f of disk) {
     assert.ok(honkMod.FAMILIES[f] && honkMod.FAMILIES[f].length, f + ' has words on the server');
     assert.ok(fs.existsSync(path.join(ROOT, 'public', 'sfx', 'honk', f + '.mp3')), f + '.mp3');
   }
-  for (const f of ['crash', 'whoosh', 'roar']) assert.equal(HONK_LEVEL[f], undefined, f + ' stays silent');
+  assert.deepEqual(Object.keys(honkMod.FAMILIES).sort(), disk, 'batch 112: every family has a recording');
   assert.deepEqual(ST.HONK_RECORDED.sort(), disk);
   assert.equal(HONK_ANIMALS.length, 14);
   for (const f of HONK_ANIMALS) assert.ok(HONK_LEVEL[f], f);
@@ -137,11 +137,11 @@ test('Old MacDonald: a word for each of the 14 animal sounds, across games and m
   assert.deepEqual([...store.fams.get(1)].sort(), [...HONK_ANIMALS].sort());
 });
 
-test('Foley Artist: a word for every recorded family; silent families are not needed', async () => {
+test('Foley Artist: a word for every recorded family', async () => {
   const { S, store, has } = setup();
   const g = mkGame(); S.gameStart(g);
-  for (const f of ['crash', 'whoosh', 'roar']) land(S, g, g.players[0], firstWord(f));
   const all = Object.keys(HONK_LEVEL);
+  assert.equal(all.length, 38);
   all.slice(0, -1).forEach(f => land(S, g, g.players[0], firstWord(f)));
   await S._idle();
   assert.equal(has(1, 'foley_artist'), false);
@@ -149,7 +149,7 @@ test('Foley Artist: a word for every recorded family; silent families are not ne
   land(S, g, g.players[0], firstWord(all[all.length - 1]));
   await S._idle();
   assert.equal(has(1, 'foley_artist'), true);
-  assert.ok(store.fams.get(1).has('roar'), 'silent families are stored too, they just are not asked for');
+  assert.equal(store.fams.get(1).size, 38);
 });
 
 test('families stored before (another process, an earlier boot) count toward the set', async () => {
@@ -250,7 +250,7 @@ test('postgres: honkFamilyAdd is idempotent, returns the full set, and drives th
     const t = (await db.query(`SELECT trophy_id FROM trophies WHERE identity_key = $1 ORDER BY trophy_id`, ['u:' + uid])).rows.map(x => x.trophy_id);
     assert.ok(t.includes('s24') && t.includes('s25'), JSON.stringify(t));
     const n = (await db.query(`SELECT COUNT(*)::int AS n FROM honk_families WHERE user_id = $1`, [uid])).rows[0].n;
-    assert.equal(n, 35);
+    assert.equal(n, 38);
   } finally {
     await db.end();
     await storage.close();

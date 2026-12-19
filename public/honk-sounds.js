@@ -3,8 +3,8 @@
 // a plain script before the app) and the server (require), so the sounds the
 // client fetches and the set the Foley Artist trophy asks for never drift apart.
 // Each family here has public/sfx/honk/<family>.ogg and .mp3; sources and
-// licences are in docs/honk-sounds.json and on /credits. Families without a
-// recording (crash, whoosh, roar) are left out and play nothing.
+// licences are in docs/honk-sounds.json and on /credits. Batch 112: crash,
+// whoosh and roar have recordings now, so every family in honk.js is here.
 (function (root) {
   var HONK_LEVEL = {
     // animals (batch 108)
@@ -15,6 +15,8 @@
     gong: 0.7, click: 0.7, clang: 0.7, thud: 0.6, beep: 0.7, drip: 0.8, crunch: 0.5,
     // instruments
     drum: 0.8, bell: 0.65, horn: 0.45, pluck: 0.8, flute: 0.65, kazoo: 0.45, piano: 0.8,
+    // batch 112: the last three, levels matched to the others by loudness
+    crash: 0.75, whoosh: 1, roar: 0.5,
   };
   // The animal families (Old MacDonald). All of them have a recording.
   var HONK_ANIMALS = ['moo', 'oink', 'quack', 'woof', 'baa', 'neigh', 'cluck', 'honk', 'chirp', 'meow', 'croak', 'hoot', 'buzz', 'hiss'];
