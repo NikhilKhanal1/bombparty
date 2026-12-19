@@ -103,6 +103,7 @@
       /* Shared accent palette - midnight arcade: warm orange flame, lime,
          teal, playful red, hot pink, gold. Identical in both themes. */
       --success: #8ac926;   /* lime: valid words */
+      --tier-uncommon: var(--success); /* batch 114: UNCOMMON rarity color; #4cc35a under html.rc-on */
       --danger:  #ff4757;   /* playful red: damage, invalid, low timer */
       --cool:    #36c9c6;   /* teal: live typing, secondary highlights */
       --pink:    #ff5d8f;   /* hot pink: chat & spectators */
@@ -2981,7 +2982,7 @@
     }
     .po-seg { display: block; }
     .po-seg.t-common { background: var(--text-muted); }
-    .po-seg.t-uncommon { background: var(--success); }
+    .po-seg.t-uncommon { background: var(--tier-uncommon); }
     .po-seg.t-rare { background: var(--blue); }
     .po-seg.t-epic { background: var(--purple); }
     .po-seg.t-legendary { background: var(--gold-1); }
@@ -2990,7 +2991,7 @@
     .tier-pip { display: inline-flex; align-items: center; gap: 4px; font-size: 0.74rem; font-variant-numeric: tabular-nums; color: var(--text-muted); }
     .tier-pip .tier-dot { width: 11px; height: 11px; border-radius: 3px; flex: none; }
     .tier-pip.t-common .tier-dot { background: var(--text-muted); }
-    .tier-pip.t-uncommon .tier-dot { background: var(--success); }
+    .tier-pip.t-uncommon .tier-dot { background: var(--tier-uncommon); }
     .tier-pip.t-rare .tier-dot { background: var(--blue); }
     .tier-pip.t-epic .tier-dot { background: var(--purple); }
     .tier-pip.t-legendary .tier-dot { background: var(--gold-1); }
@@ -3675,7 +3676,7 @@
     }
     /* COMMON and UNCOMMON: flat matte, no effects */
     .daily-tier-badge.tier-common { background-color: var(--text-muted); }
-    .daily-tier-badge.tier-uncommon { background-color: var(--success); }
+    .daily-tier-badge.tier-uncommon { background-color: var(--tier-uncommon); }
     /* RARE: static gloss highlight with one soft light edge, no animation */
     .daily-tier-badge.tier-rare {
       background-color: var(--blue);
@@ -3753,7 +3754,7 @@
     }
     .dsq:hover .po-tip { opacity: 1; transition-delay: 0.3s; }
     .dsq.tier-common { background: color-mix(in srgb, var(--text-muted) 60%, var(--surface-2)); }
-    .dsq.tier-uncommon { background: var(--success); }
+    .dsq.tier-uncommon { background: var(--tier-uncommon); }
     .dsq.tier-rare { background: var(--blue); }
     .dsq.tier-epic { background: var(--purple); }
     .dsq.tier-legendary { background: var(--gold-1); }
@@ -3846,7 +3847,7 @@
     .drd-prompt { flex: none; font-family: var(--font-pixel); font-size: 10px; letter-spacing: 1px; color: var(--text-muted); min-width: 44px; }
     .drd-word { font-weight: 600; letter-spacing: 0.5px; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .drd-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
-    .drd-dot.tier-common { background: var(--text-muted); } .drd-dot.tier-uncommon { background: var(--success); }
+    .drd-dot.tier-common { background: var(--text-muted); } .drd-dot.tier-uncommon { background: var(--tier-uncommon); }
     .drd-dot.tier-rare { background: var(--blue); } .drd-dot.tier-epic { background: var(--purple); } .drd-dot.tier-legendary { background: var(--gold-1); }
     .drd-count { flex: none; margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
     .drd-only { flex: none; margin-left: auto; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 8px; border-radius: 999px; color: var(--gold-text-2); border: 1px solid var(--gold-text-1); white-space: nowrap; }
@@ -3899,6 +3900,53 @@
       z-index: 9999;
     }
     #fx-canvas-bg { z-index: -3; }
+
+    /* ── Batch 114: Rarity contrast (switch rarity_contrast, html.rc-on) ──
+       UNCOMMON gets its own green (#4cc35a) so it no longer reads like
+       LEGENDARY gold to protan eyes, and LEGENDARY gets a slow sheen sweep
+       wherever it shows (text via .rc-leg, tier fills below). The band
+       crosses in the first 30% of a 5s cycle, then rests; delays stagger it.
+       Nothing here applies with the switch off. Never added to the prompt
+       or word input area. */
+    html.rc-on { --tier-uncommon: #4cc35a; }
+    html.rc-on .rc-leg:not(.flash) {
+      background-image: linear-gradient(105deg, currentColor 40%, color-mix(in srgb, currentColor 35%, #ffffff) 50%, currentColor 60%);
+      background-size: 300% 100%;
+      background-position: 100% 0;
+      background-repeat: no-repeat;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: rcSheen 5s linear infinite;
+      animation-delay: var(--rc-d, 0s);
+    }
+    html.rc-on .po-seg.t-legendary,
+    html.rc-on .tier-pip.t-legendary .tier-dot,
+    html.rc-on .dsq.tier-legendary,
+    html.rc-on .drd-dot.tier-legendary,
+    html.rc-on .rc-leg-fill {
+      background-image: linear-gradient(105deg, rgba(255, 255, 255, 0) 40%, rgba(255, 255, 255, 0.6) 50%, rgba(255, 255, 255, 0) 60%);
+      background-size: 300% 100%;
+      background-position: 100% 0;
+      background-repeat: no-repeat;
+      animation: rcSheen 5s linear infinite;
+      animation-delay: var(--rc-d, 0s);
+    }
+    html.rc-on .dsq.tier-legendary:nth-child(3n+1), html.rc-on .drd-row:nth-child(3n+1) .drd-dot.tier-legendary, html.rc-on .rc-leg-fill:nth-child(3n+1) { --rc-d: -1.4s; }
+    html.rc-on .dsq.tier-legendary:nth-child(3n+2), html.rc-on .drd-row:nth-child(3n+2) .drd-dot.tier-legendary, html.rc-on .rc-leg-fill:nth-child(3n+2) { --rc-d: -2.9s; }
+    html.rc-on .po-rarity-row:nth-child(odd) .po-seg.t-legendary { --rc-d: -2.2s; }
+    @keyframes rcSheen {
+      0% { background-position: 100% 0; }
+      30%, 100% { background-position: 0% 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html.rc-on .rc-leg:not(.flash),
+      html.rc-on .po-seg.t-legendary,
+      html.rc-on .tier-pip.t-legendary .tier-dot,
+      html.rc-on .dsq.tier-legendary,
+      html.rc-on .drd-dot.tier-legendary,
+      html.rc-on .rc-leg-fill { animation: none; background-position: 100% 0; }
+    }
 
     /* ── Reduced motion: no shakes, flashes, or continuous pulses ── */
     @media (prefers-reduced-motion: reduce) {
@@ -6968,6 +7016,17 @@
     BP.features = {};
     BP.feature = (name) => BP.features[name] === true;
     BP.setFeatures = (f) => { BP.features = (f && typeof f === 'object') ? f : {}; try { window.dispatchEvent(new CustomEvent('bp:features')); } catch (e) {} };
+    // Batch 114: Rarity contrast (switch rarity_contrast). html.rc-on swaps the
+    // UNCOMMON color to #4cc35a and turns on the LEGENDARY sheen. rcLeg marks a
+    // LEGENDARY text (or fill) element with a staggered delay; with the switch
+    // off the class does nothing. Visual only.
+    window.addEventListener('bp:features', () => { document.documentElement.classList.toggle('rc-on', BP.feature('rarity_contrast')); });
+    function rcLeg(node, tier, fill) {
+      if (!node || tier !== 'LEGENDARY') return node;
+      node.classList.add(fill ? 'rc-leg-fill' : 'rc-leg');
+      node.style.setProperty('--rc-d', (-1 * Math.random() * 5).toFixed(2) + 's');
+      return node;
+    }
     fetch('/features', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).then(v => { if (v && v.features) BP.setFeatures(v.features); }).catch(() => {});
 
     // Batch 105: Recorded sounds (switch real_sounds). Button press, word accepted
@@ -7399,7 +7458,7 @@
       const inner = document.getElementById('career-inner');
       if (!screen || !inner) return;
 
-      const TT = { COMMON: 'var(--text)', UNCOMMON: 'var(--success)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
+      const TT = { COMMON: 'var(--text)', UNCOMMON: 'var(--tier-uncommon)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
       const TIER_ORDER = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'];
       const MODE_LABEL = { multiplayer: 'Classic', scramble: 'Scramble', sabotage: 'Sabotage', daily: 'Daily', coop: 'Co-op' }; // batch 100: co-op
       const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -7730,7 +7789,7 @@
             list.appendChild(row);
           } else {
             const row = el('div', 'cr-grid-row cr-best-row');
-            const w = el('div', 'cr-word', upper(it.word)); w.style.color = TT.LEGENDARY || 'var(--gold-1)';
+            const w = el('div', 'cr-word', upper(it.word)); w.style.color = TT.LEGENDARY || 'var(--gold-1)'; rcLeg(w, 'LEGENDARY');
             row.appendChild(w);
             row.appendChild(el('div', 'cr-mid', 'First ' + fmtMonDayYear(it.first)));
             row.appendChild(el('div', 'cr-num', it.n + (it.n === 1 ? ' time' : ' times')));
@@ -7865,7 +7924,7 @@
           row.appendChild(el('span', null, 'Signature word: '));
           if (w) {
             const wEl = el('span', 'cr-sig-word', upper(w));
-            wEl.style.color = TT[data.signatureTier] || 'var(--text)';
+            wEl.style.color = TT[data.signatureTier] || 'var(--text)'; rcLeg(wEl, data.signatureTier);
             row.appendChild(wEl);
           } else {
             row.appendChild(el('span', 'cr-sig-word cr-bio-empty', 'None'));
@@ -8045,6 +8104,7 @@
         tiles.appendChild(heroTile('Points', ov.points.toLocaleString(), null, rankPct(ranks, 'points')));
         tiles.appendChild(heroTile('Games', ov.games.toLocaleString(), null, rankPct(ranks, 'games')));
         tiles.appendChild(heroTile('Legendary', (ov.tiers.LEGENDARY || 0).toLocaleString(), 'var(--gold-1)', rankPct(ranks, 'legendaries')));
+        rcLeg(tiles.lastChild.querySelector('.cr-tile-value'), 'LEGENDARY');
         if (duel && BP.feature('duel_rating')) { tiles.classList.add('with-duel'); tiles.appendChild(duelTile(duel)); } // batch 93
         inner.appendChild(tiles);
 
@@ -8062,7 +8122,7 @@
           if (!n) return;
           const seg = el('div', 'cr-tierseg');
           seg.style.width = (total ? (n / total * 100) : 0) + '%';
-          seg.style.background = TT[t];
+          seg.style.background = TT[t]; rcLeg(seg, t, true);
           bar.appendChild(seg);
         });
         tierSec.appendChild(bar);
@@ -8070,7 +8130,7 @@
         TIER_ORDER.forEach(t => {
           const n = ov.tiers[t] || 0;
           const item = el('span');
-          const c = el('span', null, n.toLocaleString()); c.style.color = TT[t]; c.style.fontWeight = '500';
+          const c = el('span', null, n.toLocaleString()); c.style.color = TT[t]; c.style.fontWeight = '500'; rcLeg(c, t);
           item.appendChild(c);
           item.appendChild(document.createTextNode(' ' + titleCase(t)));
           legend.appendChild(item);
@@ -8086,7 +8146,7 @@
           const list = el('div', 'cr-list');
           ov.best.forEach(b => {
             const row = el('div', 'cr-grid-row cr-best-row');
-            const w = el('div', 'cr-word', upper(b.word)); w.style.color = TT[b.tier] || 'var(--text)';
+            const w = el('div', 'cr-word', upper(b.word)); w.style.color = TT[b.tier] || 'var(--text)'; rcLeg(w, b.tier);
             row.appendChild(w);
             row.appendChild(el('div', 'cr-mid', (MODE_LABEL[b.mode] || b.mode) + ' · ' + fmtMonDay(b.date)));
             row.appendChild(el('div', 'cr-num', b.points.toLocaleString()));
@@ -8620,7 +8680,7 @@
       + '<rect class="bomb-px" x="4" y="13" width="9" height="1"/><rect class="bomb-px" x="5" y="14" width="7" height="1"/>'
       + '<rect class="bomb-px" x="6" y="15" width="5" height="1"/>'
       + '<rect class="bomb-hi" x="5" y="7" width="2" height="1"/><rect class="bomb-hi" x="4" y="8" width="2" height="2"/></svg>';
-    const VG_TIER = { COMMON: 'var(--text)', UNCOMMON: 'var(--success)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
+    const VG_TIER = { COMMON: 'var(--text)', UNCOMMON: 'var(--tier-uncommon)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
     // Stage is 320x320; center C = (160, 160) = (50%, 50%). Seats sit on R=140
     // (batch 49e: +25%) via the real nodeAngleDeg law, so the vignette geometry
     // is the arena's: top (160, 20), lower-right (281, 230), lower-left (39, 230).
@@ -8695,6 +8755,7 @@
       vgPlaceBubble(seat);
       const color = VG_TIER[tier] || 'var(--text)';
       vgBubbleEl.style.color = color;
+      vgBubbleEl.classList.remove('rc-leg'); rcLeg(vgBubbleEl, tier);
       vgBubbleEl.classList.remove('flash');
       vgBubbleEl.textContent = ''; vgBubbleEl.classList.add('show');
       const w = word.toUpperCase(); let i = 0;
@@ -8770,6 +8831,7 @@
         vgPromptEl.textContent = first.prompt; vgCountEl.textContent = '5';
         vgPlaceBubble(0);
         vgBubbleEl.style.color = VG_TIER[first.tier] || 'var(--text)';
+        vgBubbleEl.classList.remove('rc-leg'); rcLeg(vgBubbleEl, first.tier);
         vgBubbleEl.textContent = (first.word || '').toUpperCase();
         vgBubbleEl.classList.add('show');
         return;
@@ -10718,7 +10780,7 @@
     });
 
     // Tier tint shared by the flying number and its landing burst.
-    const TIER_TINT = { COMMON: 'var(--text)', UNCOMMON: 'var(--success)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
+    const TIER_TINT = { COMMON: 'var(--text)', UNCOMMON: 'var(--tier-uncommon)', RARE: 'var(--blue)', EPIC: 'var(--purple)', LEGENDARY: 'var(--gold-1)' };
     // Fly the word's points from the input up into the running score, tinted by
     // tier, then pop the score and burst with existing particle presets.
     function flyPointsToScore(points, tier) {
@@ -15384,7 +15446,7 @@
       const TIER_NAME = { COMMON: 'Common', UNCOMMON: 'Uncommon', RARE: 'Rare', EPIC: 'Epic', LEGENDARY: 'Legendary' };
       const dot = (t) => make('span', 'drd-dot ' + tierCls(t));
       const cssVar = (n, fb) => { const v = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return v || fb; };
-      const TIER_VAR = { COMMON: ['--text-muted', '#9aa0ab'], UNCOMMON: ['--success', '#8ac926'], RARE: ['--blue', '#46b8ff'], EPIC: ['--purple', '#a874ff'], LEGENDARY: ['--gold-1', '#ffd23f'] };
+      const TIER_VAR = { COMMON: ['--text-muted', '#9aa0ab'], UNCOMMON: ['--tier-uncommon', '#8ac926'], RARE: ['--blue', '#46b8ff'], EPIC: ['--purple', '#a874ff'], LEGENDARY: ['--gold-1', '#ffd23f'] };
       const tierColor = (t) => { const v = TIER_VAR[t] || TIER_VAR.COMMON; return cssVar(v[0], v[1]); };
       async function features() {
         try { const r = await fetch('/features', { credentials: 'same-origin' }); const v = r.ok ? await r.json() : null; if (v && v.features) BP.setFeatures(v.features); } catch (e) {}
@@ -15629,7 +15691,7 @@
         pg.appendChild(make('div', 'b98-sub', 'One attempt per device. ' + (d.fuseMs / 1000).toFixed(1) + ' second fuse.'));
         pg.appendChild(make('div', 'dare-prompt', up(d.prompt)));
         const len = make('div', 'dare-len');
-        for (let i = 0; i < d.length; i++) { const s = make('span'); s.style.background = tierColor(d.tier); len.appendChild(s); }
+        for (let i = 0; i < d.length; i++) { const s = make('span'); s.style.background = tierColor(d.tier); rcLeg(s, d.tier, true); len.appendChild(s); }
         pg.appendChild(len);
         pg.appendChild(make('div', 'b98-sub', 'Their word: ' + d.length + ' letters, ' + (TIER_NAME[d.tier] || d.tier) + '.'));
       }
