@@ -1,5 +1,5 @@
 // Batch 114: Rarity contrast. The rarity_contrast switch exists and starts off.
-// When on (html.rc-on) UNCOMMON uses its own green (#4cc35a) instead of the
+// When on (html.rc-on) UNCOMMON uses its own green (#6fa61d since batch 115) instead of the
 // --success lime, and LEGENDARY gets a slow sheen sweep everywhere it shows.
 // With the switch off every rarity color resolves exactly as before.
 const { test, before, after } = require('node:test');
@@ -46,9 +46,9 @@ test('rarity_contrast starts off in the admin list', { skip }, async () => {
   assert.equal(f.state, 'off');
 });
 
-test('the uncommon tier color defaults to --success and is #4cc35a only under html.rc-on', () => {
+test('the uncommon tier color defaults to --success and is #6fa61d only under html.rc-on', () => {
   assert.match(HTML, /--tier-uncommon: var\(--success\);/);
-  assert.match(HTML, /html\.rc-on \{ --tier-uncommon: #4cc35a; \}/);
+  assert.match(HTML, /html\.rc-on \{ --tier-uncommon: #6fa61d; \}/);
   assert.match(HTML, /classList\.toggle\('rc-on', BP\.feature\('rarity_contrast'\)\)/);
 });
 
@@ -68,7 +68,7 @@ test('every rarity expression of uncommon uses --tier-uncommon, not --success', 
 });
 
 test('legendary sheen: gated by rc-on, staggered, slow, and off for reduced motion', () => {
-  assert.match(HTML, /html\.rc-on \.rc-leg:not\(\.flash\) \{[^}]*background-clip: text[^}]*animation: rcSheen 5s linear infinite/);
+  assert.match(HTML, /html\.rc-on \.rc-leg:not\(\.flash\):not\(\.b99-racecar\),[^{]*\{[^}]*background-clip: text[^}]*animation: rcSheen 5s linear infinite/);
   assert.match(HTML, /@keyframes rcSheen/);
   for (const sel of ['.po-seg.t-legendary', '.tier-pip.t-legendary .tier-dot', '.dsq.tier-legendary', '.drd-dot.tier-legendary', '.rc-leg-fill']) {
     assert.ok(HTML.includes('html.rc-on ' + sel), sel);
