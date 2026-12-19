@@ -438,6 +438,14 @@ const MIGRATIONS = [
   // per-identity COUNT(DISTINCT word) and first-play-per-word reads.
   `CREATE INDEX IF NOT EXISTS idx_we_user_legendary_word ON word_events (user_id, word, played_at) WHERE tier = 'LEGENDARY' AND user_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_we_dev_legendary_word ON word_events (device_id, word, played_at) WHERE tier = 'LEGENDARY' AND user_id IS NULL`,
+  // Batch 110: each Honk Words family an account has landed a word for, once
+  // (Old MacDonald and Foley Artist). Written and read off the turn only.
+  `CREATE TABLE IF NOT EXISTS honk_families (
+    user_id BIGINT NOT NULL,
+    family TEXT NOT NULL,
+    first_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, family)
+  )`,
 ];
 
 // Display ranking only (mirrors the daily's DAILY_TIER_RANK); no scoring here.
@@ -2208,6 +2216,17 @@ function createPgBackend(url) {
       const r = await ach().query(`SELECT display_name FROM accounts WHERE id = $1`, [uid]);
       return r.rows[0] ? r.rows[0].display_name : null;
     },
+    // Batch 110: store one Honk Words family for the account (idempotent) and
+    // return every family the account has. One statement, on the achievements
+    // connection, from the secret-trophy queue only.
+    async honkFamilyAdd(uid, family) {
+      const r = await ach().query(
+        `WITH ins AS (INSERT INTO honk_families (user_id, family) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING family)
+         SELECT family FROM honk_families WHERE user_id = $1 UNION SELECT family FROM ins`,
+        [uid, family]
+      );
+      return r.rows.map(x => x.family);
+    },
     async secretWordIsNew(word, gameId) {
       const r = await ach().query(`SELECT NOT EXISTS (SELECT 1 FROM word_events WHERE word = $1 AND game_id IS DISTINCT FROM $2) AS fresh`, [word, gameId]);
       return !!r.rows[0].fresh;
@@ -2376,6 +2395,7 @@ function emptyCareer() {
 function createMemoryBackend() {
   const memDares = new Map(), memPlays = new Map(), memSlips = new Map(); // batch 98
   let memPilot = null; // batch 99: The Pilot Light
+  const memHonk = new Map(); // batch 110: uid -> Set of Honk Words families
   // The pre-database daily board, verbatim in behavior: one day's entries
   // keyed by sessionId, wiped when the UTC day rolls over.
   let board = { dateInt: 0, entries: new Map() };
@@ -2546,6 +2566,12 @@ function createMemoryBackend() {
     async secretAward() { return false; }, // batch 92
     async secretWordIsNew() { return false; },
     async secretAccountName() { return null; },
+    // Batch 110: Honk Words families per account, kept in memory.
+    async honkFamilyAdd(uid, family) {
+      const m = memHonk.get(uid) || new Set();
+      memHonk.set(uid, m.add(family));
+      return [...m];
+    },
     async achSocial() { return { friends: 0, coPlayers: 0, friendsHere: 0 }; },
     async achHistory() { return null; },
     async achDbNow() { return new Date(); },

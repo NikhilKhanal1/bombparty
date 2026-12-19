@@ -110,5 +110,178 @@
   "license": "CC BY-SA 4.0",
   "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
   "source_url": "https://commons.wikimedia.org/wiki/File:Gru%C3%B1ido_gato_(Chacha).ogg"
+ },
+ "boing": {
+  "name": "Boing",
+  "title": "Boing raw.ogg",
+  "author": "cfork",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Boing_raw.ogg"
+ },
+ "pop": {
+  "name": "Pop",
+  "title": "Mouth pop.ogg",
+  "author": "cori",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Mouth_pop.ogg"
+ },
+ "zap": {
+  "name": "Zap",
+  "title": "Kenney Digital Audio: laser4.ogg",
+  "author": "Kenney (kenney.nl)",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://kenney.nl/assets"
+ },
+ "boom": {
+  "name": "Explosion",
+  "title": "Explosion-LS100155.ogg",
+  "author": "Fg2",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Explosion-LS100155.ogg"
+ },
+ "gong": {
+  "name": "Gong",
+  "title": "Gong55.ogg",
+  "author": "stephan",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Gong55.ogg"
+ },
+ "thud": {
+  "name": "Thud",
+  "title": "Kenney Impact Sounds: impactSoft_heavy_000.ogg",
+  "author": "Kenney (kenney.nl)",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://kenney.nl/assets"
+ },
+ "drum": {
+  "name": "Timpani",
+  "title": "Timpani 64-c-p5.wav",
+  "author": "spt3125",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Timpani_64-c-p5.wav"
+ },
+ "bell": {
+  "name": "Bell",
+  "title": "Striking a bell 15cm large.ogg",
+  "author": "stephan",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Striking_a_bell_15cm_large.ogg"
+ },
+ "horn": {
+  "name": "Bugle",
+  "title": "Attention Bugle Call (US).oga",
+  "author": "U. S. Army Ceremonial Band",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Attention_Bugle_Call_(US).oga"
+ },
+ "flute": {
+  "name": "Flute",
+  "title": "Flute 2.ogg",
+  "author": "hokuspokus",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Flute_2.ogg"
+ },
+ "kazoo": {
+  "name": "Kazoo",
+  "title": "NoiseCollector KazooA.wav",
+  "author": "NoiseCollector",
+  "license": "CC BY 3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:NoiseCollector_KazooA.wav"
+ },
+ "beep": {
+  "name": "Beep",
+  "title": "Kenney Digital Audio: tone1.ogg",
+  "author": "Kenney (kenney.nl)",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://kenney.nl/assets",
+  "edit": "beep 1 repeated 5 times"
+ },
+ "drip": {
+  "name": "Drip",
+  "title": "Kenney Interface Sounds: drop_002.wav",
+  "author": "Kenney (kenney.nl)",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://kenney.nl/assets",
+  "edit": "drip 3 repeated twice"
+ },
+ "piano": {
+  "name": "Piano",
+  "title": "68448 pinkyfinger Piano G.ogg",
+  "author": "pinkyfinger",
+  "license": "CC BY 2.5",
+  "license_url": "https://creativecommons.org/licenses/by/2.5/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:68448_pinkyfinger_Piano_G.ogg",
+  "edit": "C E G C arpeggio built by pitch-shifting this single G note"
+ },
+ "splash": {
+  "name": "Splash",
+  "title": "Jump into Water (Gravity Sound).mp3",
+  "author": "Gravity Sound",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Jump_into_Water_(Gravity_Sound).mp3"
+ },
+ "bang": {
+  "name": "Bang",
+  "title": "Gunshots 8.ogg",
+  "author": "aradlaw",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Gunshots_8.ogg",
+  "edit": "short room reverb added"
+ },
+ "ding": {
+  "name": "Bike bell",
+  "title": "Bsumusictech bike-bell.wav",
+  "author": "bsumusictech",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Bsumusictech_bike-bell.wav"
+ },
+ "click": {
+  "name": "Mouse click",
+  "title": "Computer mouse double click.ogg",
+  "author": "Darklanlan",
+  "license": "CC0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Computer_mouse_double_click.ogg",
+  "edit": "extra noise reduction and gate"
+ },
+ "clang": {
+  "name": "Pots and pans",
+  "title": "Pots and pans hits 1 (Gravity Sound).wav",
+  "author": "Gravity Sound",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Pots_and_pans_hits_1_(Gravity_Sound).wav"
+ },
+ "crunch": {
+  "name": "Crunch",
+  "title": "Big bite (Gravity Sound).wav",
+  "author": "Gravity Sound",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_url": "https://commons.wikimedia.org/wiki/File:Big_bite_(Gravity_Sound).wav"
+ },
+ "pluck": {
+  "name": "Harp",
+  "title": "String harmonic overtones on a harp.oga",
+  "author": "Daniel Musiklexikon",
+  "license": "Public domain",
+  "license_url": "",
+  "source_url": "https://commons.wikimedia.org/wiki/File:String_harmonic_overtones_on_a_harp.oga"
  }
 }

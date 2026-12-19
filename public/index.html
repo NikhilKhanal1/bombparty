@@ -4940,6 +4940,7 @@
   <div id="scheme-popover" class="popover" hidden></div>
 
   <script src="/socket.io/socket.io.js"></script>
+  <script src="/honk-sounds.js"></script><!-- Batch 110: recorded Honk Words families -->
   <script>
     'use strict';
     let // ZzFXMicro - Zuper Zmall Zound Zynth - v1.3.2 by Frank Force
@@ -15927,14 +15928,13 @@
       // server names plays public/sfx/honk/<family>.ogg (mp3 where the browser
       // has no ogg). A family with no recording yet plays nothing: there is no
       // synth fallback. All clips are fetched once, as soon as honk_words is on
-      // for this player (about 150 KB in all), and decoded on the shared
+      // for this player (about 400 KB in all), and decoded on the shared
       // AudioContext. Each play gets its own gain at zzfxV times its level, so
       // the effects slider, mute and the shared sound cap apply as elsewhere.
       // Sources and licences are listed at /credits.
-      const HONK_LEVEL = {
-        moo: 0.5, oink: 0.7, quack: 0.5, meow: 0.5, woof: 0.5, baa: 0.5, neigh: 0.5,
-        croak: 0.5, hoot: 0.5, cluck: 0.5, honk: 0.5, buzz: 0.7, hiss: 0.5, chirp: 0.5,
-      };
+      // Batch 110: the families and their levels live in public/honk-sounds.js
+      // (shared with the server), loaded before this script.
+      const HONK_LEVEL = window.BP_HONK_LEVEL || {};
       let honkExt = 'mp3';
       try { if (new Audio().canPlayType('audio/ogg; codecs="vorbis"')) honkExt = 'ogg'; } catch (e) {}
       const honkBufs = {};
